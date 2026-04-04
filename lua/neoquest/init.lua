@@ -79,6 +79,17 @@ local COMMANDS = {
     end)
   end,
 
+  ["chapters"] = function()
+    local state = require("neoquest.progress").load()
+    local ui    = require("neoquest.ui")
+    ui.chapter_select(state, function(ch_num)
+      if not ch_num then return end
+      ui.chapter_intro(ch_num, state, function(proceed)
+        if proceed then require("neoquest.engine").load_chapter(ch_num) end
+      end)
+    end)
+  end,
+
   ["battle"] = function()
     vim.notify("NeoQuest: Battle mode coming in Phase 10.", vim.log.levels.INFO)
   end,

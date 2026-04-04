@@ -91,8 +91,8 @@ function M.check_streak_break(state, date)
   local function to_days(d)
     local y, m, dm = d:match("^(%d+)-(%d+)-(%d+)$")
     if not y then return 0 end
-    return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(dm),
-                     hour = 12, min = 0, sec = 0 }) // 86400
+    return math.floor(os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(dm),
+                     hour = 12, min = 0, sec = 0 }) / 86400)
   end
 
   local last_day    = to_days(last)

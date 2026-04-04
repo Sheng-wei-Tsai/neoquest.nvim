@@ -54,6 +54,7 @@ local function sync_hud_state(prog_state)
   prog_state._par_keystrokes       = _state.mission and _state.mission.par_keystrokes or 0
   prog_state._combo                = require("neoquest.combo").count()
   prog_state._is_daily             = _state.is_daily or false
+  prog_state._keys_used            = require("neoquest.tracker").keystrokes()
   return prog_state
 end
 
@@ -176,7 +177,7 @@ function M.start()
 
   -- Render UI
   ui().close_dashboard()
-  ui().open_mission_brief(mission)
+  ui().open_mission_brief(mission, prog_state)
 
   -- Open working buffer and activate validator
   open_work_buf(mission, prog_state)
@@ -282,7 +283,20 @@ function M._on_success(keystrokes)
     anti_patterns = result.anti_patterns,
     vpm           = result.vpm,
   }
+  -- Snapshot records before recording attempt (for new-record detection)
+  local rec_before_keys = prog_state.records.fastest_mission_keys
+    and prog_state.records.fastest_mission_keys.value
+  local rec_before_time = prog_state.records.fastest_mission_time_ms
+    and prog_state.records.fastest_mission_time_ms.value
+
   progress().record_attempt(prog_state, mission.id, attempt)
+
+  local is_keys_record = (not rec_before_keys) or
+    (prog_state.records.fastest_mission_keys and
+     prog_state.records.fastest_mission_keys.value < rec_before_keys)
+  local is_time_record = (not rec_before_time) or
+    (prog_state.records.fastest_mission_time_ms and
+     prog_state.records.fastest_mission_time_ms.value < rec_before_time)
 
   -- Accumulate key frequency into global heatmap
   for k, v in pairs(result.key_frequency) do
@@ -347,15 +361,18 @@ function M._on_success(keystrokes)
 
   -- Show success overlay
   ui().show_success({
-    keystrokes  = result.keystrokes,
-    par         = par,
-    beat_par    = result.beat_par,
-    speed_bonus = speed_bonus,
-    combo_bonus = combo_bonus,
-    daily_bonus = daily_bonus,
-    xp_gained   = xp_gained,
-    total_xp    = prog_state.player.xp,
-    new_skill   = mission.new_skill or "",
+    keystrokes      = result.keystrokes,
+    par             = par,
+    efficiency      = result.efficiency,
+    beat_par        = result.beat_par,
+    speed_bonus     = speed_bonus,
+    combo_bonus     = combo_bonus,
+    daily_bonus     = daily_bonus,
+    xp_gained       = xp_gained,
+    total_xp        = prog_state.player.xp,
+    new_skill       = mission.new_skill or "",
+    is_keys_record  = is_keys_record,
+    is_time_record  = is_time_record,
   })
 
   -- Level-up overlay (after a short delay so it doesn't overlap)

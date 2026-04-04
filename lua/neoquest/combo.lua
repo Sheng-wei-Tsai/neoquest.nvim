@@ -48,8 +48,9 @@ local OBJ_SECOND = { i = true, a = true }
 -- State
 -- ---------------------------------------------------------------------------
 
-local _count       = 0
-local _pending_op  = nil  -- first char of a potential ci/di/yi sequence
+local _count        = 0
+local _pending_op   = nil   -- first char of a potential ci/di/yi sequence
+local _pending_reg  = false -- true after @, waiting for register name (not insert)
 
 -- ---------------------------------------------------------------------------
 -- Break triggers — reset combo when these occur in normal mode.
@@ -78,39 +79,52 @@ function M.on_key(key, mode)
   -- Only react to normal / operator-pending mode for combo logic
   if mode == "i" or mode == "c" or mode == "R" then
     -- In insert/command/replace: don't advance or reset combo
-    _pending_op = nil
+    _pending_op  = nil
+    _pending_reg = false
     return
   end
 
   -- ── Check for break triggers ────────────────────────────────────────────
   if RESET_KEYS[key] then
-    _count      = 0
-    _pending_op = nil
-    return
-  end
-  -- Entering insert mode from normal = break
-  if mode == "n" and INSERT_ENTER_NORMAL[key] then
-    _count      = 0
-    _pending_op = nil
+    _count       = 0
+    _pending_op  = nil
+    _pending_reg = false
     return
   end
 
+  -- ── Consume register name after @ (e.g. @a, @b) — not an insert entry ──
+  if _pending_reg then
+    _pending_reg = false
+    return  -- combo was already counted on @; just consume the register char
+  end
+
   -- ── Check for text-object sequences (ci", da{, etc.) ────────────────────
+  -- Must run BEFORE INSERT_ENTER_NORMAL so that the "i" in "ci" isn't
+  -- mistaken for entering insert mode while we're in operator-pending state.
   if _pending_op then
     if OBJ_SECOND[key] then
-      -- e.g. d then i — text object operator! advance combo
+      -- e.g. c then i — text object operator sequence → advance combo
       _count      = _count + 1
       _pending_op = nil
       return
     else
-      -- Not a text-object; cancel pending and process key fresh
+      -- Not a recognized text-object second key; cancel and fall through
       _pending_op = nil
     end
+  end
+
+  -- Entering insert mode from normal = break (checked after operator-pending)
+  if mode == "n" and INSERT_ENTER_NORMAL[key] then
+    _count       = 0
+    _pending_op  = nil
+    _pending_reg = false
+    return
   end
 
   -- ── Check for single-key advances ───────────────────────────────────────
   if ADVANCE_KEYS[key] then
     _count = _count + 1
+    if key == "@" then _pending_reg = true end  -- next char is register name
     return
   end
 
@@ -132,8 +146,9 @@ function M.count()
 end
 
 function M.reset()
-  _count      = 0
-  _pending_op = nil
+  _count       = 0
+  _pending_op  = nil
+  _pending_reg = false
 end
 
 -- XP bonus awarded when mission completes while combo is active.

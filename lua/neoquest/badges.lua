@@ -295,7 +295,7 @@ function M.check(state, mission_id, attempt)
   -- ------------------------------------------------------------------
   -- Streak badges
   -- ------------------------------------------------------------------
-  local streak = state.streak or 0
+  local streak = (state.player and state.player.streak_days) or 0
   for _, sb in ipairs(STREAK_BADGES) do
     if streak >= sb.streak then
       maybe_award(sb.id)
