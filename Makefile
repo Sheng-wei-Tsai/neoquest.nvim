@@ -1,0 +1,33 @@
+# NeoQuest — Test runner
+#
+# Requirements:
+#   - nvim >= 0.9.0 on PATH
+#   - plenary.nvim installed (lazy.nvim or packer)
+#
+# Usage:
+#   make test              # run all spec files
+#   make test FILE=badges  # run tests/neoquest/badges_spec.lua only
+#   make test FILE=combo   # run tests/neoquest/combo_spec.lua only
+
+NVIM       := nvim
+INIT       := tests/minimal_init.lua
+TESTS_DIR  := tests/neoquest
+
+ifdef FILE
+  TARGET := $(TESTS_DIR)/$(FILE)_spec.lua
+  RUN_CMD := PlenaryBustedFile $(TARGET)
+else
+  TARGET  := $(TESTS_DIR)
+  RUN_CMD := PlenaryBustedDirectory $(TARGET) {sequential=true}
+endif
+
+.PHONY: test
+test:
+	@echo "Running NeoQuest tests: $(TARGET)"
+	@$(NVIM) --headless -u $(INIT) -c "$(RUN_CMD)" -c "qa!"
+
+.PHONY: test-verbose
+test-verbose:
+	@$(NVIM) --headless -u $(INIT) \
+		-c "lua require('plenary.test_harness').test_directory('$(TESTS_DIR)', {sequential=true})" \
+		-c "qa!"
