@@ -7,7 +7,8 @@
 
 -- Locate plenary (must be on runtimepath). Adjust the path if your plugin
 -- manager installs it elsewhere.
-local plenary_path = vim.fn.expand("~/.local/share/nvim/lazy/plenary.nvim")
+-- PLENARY_PATH (set in CI) wins over the plugin-manager defaults.
+local plenary_path = vim.env.PLENARY_PATH or vim.fn.expand("~/.local/share/nvim/lazy/plenary.nvim")
 if vim.fn.isdirectory(plenary_path) == 0 then
   -- Fallback: packer location
   plenary_path = vim.fn.expand("~/.local/share/nvim/site/pack/packer/start/plenary.nvim")

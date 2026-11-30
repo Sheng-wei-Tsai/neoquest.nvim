@@ -1,5 +1,7 @@
 # NeoQuest
 
+[![Tests](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 A Neovim plugin that turns your editor into a progressive RPG-style learning game.
 
 Practice real Neovim skills inside real buffers, in your real environment, with your real plugins. Every mission is a real-world coding scenario. Every chapter builds on the last.
@@ -152,6 +154,29 @@ All hints and mission descriptions use your actual keybindings, not generic plac
 
 ---
 
+## Design decisions
+
+- **Real buffers, not a sandbox.** Missions run in your own Neovim with your own config, so the skills transfer directly. The cost: validation can't assume a clean editor, so `validator.lua` checks either a custom `validate(bufnr)` function or an exact line diff against a goal buffer, triggered by `TextChanged` / `BufWritePost` autocommands.
+- **Keystroke tracking stays cheap.** The `vim.on_key` callback only appends to an in-memory array (target under 1 ms). Scoring and anti-pattern detection run once in `tracker.finalize()` after the mission ends, so typing never lags.
+- **Adapt to the player's setup.** `detector.lua` scans the plugin manager, installed plugins, LSP servers and `<leader>` once at startup and caches the profile. Plugin (Ch09) and LSP (Ch10) missions turn on only when the tools exist, and hints show your real keymaps.
+- **Local-first progress.** State is one human-readable JSON file under `stdpath("data")`, with a `schema_version` and a fallback to a fresh state if the file is corrupt. No account, no server.
+- **AI coaching is optional and non-blocking.** Post-mission coaching calls a local Ollama or any OpenAI-compatible endpoint through `curl` with `jobstart`, so the editor never waits on the network, and the game works fully without it.
+
+---
+
+## Running the tests
+
+Tests use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s busted runner (145 specs across 9 files). They run on every push and pull request in GitHub Actions.
+
+```bash
+make test               # all specs
+make test FILE=badges   # one spec file
+```
+
+If plenary isn't installed by lazy.nvim or packer, point to it: `PLENARY_PATH=/path/to/plenary.nvim make test`.
+
+---
+
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
