@@ -87,16 +87,37 @@ local function wrap(text, width)
   return lines
 end
 
--- Left-pad or right-truncate `s` to exactly `w` chars.
-local function fit(s, w)
-  if #s > w then return s:sub(1, w) end
-  return s .. string.rep(" ", w - #s)
+-- Display-width aware truncation (never splits multi-byte UTF-8 sequences).
+local function truncate_display(s, max_w)
+  if vim.fn.strdisplaywidth(s) <= max_w then return s end
+  local out = ""
+  local chars = vim.fn.strchars(s)
+  for i = 0, chars - 1 do
+    local ch = vim.fn.strcharpart(s, i, 1)
+    if vim.fn.strdisplaywidth(out .. ch) > max_w then
+      break
+    end
+    out = out .. ch
+  end
+  return out
 end
 
--- Center `s` within a field of `w` chars.
+-- Left-pad or right-truncate `s` to exactly `w` display columns.
+local function fit(s, w)
+  local dw = vim.fn.strdisplaywidth(s)
+  if dw > w then
+    local cut = truncate_display(s, w)
+    local cut_w = vim.fn.strdisplaywidth(cut)
+    return cut .. string.rep(" ", math.max(0, w - cut_w))
+  end
+  return s .. string.rep(" ", w - dw)
+end
+
+-- Center `s` within a field of `w` display columns.
 local function center(s, w)
-  if #s >= w then return s:sub(1, w) end
-  local pad = w - #s
+  local dw = vim.fn.strdisplaywidth(s)
+  if dw >= w then return fit(s, w) end
+  local pad = w - dw
   local l   = math.floor(pad / 2)
   return string.rep(" ", l) .. s .. string.rep(" ", pad - l)
 end
@@ -464,10 +485,10 @@ local function open_overlay(lines, dismiss_ms)
   _overlay.buf = make_scratch_buf()
   set_lines(_overlay.buf, lines)
 
-  local width  = #lines[1]
-  local height = #lines
-  local row    = math.floor((vim.o.lines   - height) / 2)
-  local col    = math.floor((vim.o.columns - width)  / 2)
+  local width  = math.min(vim.fn.strdisplaywidth(lines[1] or ""), math.max(10, vim.o.columns - 2))
+  local height = math.min(#lines, math.max(3, vim.o.lines - 2))
+  local row    = math.max(0, math.floor((vim.o.lines   - height) / 2))
+  local col    = math.max(0, math.floor((vim.o.columns - width)  / 2))
 
   _overlay.win = vim.api.nvim_open_win(_overlay.buf, false, {
     relative  = "editor",
@@ -1400,7 +1421,7 @@ function M.dashboard(state)
     style     = "minimal",
     border    = "none",
     zindex    = 60,
-    scroll    = true,
+    focusable = true,
   })
   vim.api.nvim_set_option_value("wrap",       false, { win = _dashboard.win })
   vim.api.nvim_set_option_value("cursorline", false, { win = _dashboard.win })

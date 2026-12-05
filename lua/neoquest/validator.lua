@@ -28,7 +28,7 @@ local _fired      = false  -- prevents double-firing on_success
 local function normalize(lines)
   local result = {}
   for _, l in ipairs(lines) do
-    table.insert(result, l:gsub("%s+$", ""))
+    table.insert(result, (l:gsub("%s+$", "")))
   end
   -- Drop trailing blank lines
   while #result > 0 and result[#result] == "" do

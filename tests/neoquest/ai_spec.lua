@@ -109,5 +109,13 @@ describe("ai", function()
       local cmd = ai._build_curl_cmd("prompt", cfg)
       assert.falsy(cmd:match("Authorization"))
     end)
+
+    it("shell-escapes single quotes in endpoint and api_key", function()
+      local cfg = { endpoint = "http://api.example.com/v1/chat?a='x'",
+                    model = "llama3", api_key = "sk-quo'te", timeout = 5 }
+      local cmd = ai._build_curl_cmd("prompt", cfg)
+      assert.truthy(cmd:find("'\\''", 1, true))
+      assert.falsy(cmd:find("Bearer sk-quo'te'", 1, true))
+    end)
   end)
 end)

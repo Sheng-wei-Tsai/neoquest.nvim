@@ -8,6 +8,7 @@
 --     results to progress.record_attempt().
 
 local M = {}
+local uv = vim.uv or vim.loop
 
 -- ---------------------------------------------------------------------------
 -- Internal state (reset on every M.start())
@@ -64,7 +65,7 @@ local function on_key_cb(key, typed)
     key  = kname,
     raw  = key,
     mode = mode,
-    ts   = math.floor(vim.loop.hrtime() / 1e6),  -- ms since epoch
+    ts   = math.floor(uv.hrtime() / 1e6),  -- ms since epoch
     seq  = #_log + 1,
   }
   _log[#_log + 1] = entry
@@ -82,7 +83,7 @@ function M.start(bufnr, mission_id)
   M.stop()
   _log        = {}
   _running    = true
-  _start_ms   = math.floor(vim.loop.hrtime() / 1e6)
+  _start_ms   = math.floor(uv.hrtime() / 1e6)
   _mission_id = mission_id
   -- Attach to the specific buffer's namespace so we can detach cleanly
   _ns = vim.on_key(on_key_cb, bufnr)
@@ -311,7 +312,7 @@ end
 function M.finalize(par_keystrokes)
   M.stop()
 
-  local end_ms     = math.floor(vim.loop.hrtime() / 1e6)
+  local end_ms     = math.floor(uv.hrtime() / 1e6)
   local elapsed_ms = _start_ms and (end_ms - _start_ms) or 0
   local keystrokes = #_log
   local par        = par_keystrokes or 0

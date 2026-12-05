@@ -1,23 +1,28 @@
-# NeoQuest
+# NeoQuest.nvim
 
 [![Tests](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A Neovim plugin that turns your editor into a progressive RPG-style learning game.
+A Neovim plugin that turns your real editor into a progressive **12-chapter RPG learning game** with sub-millisecond keystroke tracking, anti-pattern detection, combo XP, badges, and optional local-first AI coaching.
 
-Practice real Neovim skills inside real buffers, in your real environment, with your real plugins. Every mission is a real-world coding scenario. Every chapter builds on the last.
+Practice real Neovim skills inside real buffers, in your real environment, with your real plugins. Every mission is a real-world coding scenario. No sandboxing. No fake editor.
 
-No sandboxing. No fake editor. The whole game runs inside your Neovim.
+- **26-Second Live Neovim Terminal Demo**: [`docs/demo/neoquest-demo.mp4`](docs/demo/neoquest-demo.mp4)
+- **Engineering Case Study (Architecture + 5 Real Challenges Solved)**: [`docs/ENGINEERING_CASE_STUDY.md`](docs/ENGINEERING_CASE_STUDY.md)
+- **User Guide**: [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)
+
+![NeoQuest.nvim Live Dashboard in Neovim](docs/demo/neoquest-poster.png)
 
 ---
 
 ## Requirements
 
-- Neovim >= 0.9.0
+- Neovim >= 0.9.0 (tested on Neovim 0.9.5 & 0.12.7 in CI)
 - Git (for Chapter 11 missions)
-- Optional: any combination of the following plugins — missions adapt to what you have:
+- Optional: any combination of your existing plugins — missions dynamically adapt to what you have installed:
   - [gitsigns.nvim](https://github.com/lewis6991/gitsigns.nvim), [vim-fugitive](https://github.com/tpope/vim-fugitive), or [lazygit.nvim](https://github.com/kdheepak/lazygit.nvim) (Chapter 11)
   - telescope.nvim, nvim-tree, harpoon, leap.nvim, oil.nvim, mini.surround, comment.nvim (Chapter 09)
   - Any LSP server configured via nvim-lspconfig or Mason (Chapter 10)
+- Optional: `curl` + Ollama (`http://localhost:11434/api/generate`) or any OpenAI-compatible endpoint for `:NeoQuest coach` and `:NeoQuest create`
 
 ---
 
@@ -27,9 +32,16 @@ No sandboxing. No fake editor. The whole game runs inside your Neovim.
 
 ```lua
 {
-  "your-username/neoquest.nvim",
+  "Sheng-wei-Tsai/neoquest.nvim",
   config = function()
-    require("neoquest").setup()
+    require("neoquest").setup({
+      -- Optional: configure local Ollama or OpenAI-compatible coaching
+      ai = {
+        endpoint = "http://localhost:11434/api/generate",
+        model = "llama3",
+        timeout = 10,
+      },
+    })
   end,
 }
 ```
@@ -38,7 +50,7 @@ No sandboxing. No fake editor. The whole game runs inside your Neovim.
 
 ```lua
 use {
-  "your-username/neoquest.nvim",
+  "Sheng-wei-Tsai/neoquest.nvim",
   config = function()
     require("neoquest").setup()
   end,
@@ -48,10 +60,10 @@ use {
 ### vim-plug
 
 ```vim
-Plug 'your-username/neoquest.nvim'
+Plug 'Sheng-wei-Tsai/neoquest.nvim'
 ```
 
-Then in your init.lua:
+Then in your `init.lua`:
 
 ```lua
 require("neoquest").setup()
@@ -61,15 +73,13 @@ require("neoquest").setup()
 
 ## Quick Start
 
-```
+```vim
 :NeoQuest
 ```
 
-This opens the dashboard on first run and resumes your current mission on subsequent runs.
+Opens the interactive RPG dashboard (`r` to resume, `c` for chapters, `s` for stats, `q` to close). To jump straight into your next mission:
 
-To jump straight into the action:
-
-```
+```vim
 :NeoQuest start
 ```
 
@@ -79,15 +89,17 @@ To jump straight into the action:
 
 | Command | Action |
 |---|---|
-| `:NeoQuest` | Open the dashboard |
-| `:NeoQuest start` | Resume current mission |
-| `:NeoQuest chapter {n}` | Jump to a specific chapter (1–12) |
-| `:NeoQuest hint` | Reveal the next hint level (−10 XP) |
+| `:NeoQuest` | Open the RPG dashboard |
+| `:NeoQuest start` | Resume your current mission |
+| `:NeoQuest chapters` | Open the interactive 12-chapter selector |
+| `:NeoQuest chapter {1-12}` | Jump directly to a specific chapter |
+| `:NeoQuest hint` | Reveal the next progressive hint level (−10 XP) |
 | `:NeoQuest skip` | Skip the current mission (no XP awarded) |
-| `:NeoQuest stats` | Open the stats screen |
-| `:NeoQuest dashboard` | Open the full dashboard |
-| `:NeoQuest scan` | Re-run the environment detector |
-| `:NeoQuest reset` | Wipe all progress and start over |
+| `:NeoQuest stats` | Open analytics, efficiency metrics, key heatmap & badges |
+| `:NeoQuest coach` | Ask the async AI coach for tailored post-mission keystroke tips |
+| `:NeoQuest create` | Generate & validate a custom mission from a plain-English prompt |
+| `:NeoQuest scan` | Re-run the environment & plugin detector |
+| `:NeoQuest reset` | Wipe all local progress and start over |
 
 ### In-mission keymaps (working buffer only)
 
@@ -95,10 +107,11 @@ To jump straight into the action:
 |---|---|
 | `<leader>?` | Reveal next hint |
 | `<leader>nq` | Skip this mission |
+| `<leader>c` | Open AI coach for last completed mission |
 
 ---
 
-## Chapters
+## Chapters (12 Progressive Skill Tiers)
 
 | # | Title | Theme |
 |---|---|---|
@@ -115,62 +128,26 @@ To jump straight into the action:
 | 11 | Git Integration | A full feature branch workflow without leaving Neovim. |
 | 12 | Master Missions | Real-world compound scenarios requiring the full skill tree. |
 
-Chapters 09, 10, and 11 are dynamic — they scan your environment and generate missions based on what you have installed.
+---
+
+## Design Decisions
+
+- **Real buffers, not a sandbox.** Missions run in your own Neovim with your own config, so skills transfer directly. Validation handles both custom `validate(bufnr)` predicates and normalized line diffs against `goal_buffer`, triggered by `TextChanged`, `BufWritePost`, `CursorMoved`, `CmdlineLeave`, and `QuitPre`.
+- **Keystroke tracking stays cheap.** The `vim.on_key` callback only appends to an in-memory array (`< 1 ms`). Scoring and 8 anti-pattern detectors run once in `tracker.finalize()` after the mission ends.
+- **Adapt to the player's setup.** `detector.lua` scans the plugin manager, installed plugins, LSP servers, and `<leader>` once at startup and caches the profile.
+- **Local-first progress.** State is stored as portable JSON under `~/.local/share/nvim/neoquest/progress.json` with a `schema_version` and fallback to fresh state if corrupt. No account, no telemetry.
+- **Optional non-blocking AI coaching.** Calls local Ollama or OpenAI-compatible endpoints via async `jobstart` + shell-escaped `curl`, so the editor never blocks and the game works 100% offline.
 
 ---
 
-## XP & Leveling
+## Running the Tests
 
-| Level | Title | XP Required |
-|---|---|---|
-| 1 | Novice | 0 |
-| 2 | Apprentice | 500 |
-| 3 | Journeyman | 1,500 |
-| 4 | Craftsman | 4,000 |
-| 5 | Expert | 10,000 |
-| 6 | Vimmaster | 25,000 |
-| 7 | Legend | 60,000 |
-
-XP is awarded per mission based on hints used and whether you beat par keystrokes. Progress never goes backward — every attempt earns something.
-
----
-
-## Progress Storage
-
-Progress is saved to `~/.local/share/nvim/neoquest/progress.json`. It is human-readable and portable. No cloud sync — everything stays local.
-
----
-
-## How It Works
-
-NeoQuest scans your Neovim configuration at startup:
-
-- Detects your plugin manager (lazy, packer, vim-plug) and installed plugins
-- Reads active LSP servers
-- Detects your `<leader>` key
-- Finds your plugin keymaps (e.g. what key opens Telescope)
-
-All hints and mission descriptions use your actual keybindings, not generic placeholders.
-
----
-
-## Design decisions
-
-- **Real buffers, not a sandbox.** Missions run in your own Neovim with your own config, so the skills transfer directly. The cost: validation can't assume a clean editor, so `validator.lua` checks either a custom `validate(bufnr)` function or an exact line diff against a goal buffer, triggered by `TextChanged` / `BufWritePost` autocommands.
-- **Keystroke tracking stays cheap.** The `vim.on_key` callback only appends to an in-memory array (target under 1 ms). Scoring and anti-pattern detection run once in `tracker.finalize()` after the mission ends, so typing never lags.
-- **Adapt to the player's setup.** `detector.lua` scans the plugin manager, installed plugins, LSP servers and `<leader>` once at startup and caches the profile. Plugin (Ch09) and LSP (Ch10) missions turn on only when the tools exist, and hints show your real keymaps.
-- **Local-first progress.** State is one human-readable JSON file under `stdpath("data")`, with a `schema_version` and a fallback to a fresh state if the file is corrupt. No account, no server.
-- **AI coaching is optional and non-blocking.** Post-mission coaching calls a local Ollama or any OpenAI-compatible endpoint through `curl` with `jobstart`, so the editor never waits on the network, and the game works fully without it.
-
----
-
-## Running the tests
-
-Tests use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s busted runner (145 specs across 9 files). They run on every push and pull request in GitHub Actions.
+Tests use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s busted runner (**151 specs across 10 files**, including floating-window & validator smoke tests) and run across Neovim `v0.9.5` and `stable` in GitHub Actions:
 
 ```bash
-make test               # all specs
-make test FILE=badges   # one spec file
+make test               # all 151 specs
+make test FILE=ui       # floating-window & validator smoke tests
+make test FILE=ai       # AI coach & shell-escape tests
 ```
 
 If plenary isn't installed by lazy.nvim or packer, point to it: `PLENARY_PATH=/path/to/plenary.nvim make test`.

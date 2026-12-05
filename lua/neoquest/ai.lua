@@ -135,12 +135,17 @@ function M._build_curl_cmd(prompt, cfg)
     })
   end
 
-  -- Escape payload for shell
-  local escaped = payload:gsub("'", "'\\''")
+  -- Escape payload, endpoint, and auth header for POSIX shell
+  local function sh_escape(s)
+    return tostring(s):gsub("'", "'\\''")
+  end
+
+  local escaped = sh_escape(payload)
+  local safe_endpoint = sh_escape(cfg.endpoint)
 
   local auth_header = ""
   if cfg.api_key then
-    auth_header = string.format("-H 'Authorization: Bearer %s' ", cfg.api_key)
+    auth_header = string.format("-H 'Authorization: Bearer %s' ", sh_escape(cfg.api_key))
   end
 
   return string.format(
@@ -148,7 +153,7 @@ function M._build_curl_cmd(prompt, cfg)
       .. "-H 'Content-Type: application/json' %s"
       .. "-d '%s'",
     cfg.timeout or 10,
-    cfg.endpoint,
+    safe_endpoint,
     auth_header,
     escaped
   )
@@ -163,7 +168,8 @@ function M.available(cfg)
   -- Extract host:port from endpoint URL
   local host = cfg.endpoint:match("https?://([^/]+)")
   if not host then return false end
-  local result = vim.fn.system(string.format("curl -s --max-time 1 -o /dev/null '%s'", cfg.endpoint))
+  local safe_endpoint = tostring(cfg.endpoint):gsub("'", "'\\''")
+  local _ = vim.fn.system(string.format("curl -s --max-time 1 -o /dev/null '%s'", safe_endpoint))
   return vim.v.shell_error == 0
 end
 

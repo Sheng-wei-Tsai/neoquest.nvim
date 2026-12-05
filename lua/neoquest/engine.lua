@@ -133,7 +133,7 @@ end
 
 -- Start (or resume) the current mission.
 -- If idle, finds the next uncompleted mission and begins it.
-function M.start()
+function M.start(opts)
   if _state.phase == STATE.ACTIVE or _state.phase == STATE.BRIEFING then
     vim.notify("NeoQuest: a mission is already running.", vim.log.levels.INFO)
     return
@@ -146,8 +146,13 @@ function M.start()
   local break_info   = session_mod.check_streak_break(prog_state)
   progress().update_streak(prog_state)
 
-  -- Find next uncompleted mission
-  local ch_num, mission, m_index = M._find_next_mission(prog_state)
+  -- Use explicitly requested chapter/mission (from :NeoQuest chapter N) or find next uncompleted
+  local ch_num, mission, m_index
+  if opts and opts.chapter and opts.mission then
+    ch_num, mission, m_index = opts.chapter, opts.mission, opts.mission_index or 1
+  else
+    ch_num, mission, m_index = M._find_next_mission(prog_state)
+  end
   if not ch_num then
     vim.notify("NeoQuest: all missions complete! You are a Vimmaster.", vim.log.levels.INFO)
     return
@@ -241,7 +246,7 @@ function M.load_chapter(ch_num)
     vim.notify("NeoQuest: chapter " .. ch_num .. " has no missions.", vim.log.levels.WARN)
     return
   end
-  M.start()
+  M.start({ chapter = ch_num, mission = ch.missions[1], mission_index = 1 })
 end
 
 -- Called by validator when the player reaches the goal state.

@@ -2,7 +2,7 @@
 #
 # Requirements:
 #   - nvim >= 0.9.0 on PATH
-#   - plenary.nvim installed (lazy.nvim or packer)
+#   - plenary.nvim installed (lazy.nvim, packer, .deps/plenary.nvim, or PLENARY_DIR)
 #
 # Usage:
 #   make test              # run all spec files
@@ -24,10 +24,10 @@ endif
 .PHONY: test
 test:
 	@echo "Running NeoQuest tests: $(TARGET)"
-	@$(NVIM) --headless -u $(INIT) -c "$(RUN_CMD)" -c "qa!"
+	@$(NVIM) --headless -i NONE -u $(INIT) -c "$(RUN_CMD)" -c "qa!"
 
 .PHONY: test-verbose
 test-verbose:
-	@$(NVIM) --headless -u $(INIT) \
+	@$(NVIM) --headless -i NONE -u $(INIT) \
 		-c "lua require('plenary.test_harness').test_directory('$(TESTS_DIR)', {sequential=true})" \
 		-c "qa!"
