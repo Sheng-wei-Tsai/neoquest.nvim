@@ -1391,7 +1391,7 @@ local function dashboard_lines(state, width)
   -- ── Footer ────────────────────────────────────────────────────────────────
   table.insert(lines, box_divider(width))
   table.insert(lines, box_row(
-    "  [r] Resume  [c] Chapters  [s] Stats  [q] Quit  [?] Help", inner))
+    "  [e] Engineering  [r] Resume  [c] Chapters  [s] Stats  [q] Quit", inner))
   table.insert(lines, box_bot(width))
   return lines
 end
@@ -1432,6 +1432,7 @@ function M.dashboard(state)
   end
   map("q",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
   map("<Esc>", "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
+  map("e",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR><cmd>NeoQuest learn<CR>")
   map("r",     "<cmd>lua require('neoquest.engine').start()<CR>")
   map("s",     "<cmd>NeoQuest stats<CR>")
   map("b",     "<cmd>NeoQuest battle<CR>")
@@ -1468,7 +1469,7 @@ function M._dashboard_chapter_select()
 end
 
 function M._dashboard_help()
-  M.toast("r=Resume  c=Chapters  s=Stats  q=Quit", { hl = "NQHint", duration = 4000 })
+  M.toast("e=Engineering  r=Resume  c=Chapters  s=Stats  q=Quit", { hl = "NQHint", duration = 4000 })
 end
 
 function M._apply_dashboard_highlights(buf, lines)

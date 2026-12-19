@@ -14,6 +14,34 @@ Practice real Neovim skills inside real buffers, in your real environment, with 
 
 ---
 
+## Engineering campaign
+
+Run `./scripts/neoquest` from this checkout with Neovim on PATH, or type
+`:NeoQuest learn` in the plugin. Press **e** on the Vim dashboard to switch
+to the campaign. The standalone launcher skips user plugins. Use an 80×24
+or larger terminal.
+
+| Levels | Practice |
+| --- | --- |
+| 01–05 | Python values, branches, loops, functions and tests |
+| 06–10 | Lists, stacks, maps, sets and queues |
+| 11–15 | Scaling, binary search, sliding windows, BFS and memoization |
+| 16–20 | Cache freshness, load spikes, retry ordering, outages and authorization |
+| 21–25 | Retrieval, untrusted input, tool permissions, evaluations and approval gates |
+
+**Enter** continues. Type a choice number, press **a** to fill a code blank,
+or enter the four actions in order. Backspace undoes a step. **?** gives a hint,
+**j/k** scroll, **m** opens the map and **g** shows earned relics. First clears
+award 100 XP plus 25 for no misses in that attempt. **d** starts up to three
+unlocked drills for 75 XP once per local day. Any correct answer keeps the
+streak alive. **Q** exits. Code answers use exact text after trimming whitespace.
+The game never runs your input or calls a model.
+
+Progress lives in `stdpath('data')/neoquest_learn.json`, separate from Vim
+missions. If a save changes externally or is damaged, keep a backup and reopen
+after checking the file. Read-only sessions cannot persist new progress.
+Use `make test-engineering` to run the isolated campaign checks.
+
 ## Requirements
 
 - Neovim >= 0.9.0 (tested on Neovim 0.9.5 & 0.12.7 in CI)
