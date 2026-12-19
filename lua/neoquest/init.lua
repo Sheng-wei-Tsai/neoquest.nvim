@@ -7,6 +7,7 @@ local DEFAULT_CONFIG = {}
 -- Command dispatch table. Each key maps to :NeoQuest <key>.
 -- Empty string = bare :NeoQuest with no subcommand.
 local COMMANDS = {
+  ["learn"] = function() require("neoquest.learn").open() end,
   [""] = function()
     local state = require("neoquest.progress").load()
     -- First-run: go straight to the dashboard so the player can hit 's' to start

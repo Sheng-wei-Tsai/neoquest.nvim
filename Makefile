@@ -31,3 +31,8 @@ test-verbose:
 	@$(NVIM) --headless -i NONE -u $(INIT) \
 		-c "lua require('plenary.test_harness').test_directory('$(TESTS_DIR)', {sequential=true})" \
 		-c "qa!"
+
+.PHONY: test-engineering
+test-engineering:
+	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	NQ_TEST_HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/engineering.lua

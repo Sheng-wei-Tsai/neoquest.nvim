@@ -1,0 +1,8 @@
+#!/bin/sh
+# Launch the engineering campaign without loading the player's editor plugins.
+set -eu
+NEOQUEST_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+export NEOQUEST_ROOT
+exec nvim -u NONE -i NONE -n --noplugin \
+  -c 'lua vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT)' \
+  -c 'runtime plugin/neoquest.lua' -c 'NeoQuest learn'
