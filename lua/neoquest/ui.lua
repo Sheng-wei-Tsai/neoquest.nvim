@@ -1253,6 +1253,7 @@ local function dashboard_lines(state, width)
   table.insert(lines, box_blank(inner))
   table.insert(lines, box_center(LOGO[1], inner))
   table.insert(lines, box_center(LOGO[2], inner))
+  table.insert(lines, box_center("New to Vim? Press v for guided practice.   [r] Resume   [q] Quit", inner))
   table.insert(lines, box_blank(inner))
 
   -- ── Stats bar ─────────────────────────────────────────────────────────────
@@ -1396,6 +1397,118 @@ local function dashboard_lines(state, width)
   return lines
 end
 
+-- A key-by-key simulation. Only fixed lesson data reaches the display.
+-- In particular, the quit exercise never forwards text to the command line.
+function M.basics()
+  local from_dashboard = vim.api.nvim_get_current_buf() == _dashboard.buf
+  define_highlights()
+  local api = vim.api
+  local buf = make_scratch_buf()
+  vim.bo[buf].modeline = false
+  local width, height = vim.o.columns - 2, vim.o.lines - 3
+  local win = api.nvim_open_win(buf, true, {
+    relative = "editor", style = "minimal", border = "rounded", zindex = 80,
+    width = width, height = height, row = 0, col = 0,
+  })
+  vim.wo[win].wrap = false
+  vim.wo[win].fillchars = "eob: "
+  local ns = api.nvim_create_namespace("neoquest_basics")
+  local steps = {
+    -- key, mode, lesson, instruction, row, column
+    {"j", "NORMAL", "Move vertically", "Press j to move down one row.", 1, 2},
+    {"k", "NORMAL", "Move vertically", "Press k to go back up.", 2, 2},
+    {"h", "NORMAL", "Move sideways", "Press h to move left.", 1, 2},
+    {"l", "NORMAL", "Move sideways", "Press l to move right.", 1, 1},
+    {"l", "NORMAL", "Reach the star", "Move right once more with l.", 1, 2},
+    {"j", "NORMAL", "Reach the star", "Move down onto the star with j.", 1, 3},
+    {"x", "NORMAL", "Delete a character", "Press x to delete the star under the cursor.", 2, 3},
+    {"i", "NORMAL", "Repair the word", "Press i to insert text before the cursor.", 2, 3},
+    {"t", "INSERT", "Repair the word", "Type t to turn cas into cats.", 2, 3},
+    {"Esc", "INSERT", "Return to Normal", "Press Esc to stop typing and use commands again.", 2, 4},
+    {":", "NORMAL", "Exit practice", "Press : to open the command line.", 2, 3},
+    {"q", "COMMAND", "Exit practice", "Type q for quit. Unsaved changes usually block it.", 2, 3},
+    {"!", "COMMAND", "Exit practice", "Add ! only when you want to discard your edits.", 2, 3},
+    {"Enter", "COMMAND", "Exit practice", "Press Enter to simulate quitting without saving.", 2, 3},
+  }
+  local modes = {
+    NORMAL = "Keys are commands. The brackets mark your cursor.",
+    INSERT = "Letters become text. Esc returns to Normal mode.",
+    COMMAND = "Enter runs a command. Here it is only a simulation.",
+  }
+  local index = 1
+  local function draw(missed)
+    local step = steps[index]
+    local lines = {
+      "  N E O Q U E S T     /     VIM BASICS                      Offline",
+      "", ("  %02d / %02d    %s"):format(math.min(index, #steps), #steps,
+        step and step[3] or "Ready for your first quest"),
+      "", "  " .. (step and step[2] or "NORMAL") .. "   " ..
+        (step and modes[step[2]] or "You moved, edited and practised quitting."),
+      "", "", "", "", "", "", "", "", "",
+      "  Backspace to restart     Shift + q to return to the menu", "",
+    }
+    if step then
+      lines[2] = "  Vim and Neovim use modes. Your mode changes what each key does."
+      local word = index <= 7 and "ca*s" or index <= 9 and "cas" or "cats"
+      for row, text in ipairs({"dogs", word}) do
+        local cells = {}
+        for col = 1, #text do
+          local c = text:sub(col, col)
+          cells[col] = row == step[5] and col == step[6] and "[" .. c .. "]" or " " .. c .. " "
+        end
+        lines[6 + row] = "          " .. table.concat(cells, " ")
+      end
+      lines[10] = step[2] == "COMMAND" and ("          " .. (":q!"):sub(1, index - 11))
+        or "      h left     j down     k up     l right"
+      lines[12] = "  " .. step[4]
+      lines[13] = missed and ("  Try again. Next key: " .. step[1] .. "   (no penalty)") or ""
+    else
+      lines[7] = "  In Vim or Neovim, press Esc first if you feel lost."
+      lines[9] = "  :q! discards changes. Use :wq to save and quit instead."
+      lines[12] = "  Press Enter to return to the menu."
+      lines[13] = from_dashboard and "  Then press r to try a Vim mission."
+        or "  Then press c to start a coding lesson."
+    end
+    set_lines(buf, lines)
+    api.nvim_buf_clear_namespace(buf, ns, 0, -1)
+    for line, group in pairs({[1]="NQTitle", [3]="NQLevel", [5]="NQHint",
+      [12]="NQSuccess", [13]=missed and "NQFail" or "NQHint", [15]="NQHint"}) do
+      api.nvim_buf_add_highlight(buf, ns, group, line - 1, 0, -1)
+    end
+    if step then
+      local offset = 10 + (step[6] - 1) * 4
+      api.nvim_buf_add_highlight(buf, ns, "IncSearch", 5 + step[5], offset, offset + 3)
+    end
+  end
+  local function bind(lhs, key)
+    vim.keymap.set("n", lhs, function()
+      if key == "Q" or (not steps[index] and key == "Enter") then
+        close_win(win)
+      elseif key == "Backspace" then
+        index = 1
+        draw()
+      elseif steps[index] and key == steps[index][1] then
+        index = index + 1
+        draw()
+      elseif key == "Esc" and steps[index] and steps[index][2] == "COMMAND" then
+        index = 11
+        draw()
+      else
+        draw(true)
+      end
+    end, { buffer = buf, nowait = true, silent = true })
+  end
+  for code = 32, 126 do
+    local key = string.char(code)
+    bind(key == "<" and "<lt>" or key, key)
+  end
+  bind("<CR>", "Enter")
+  bind("<Esc>", "Esc")
+  bind("<BS>", "Backspace")
+  for _, key in ipairs({"Left", "Right", "Up", "Down"}) do bind("<" .. key .. ">", key) end
+  draw()
+end
+
 function M.dashboard(state)
   define_highlights()
   state = state or require("neoquest.progress").load()
@@ -1432,6 +1545,7 @@ function M.dashboard(state)
   end
   map("q",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
   map("<Esc>", "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
+  map("v",     "<cmd>lua require('neoquest.ui').basics()<CR>")
   map("e",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR><cmd>NeoQuest learn<CR>")
   map("r",     "<cmd>lua require('neoquest.engine').start()<CR>")
   map("s",     "<cmd>NeoQuest stats<CR>")
@@ -1479,6 +1593,8 @@ function M._apply_dashboard_highlights(buf, lines)
     local ln = i - 1
     if l:match("N E O Q U E S T") then
       vim.api.nvim_buf_add_highlight(buf, ns, "NQLogo",    ln, 0, -1)
+    elseif l:match("New to Vim") then
+      vim.api.nvim_buf_add_highlight(buf, ns, "NQSuccess", ln, 0, -1)
     elseif l:match("Terminal  Vim  RPG") then
       vim.api.nvim_buf_add_highlight(buf, ns, "NQMuted",   ln, 0, -1)
     elseif l:match("Novice") or l:match("Apprentice") or l:match("Journeyman")
