@@ -226,7 +226,7 @@ do
   local done_count = 0
   local exit_codes = {}
   local function spawn_worker(wid)
-    return fn.jobstart({ 'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', script_path }, {
+    return fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', script_path }, {
       env = {
         NQ_TEST_HOME = vim.env.NQ_TEST_HOME,
         XDG_DATA_HOME = vim.env.XDG_DATA_HOME,
@@ -321,7 +321,7 @@ do
     local holder_path = vim.env.NQ_TEST_HOME .. '/holder.lua'
     write_bytes(holder_path, holder_lua)
     local holder_done, holder_rc = false, -1
-    fn.jobstart({ 'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
+    fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
       env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
       on_exit = function(_, rc) holder_done, holder_rc = true, rc end,
     })
@@ -403,7 +403,7 @@ do
       -- 5c: Pending-save queue keeps overlapping rounds when locked and flushes both once free
       reset_save(store)
       local h2_done, h2_rc = false, -1
-      fn.jobstart({ 'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
+      fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
         env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
         on_exit = function(_, rc) h2_done, h2_rc = true, rc end,
       })
@@ -653,77 +653,160 @@ do
       string.format('%s goal_keys=%s != sum_par=%d', lesson.id, tostring(lesson.goal_keys), sum_par))
   end
 
-  -- 7) 200 seeds of every lesson and boss phase: official solution works in real Neovim
-  --    AND BFS over movement reps proves no shorter solution exists using keys taught so far.
-  local taught_by_source = {
-    ['1.1'] = { 'j', 'k' },
-    ['1.2'] = { 'j', 'k', 'h', 'l' },
-    ['1.4'] = { 'j', 'k', 'h', 'l', 'w', 'b' },
-    ['1.5'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
-    ['boss1.1'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
-    ['boss1.2'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
-  }
+  -- 7) Item 9: Full 200 seeds x ALL 10 reps of every lesson and boss phase (16,000 cases!)
+  --    Split across 4 parallel child nvim workers so full coverage stays fast with zero sampling.
+  do
+    local drill_worker_lua = [[
+      local api = vim.api
+      vim.opt.runtimepath:prepend(vim.fn.getcwd())
+      local drills = require('neoquest.arcade.drills')
 
-  local sources = { '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1.1', 'boss1.2', 'boss1.3' }
-  for _, src in ipairs(sources) do
-    for seed = 1, 200 do
-      local n = ((seed - 1) % 10) + 1
-      local rep = drills.rep(src, n, seed)
-      assert(rep.coach and #rep.coach > 0, src .. ' missing coach')
-      assert(rep.skill and #rep.skill > 0, src .. ' missing skill')
-      run_solution_in_nvim(rep)
+      local s_start = tonumber(vim.env.SEED_START)
+      local s_end = tonumber(vim.env.SEED_END)
+      local scratch_buf = api.nvim_create_buf(false, true)
+      local scratch_win = api.nvim_get_current_win()
+      api.nvim_win_set_buf(scratch_win, scratch_buf)
 
-      -- BFS check on movement reps across all 200 seeds
-      if taught_by_source[src] and rep.goal.cursor then
-        local shorter = bfs_shortest_motion(rep, taught_by_source[src], rep.par - 1)
-        assert(shorter == nil,
-          string.format('%s n=%d seed=%d: found shorter %q < par %d (sol=%q)',
-            src, n, seed, tostring(shorter), rep.par, rep.solution))
+      local function split_keys(seq)
+        local out, i = {}, 1
+        while i <= #seq do
+          if seq:sub(i, i) == '<' then
+            local close = seq:find('>', i, true)
+            assert(close, 'unclosed key token in ' .. seq)
+            out[#out + 1] = seq:sub(i, close)
+            i = close + 1
+          else
+            out[#out + 1] = seq:sub(i, i)
+            i = i + 1
+          end
+        end
+        return out
       end
+
+      local function is_goal_met(rep)
+        if api.nvim_get_mode().mode ~= (rep.mode or 'n') then return false end
+        if rep.goal.cursor then
+          local cur = api.nvim_win_get_cursor(scratch_win)
+          if cur[1] ~= rep.goal.cursor[1] or cur[2] ~= rep.goal.cursor[2] then return false end
+        end
+        if rep.goal.lines then
+          local cl = api.nvim_buf_get_lines(scratch_buf, 0, -1, false)
+          if #cl ~= #rep.goal.lines then return false end
+          for i = 1, #cl do
+            if cl[i] ~= rep.goal.lines[i] then return false end
+          end
+        end
+        return true
+      end
+
+      local function bfs_shortest(rep, allowed_keys, max_depth)
+        if max_depth <= 0 then return nil end
+        api.nvim_buf_set_lines(scratch_buf, 0, -1, false, rep.lines)
+        local tr, tc = rep.goal.cursor[1], rep.goal.cursor[2]
+        local sk = rep.cursor[1] .. ':' .. rep.cursor[2]
+        local visited = { [sk] = true }
+        local queue = { { r = rep.cursor[1], c = rep.cursor[2], d = 0, path = '' } }
+        local head = 1
+        while head <= #queue do
+          local node = queue[head]
+          head = head + 1
+          if node.d < max_depth then
+            for _, k in ipairs(allowed_keys) do
+              api.nvim_win_set_cursor(scratch_win, { node.r, node.c })
+              api.nvim_feedkeys(k, 'nx', false)
+              local nxt = api.nvim_win_get_cursor(scratch_win)
+              if nxt[1] == tr and nxt[2] == tc then return node.path .. k end
+              local nk = nxt[1] .. ':' .. nxt[2]
+              if not visited[nk] then
+                visited[nk] = true
+                queue[#queue + 1] = { r = nxt[1], c = nxt[2], d = node.d + 1, path = node.path .. k }
+              end
+            end
+          end
+        end
+        return nil
+      end
+
+      local taught = {
+        ['1.1'] = { 'j', 'k' },
+        ['1.2'] = { 'j', 'k', 'h', 'l' },
+        ['1.4'] = { 'j', 'k', 'h', 'l', 'w', 'b' },
+        ['1.5'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+        ['boss1.1'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+        ['boss1.2'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+      }
+      local sources = { '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1.1', 'boss1.2', 'boss1.3' }
+      local esc = api.nvim_replace_termcodes('<Esc>', true, false, true)
+
+      for _, src in ipairs(sources) do
+        for seed = s_start, s_end do
+          for n = 1, 10 do
+            local rep = drills.rep(src, n, seed)
+            assert(rep.coach and #rep.coach > 0 and #rep.coach <= 70,
+              string.format('%s n=%d seed=%d coach invalid/too long (%d): %s', src, n, seed, #(rep.coach or ''), tostring(rep.coach)))
+            assert(rep.skill and #rep.skill > 0, src .. ' missing skill')
+            api.nvim_buf_set_lines(scratch_buf, 0, -1, false, rep.lines)
+            api.nvim_win_set_cursor(scratch_win, rep.cursor)
+            api.nvim_feedkeys(esc, 'nx', false)
+            assert(not is_goal_met(rep), string.format('%s n=%d seed=%d start already meets goal', src, n, seed))
+            assert(#split_keys(rep.solution) == rep.par,
+              string.format('%s n=%d seed=%d sol %q != par %d', src, n, seed, rep.solution, rep.par))
+            api.nvim_feedkeys(api.nvim_replace_termcodes(rep.solution, true, false, true), 'nx', false)
+            assert(is_goal_met(rep), string.format('%s n=%d seed=%d sol %q missed goal', src, n, seed, rep.solution))
+
+            if taught[src] and rep.goal.cursor then
+              local shorter = bfs_shortest(rep, taught[src], rep.par - 1)
+              assert(shorter == nil,
+                string.format('%s n=%d seed=%d shorter %q < par %d', src, n, seed, tostring(shorter), rep.par))
+            end
+            if src == 'boss1.1' then
+              assert(rep.solution:match('^[hjkl]+$'))
+              local alt1 = bfs_shortest(rep, { 'w', 'b', 'e', 'W', 'B', 'E' }, rep.par)
+              assert(alt1 == nil, string.format('boss1.1 n=%d seed=%d solved without hjkl: %s', n, seed, tostring(alt1)))
+            elseif src == 'boss1.2' then
+              assert(rep.solution:match('^[wbe]+$'))
+              local alt2 = bfs_shortest(rep, { 'h', 'j', 'k', 'l', 'W', 'B', 'E' }, rep.par)
+              assert(alt2 == nil, string.format('boss1.2 n=%d seed=%d solved without w/b/e: %s', n, seed, tostring(alt2)))
+            elseif src == 'boss1.3' then
+              assert(rep.goal.lines ~= nil and rep.solution:find('i', 1, true) and rep.solution:find('<Esc>', 1, true))
+            end
+          end
+        end
+      end
+    ]]
+
+    local dw_path = vim.env.NQ_TEST_HOME .. '/drill_worker.lua'
+    write_bytes(dw_path, drill_worker_lua)
+    local workers_done = 0
+    local worker_errs = {}
+    local ranges = { { 1, 50 }, { 51, 100 }, { 101, 150 }, { 151, 200 } }
+    for wi, rg in ipairs(ranges) do
+      local stderr_lines = {}
+      fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', dw_path }, {
+        env = {
+          SEED_START = tostring(rg[1]),
+          SEED_END = tostring(rg[2]),
+        },
+        on_stderr = function(_, data)
+          for _, l in ipairs(data or {}) do
+            if l ~= '' then stderr_lines[#stderr_lines + 1] = l end
+          end
+        end,
+        on_exit = function(_, code)
+          if code ~= 0 then
+            worker_errs[#worker_errs + 1] = string.format('worker %d (%d..%d) rc=%d: %s',
+              wi, rg[1], rg[2], code, table.concat(stderr_lines, '\n'))
+          end
+          workers_done = workers_done + 1
+        end,
+      })
     end
+    assert(vim.wait(30000, function() return workers_done == #ranges end, 20),
+      'Item 9: parallel drill verification workers timed out')
+    assert(#worker_errs == 0, 'Item 9: drill verification failures:\n' .. table.concat(worker_errs, '\n'))
   end
 
-  -- 8) Boss phase weak-spot verification (check ALL 10 reps per seed!):
-  --    Phase 1: w/b/e/W/B/E alone cannot solve in <= par keys; requires h/j/k/l
-  --    Phase 2: h/j/k/l/W/B/E alone cannot solve in <= par keys (nor uppercase sol); requires w/b/e
-  --    Phase 3: requires i and <Esc> (goal.lines differs from start lines)
-  for seed = 1, 20 do
-    for n = 1, 10 do
-      local p1 = drills.rep('boss1', n, seed, 1)
-      assert(p1.solution:match('^[hjkl]+$'), 'boss1.1 solution must use hjkl: ' .. p1.solution)
-      run_solution_in_nvim(p1)
-      local alt1 = bfs_shortest_motion(p1, { 'w', 'b', 'e', 'W', 'B', 'E' }, p1.par)
-      assert(alt1 == nil, 'boss1.1 solved without hjkl: ' .. tostring(alt1))
-
-      local p2 = drills.rep('boss1', n, seed, 2)
-      assert(p2.solution:match('^[wbe]+$'), 'boss1.2 solution must use w/b/e: ' .. p2.solution)
-      run_solution_in_nvim(p2)
-      -- Finding 11: neither uppercase W/B/E nor {h,j,k,l,W,B,E} may solve phase 2 at par
-      local alt2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l', 'W', 'B', 'E' }, p2.par)
-      assert(alt2 == nil,
-        string.format('F11 boss1.2 n=%d seed=%d solved without w/b/e using %q (par=%d)',
-          n, seed, tostring(alt2), p2.par))
-      local shorter2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E' }, p2.par - 1)
-      assert(shorter2 == nil,
-        string.format('F11 boss1.2 n=%d seed=%d has shorter solution %q < par %d',
-          n, seed, tostring(shorter2), p2.par))
-
-      local p3 = drills.rep('boss1', n, seed, 3)
-      assert(p3.goal.lines ~= nil, 'boss1.3 must be a text edit goal')
-      assert(p3.solution:find('i', 1, true) and p3.solution:find('<Esc>', 1, true),
-        'boss1.3 solution must use i and <Esc>: ' .. p3.solution)
-      run_solution_in_nvim(p3)
-    end
-  end
-
-  -- Regression: verify every rep slot 1..10 of seed 42 (used by smoke test)
-  for _, src in ipairs({ '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1.1', 'boss1.2', 'boss1.3' }) do
-    for n = 1, 10 do
-      run_solution_in_nvim(drills.rep(src, n, 42))
-    end
-  end
-
-  print('PASS Task 3: battle rules, 200-seed real Neovim solutions, BFS optimality & boss phases')
+  print('PASS Task 3 & Item 9: battle rules, ALL 200x10 (16,000) real Neovim solutions, full BFS optimality & boss phases')
 end
 
 -- =========================================================================
@@ -993,25 +1076,61 @@ do
       assert(fn.getreg('a') == 'KEEP_ME', 'F8: register a clobbered after ' .. seq .. ': ' .. tostring(fn.getreg('a')))
     end
 
-    -- Finding 9: sustained timed key repeats (40ms apart, mimicking held key) do not drop combo/shield
+    -- Finding 9 / Item 6: NEVER drop input.
+    -- 6a) Deliberate fast taps 80ms apart MUST work (reach rep 3!)
     reset_save(store)
     vim.o.columns, vim.o.lines = 100, 30
     arena.play('1.1', { seed = 42 })
     assert(arena.current_rep().solution == 'j')
-    for _ = 1, 15 do
-      feed('j')
-      vim.wait(40, function() return false end, 10)
+    feed('j') -- solves rep 1
+    vim.wait(80, function() return false end, 10)
+    assert(arena.debug_state().rep_index == 2, 'Item 6a: expected rep 2 after first j')
+    feed('j') -- 1st j of rep 2 (par=2)
+    vim.wait(80, function() return false end, 10)
+    feed('j') -- 2nd j of rep 2 -> MUST solve rep 2 and advance to rep 3!
+    vim.wait(40, function() return false end, 10)
+    local fast_st = arena.debug_state()
+    assert(fast_st.rep_index == 3, 'Item 6a: deliberate 80ms taps were dropped! stuck at rep ' .. tostring(fast_st.rep_index))
+    assert(fast_st.combo == 2 and fast_st.shield == 3, 'Item 6a: unexpected combo/shield: ' .. vim.inspect(fast_st))
+    feed('Q')
+
+    -- 6b) Burst (jjjjjjjjjjjjjjjjjj) must never drop shield or combo on overrun
+    reset_save(store)
+    arena.play('1.1', { seed = 42 })
+    feed(string.rep('j', 18))
+    vim.wait(40, function() return false end, 10)
+    local burst_st = arena.debug_state()
+    assert(burst_st.shield == 3 and burst_st.combo >= 1,
+      'Item 6b: burst lost shield or combo: ' .. vim.inspect(burst_st))
+    feed('Q')
+
+    -- 6c) Held key repeats at 30ms, 60ms, and 90ms intervals must reset overrun without losing shield or combo
+    for _, gap_ms in ipairs({ 30, 60, 90 }) do
+      reset_save(store)
+      arena.play('1.1', { seed = 42 })
+      for _ = 1, 20 do
+        feed('j')
+        vim.wait(gap_ms, function() return false end, 10)
+      end
+      local hst = arena.debug_state()
+      assert(hst.shield == 3 and hst.combo >= 1,
+        string.format('Item 6c (%dms repeat): lost shield or combo: %s', gap_ms, vim.inspect(hst)))
+      feed('Q')
     end
-    local held_st = arena.debug_state()
-    assert(held_st.rep_index == 2, 'F9: held j repeats advanced past rep 2 to ' .. tostring(held_st.rep_index))
-    assert(held_st.rep_keys == 0, 'F9: held j repeats counted against rep 2: ' .. tostring(held_st.rep_keys))
-    assert(held_st.combo == 1 and held_st.shield == 3,
-      'F9: held j repeats hurt combo/shield: ' .. vim.inspect(held_st))
-    -- After a >= 150ms gap, deliberate j must work normally!
-    vim.wait(160, function() return false end, 10)
-    feed(arena.current_rep().solution)
-    vim.wait(30, function() return false end, 10)
-    assert(arena.debug_state().rep_index == 3, 'F9: deliberate j after gap did not solve rep 2')
+
+    -- 6d) Normal deliberate wrong-key overrun MUST still cost 1 shield and reset combo
+    reset_save(store)
+    arena.play('1.1', { seed = 42 })
+    feed('j') -- solve rep 1 (combo=1)
+    vim.wait(150, function() return false end, 10)
+    -- Rep 2 par=2 -> miss_limit = 10 -> 11 wrong 'l' keys must trigger real miss!
+    for _ = 1, 11 do
+      feed('l')
+      vim.wait(10, function() return false end, 5)
+    end
+    local miss_st = arena.debug_state()
+    assert(miss_st.shield == 2 and miss_st.combo == 0,
+      'Item 6d: deliberate wrong-key overrun should cost 1 shield & reset combo: ' .. vim.inspect(miss_st))
     feed('Q')
 
     -- Finding 10: no edits permitted while resize message is showing (60x20)
@@ -1034,8 +1153,18 @@ do
     assert(arena.debug_state().rep_keys == 0, 'F10: keys during resize pause were counted')
     feed('Q')
 
+    -- Item 8: 80x24 Boss weakness line & coach lines must NOT truncate key names
     reset_save(store)
-    print('PASS F7-F10: real mode UI/Visual Q, macro/register cleanup, timed held-key suppression, pause edit lock')
+    vim.o.columns, vim.o.lines = 80, 24
+    arena.play('boss1', { seed = 42 })
+    local boss80 = bg_text()
+    assert(boss80:find('h j k l', 1, true), 'Item 8: 80x24 boss phase 1 truncated h j k l:\n' .. boss80)
+    assert(boss80:find('Weak: h j k l (step inside scales)', 1, true),
+      'Item 8: 80x24 boss weakness desc truncated:\n' .. boss80)
+    feed('Q')
+
+    reset_save(store)
+    print('PASS F7-F10 & Items 6/8: real mode UI/Visual Q, macro/register cleanup, overrun held-key rule, pause edit lock, 80x24 fit')
   end
 end
 
@@ -1116,7 +1245,7 @@ do
     -- Finding 12: production fallback (no explicit env table) must respect LC_ALL=C, not Neovim's internal utf-8 encoding
     local lc_out = fn.system({
       'env', 'LC_ALL=C', 'LANG=C', 'TERM=xterm-256color',
-      'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '--noplugin',
+      vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '--noplugin',
       '-c', 'lua vim.opt.runtimepath:prepend(vim.fn.getcwd()); local m = require("neoquest.arcade.canvas").mode({graphics="auto"}); io.write(m); os.exit(0)',
     })
     assert(lc_out == 'ascii', 'F12: LC_ALL=C without explicit env must detect ascii, got ' .. tostring(lc_out))
@@ -1386,6 +1515,37 @@ do
     vim.wait(40, function() return not home.is_open() end, 10)
     assert(fn.reg_recording() == '', 'F8 dashboard: reg_recording leaked: ' .. fn.reg_recording())
     assert(fn.getreg('a') == 'KEEP_PLUGIN', 'F8 dashboard: reg a clobbered: ' .. tostring(fn.getreg('a')))
+
+    -- Item 7: pre-existing macro recording declines opening as plugin and preserves recording;
+    -- unset registers stay unset after closing.
+    reset_save(store)
+    fn.setreg('z', {})
+    assert(next(fn.getreginfo('z')) == nil, 'Item 7 setup: reg z should start unset')
+    feed('qa')
+    assert(fn.reg_recording() == 'a', 'Item 7 setup: recording a should be active')
+    local opened = require('neoquest.arcade').open()
+    assert(opened == false and not require('neoquest.arcade.arena').is_open() and not home.is_open(),
+      'Item 7: plugin must decline to open while macro is recording')
+    assert(fn.reg_recording() == 'a', 'Item 7: pre-existing macro recording must remain active')
+    api.nvim_feedkeys('q', 'nx', false) -- stop our test recording cleanly
+    assert(fn.reg_recording() == '')
+
+    -- Verify unset register 'z' stays truly unset after opening and closing Arcade
+    home.open({ instant = true })
+    feed('q')
+    assert(next(fn.getreginfo('z')) == nil,
+      'Item 7: unset register z became set: ' .. vim.inspect(fn.getreginfo('z')))
+
+    -- Item 8: small 80x24 rings have a clear space gap around centered numbers
+    reset_save(store)
+    store.update(function(st)
+      store.record_round(st, { lesson = '1.1', ms = 82000, keys = 30, crits = 2, kills = 1, reps = {}, day = '2026-02-10' })
+    end)
+    vim.o.columns, vim.o.lines = 80, 24
+    home.open({ instant = true })
+    local txt_ring80 = buf_text()
+    assert(txt_ring80:find(' 24% ', 1, true), 'Item 8: small 80x24 ring number 24% lacks clear space gap:\n' .. txt_ring80)
+    feed('q')
   end
 
   reset_save(store)

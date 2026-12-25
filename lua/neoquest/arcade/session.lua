@@ -1,6 +1,7 @@
 -- Shared session guard for Arcade (Home + Arena):
 -- Snapshots and restores editor options, stops stray macro recording, and
--- preserves player registers across every exit path.
+-- preserves player registers (including restoring unset registers as unset where
+-- Neovim allows it; note that Neovim's read-only '.' register cannot be set via setreg).
 local M = {}
 
 local api = vim.api
@@ -16,12 +17,32 @@ local depth = 0
 local saved_opts = nil
 local saved_regs = nil
 
+-- Decline opening as a Neovim plugin if the player is actively recording a macro,
+-- leaving their in-progress recording untouched.
+function M.can_open()
+  if vim.g.neoquest_standalone then
+    return true
+  end
+  local rec = ''
+  pcall(function() rec = fn.reg_recording() end)
+  if rec ~= '' then
+    vim.notify(
+      string.format('NeoQuest Arcade: finish macro recording (@%s) with q before opening.', rec),
+      vim.log.levels.WARN
+    )
+    return false
+  end
+  return true
+end
+
 local function snapshot_regs()
   local snap = {}
   for _, r in ipairs(SAVED_REGS) do
     local ok, info = pcall(fn.getreginfo, r)
-    if ok and type(info) == 'table' then
+    if ok and type(info) == 'table' and info.regcontents ~= nil then
       snap[r] = info
+    else
+      snap[r] = false -- explicitly unset
     end
   end
   return snap
@@ -31,10 +52,11 @@ local function restore_regs(snap)
   if not snap then return end
   for _, r in ipairs(SAVED_REGS) do
     local info = snap[r]
-    if info and info.regcontents then
+    if info and type(info) == 'table' and info.regcontents ~= nil then
       pcall(fn.setreg, r, info)
     else
-      pcall(fn.setreg, r, '')
+      -- Passing {} restores an unset register back to truly unset in Neovim
+      pcall(fn.setreg, r, {})
     end
   end
 end

@@ -410,10 +410,10 @@ local function render(s)
     end
 
     -- Three Rings section (value and goal centered INSIDE each solid ring!)
-    local col_w = math.floor((inner - 4) / 3)
-    local gap = '  '
+    local gap = compact and ' ' or '  '
+    local col_w = math.floor((inner - 4 - (#gap * 2 - 2)) / 3)
     local ring_cols = ascii and math.min(col_w, compact and 22 or 26)
-      or math.min(col_w, math.max(16, ring_rows * 2 + 4))
+      or math.min(col_w, math.max(18, ring_rows * 2 + 6))
     local ring_pad_l = math.floor((col_w - ring_cols) / 2)
     local ring_pad_r = col_w - ring_cols - ring_pad_l
 
@@ -593,6 +593,9 @@ end
 
 function M.open(opts)
   opts = opts or {}
+  if not session.can_open() then
+    return false
+  end
   if active then
     close_home(active, function() end)
   end

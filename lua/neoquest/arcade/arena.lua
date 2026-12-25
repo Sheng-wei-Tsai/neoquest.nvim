@@ -14,7 +14,7 @@ local KEY_NS = api.nvim_create_namespace('neoquest_arcade_keys')
 local BG_NS = api.nvim_create_namespace('neoquest_arcade_bg')
 local EDIT_NS = api.nvim_create_namespace('neoquest_arcade_edit')
 
-local REPEAT_GAP_MS = 135
+local HELD_GAP_MS = 120
 
 local function now_ms()
   return uv.hrtime() / 1e6
@@ -227,9 +227,11 @@ local function cleanup(s, result)
   s.bg_win = nil
 
   delete_buf_safe(s.edit_buf)
+  delete_buf_safe(s.pause_buf)
   delete_buf_safe(s.result_buf)
   delete_buf_safe(s.bg_buf)
   s.edit_buf = nil
+  s.pause_buf = nil
   s.result_buf = nil
   s.bg_buf = nil
 
@@ -498,6 +500,28 @@ local function render_bg(s)
   end
 end
 
+local function ensure_pause_buf(s)
+  if s.pause_buf and api.nvim_buf_is_valid(s.pause_buf) then
+    return s.pause_buf
+  end
+  local pb = api.nvim_create_buf(false, true)
+  vim.bo[pb].buftype = 'nofile'
+  vim.bo[pb].bufhidden = 'wipe'
+  vim.bo[pb].swapfile = false
+  vim.bo[pb].modifiable = false
+  local function quit_mid() cleanup(s, nil) end
+  local opts = { buffer = pb, silent = true, nowait = true }
+  for _, qk in ipairs({ 'Q', 'ZZ', 'ZQ', '<C-c>' }) do
+    vim.keymap.set('n', qk, quit_mid, opts)
+  end
+  -- Swallow editing keys silently on Neovim 0.9.5 (avoids E21 on modifiable=false)
+  for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
+    vim.keymap.set('n', ek, '<Nop>', opts)
+  end
+  s.pause_buf = pb
+  return pb
+end
+
 local function layout_windows(s)
   if not s or s.closing then return end
   local cols = vim.o.columns
@@ -517,11 +541,18 @@ local function layout_windows(s)
 
   if s.edit_win and api.nvim_win_is_valid(s.edit_win) then
     if s.too_small or s.showing_result then
-      if s.too_small and s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
+      if s.too_small and not s.showing_result then
         if api.nvim_get_mode().mode ~= 'n' then
           pcall(vim.cmd, 'stopinsert')
         end
-        vim.bo[s.edit_buf].modifiable = false
+        if s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
+          vim.bo[s.edit_buf].bufhidden = 'hide'
+          vim.bo[s.edit_buf].modifiable = false
+        end
+        local pb = ensure_pause_buf(s)
+        if api.nvim_win_get_buf(s.edit_win) ~= pb then
+          api.nvim_win_set_buf(s.edit_win, pb)
+        end
       end
       api.nvim_win_set_config(s.edit_win, {
         relative = 'editor',
@@ -533,7 +564,18 @@ local function layout_windows(s)
       })
     else
       if s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
+        if api.nvim_win_get_buf(s.edit_win) ~= s.edit_buf then
+          api.nvim_win_set_buf(s.edit_win, s.edit_buf)
+          vim.wo[s.edit_win].number = true
+          vim.wo[s.edit_win].relativenumber = false
+          vim.wo[s.edit_win].numberwidth = 3
+        end
+        vim.bo[s.edit_buf].bufhidden = 'wipe'
         vim.bo[s.edit_buf].modifiable = true
+      end
+      if s.pause_buf then
+        delete_buf_safe(s.pause_buf)
+        s.pause_buf = nil
       end
       local rep = s.rep
       local is_edit = rep and rep.goal and rep.goal.lines ~= nil
@@ -914,7 +956,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
   return false
 end
 
-start_rep = function(s, idx, is_retry)
+start_rep = function(s, idx, is_retry, keep_held_chain)
   if s.closing or s.showing_result then return end
   s.transitioning = true
   s.rep_index = idx
@@ -922,6 +964,13 @@ start_rep = function(s, idx, is_retry)
   s.pending_keys = 0
   s.show_solution = false
   s.flash_msg = nil
+  if keep_held_chain then
+    s.all_same_as_prev_solve = true
+    s.last_key_at = now_ms()
+  else
+    s.all_same_as_prev_solve = (s.prev_solve_key ~= nil)
+    s.last_key_at = s.prev_solve_at or 0
+  end
   if not is_retry then
     s.rep_had_miss = false
     if s.kind == 'boss' then
@@ -974,11 +1023,9 @@ local function solve_current_rep(s, from_on_key)
   local had_miss = s.rep_had_miss
   s.pending_keys = 0
   s.transitioning = true
-  -- Suppress sustained repeats of the solving key until a ~135ms gap or a different key
-  if s.last_counted_key then
-    s.suppress_key = s.last_counted_key
-    s.suppress_until = now_ms() + REPEAT_GAP_MS
-  end
+  -- Record solving key + timestamp for held-key overrun detection (never drops input)
+  s.prev_solve_key = s.last_counted_key
+  s.prev_solve_at = now_ms()
 
   local function finish_solve()
     if s.closing or s.showing_result then return end
@@ -1007,9 +1054,22 @@ local function check_progress(s)
     return
   end
 
+  local b = s.battle
   while s.pending_keys > 0 and not s.closing and not s.showing_result and not s.transitioning do
+    local will_overrun = (b.kind == 'lesson' and (b.rep_keys + 1) > b.miss_limit)
+      or (b.kind == 'boss' and (b.charge_keys + 1) >= b.charge_limit)
+    if will_overrun and s.all_same_as_prev_solve then
+      -- Every key in this rep was the same key continuing without a gap from the solving key:
+      -- reset the rep cleanly with NO loss of shield or combo.
+      s.total_keys = math.max(0, s.total_keys - s.rep_keys)
+      s.pending_keys = 0
+      start_rep(s, s.rep_index, true, true)
+      s.flash_msg = 'Held key overrun — rep reset (shield & combo kept).'
+      render_bg(s)
+      return
+    end
     s.pending_keys = s.pending_keys - 1
-    local fx = battle.apply(s.battle, { type = 'key' })
+    local fx = battle.apply(b, { type = 'key' })
     if #fx > 0 then
       local stopped = handle_effects(s, fx, nil, false)
       if stopped then return end
@@ -1036,6 +1096,9 @@ end
 
 function M.play(id, opts)
   opts = opts or {}
+  if not session.can_open() then
+    return false
+  end
   if active then
     cleanup(active, nil)
   end
@@ -1082,8 +1145,10 @@ function M.play(id, opts)
     rep_records = {},
     rep_had_miss = false,
     last_counted_key = nil,
-    suppress_key = nil,
-    suppress_until = 0,
+    prev_solve_key = nil,
+    prev_solve_at = 0,
+    all_same_as_prev_solve = false,
+    last_key_at = 0,
     too_small = false,
     showing_result = false,
     closing = false,
@@ -1188,9 +1253,6 @@ function M.play(id, opts)
       end
 
       if s.transitioning then
-        if s.suppress_key and raw == s.suppress_key then
-          s.suppress_until = now_ms() + REPEAT_GAP_MS
-        end
         return ''
       end
       if api.nvim_get_current_win() ~= s.edit_win then
@@ -1198,40 +1260,24 @@ function M.play(id, opts)
       end
 
       -- If the previous key in a fast typeahead burst already satisfied the goal,
-      -- solve immediately and swallow leftover keys before they touch the next rep.
+      -- solve immediately so buffered burst keys don't corrupt the solved rep.
       if s.pending_keys > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
         solve_current_rep(s, true)
         return ''
       end
 
-      -- Held-key repeat suppression across rep boundaries (Finding 9)
-      if s.suppress_key then
-        local t = now_ms()
-        if t < s.suppress_until then
-          if raw == s.suppress_key then
-            s.suppress_until = t + REPEAT_GAP_MS
-            -- On Neovim 0.9 where returning '' is ignored, snap cursor back to rep start
-            if fn.has('nvim-0.10') == 0 and s.rep_keys == 0 then
-              vim.schedule(function()
-                if not s.closing and s.rep_keys == 0 and s.rep and s.edit_win and api.nvim_win_is_valid(s.edit_win) then
-                  pcall(api.nvim_win_set_cursor, s.edit_win, s.rep.cursor)
-                end
-              end)
-            end
-            return ''
-          else
-            s.suppress_key = nil
-            s.suppress_until = 0
-          end
-        else
-          s.suppress_key = nil
-          s.suppress_until = 0
-        end
-      end
-
       if not is_countable_key(raw, mode) then
         return
       end
+      -- Track whether this rep consists solely of continuous repeats of the previous solving key
+      local t = now_ms()
+      if s.all_same_as_prev_solve then
+        if raw ~= s.prev_solve_key or (t - s.last_key_at) > HELD_GAP_MS then
+          s.all_same_as_prev_solve = false
+        end
+      end
+      s.last_key_at = t
+
       -- Clear temporary arrow/mouse flash on real Vim input
       if s.flash_msg then s.flash_msg = nil end
       s.last_counted_key = raw

@@ -99,17 +99,17 @@ M.boss = {
     {
       label = 'h j k l',
       skills = { 'h', 'j', 'k', 'l' },
-      desc = 'Phase 1 weakness: step inside scales with h j k l',
+      desc = 'Weak: h j k l (step inside scales)',
     },
     {
       label = 'w b e',
       skills = { 'w', 'b', 'e' },
-      desc = 'Phase 2 weakness: leap across runes with w, b, e',
+      desc = 'Weak: w b e (leap across symbols)',
     },
     {
       label = 'i <Esc>',
       skills = { 'i', '<Esc>' },
-      desc = 'Phase 3 weakness: patch the wyrm core with i ... <Esc>',
+      desc = 'Weak: i <Esc> (patch wyrm core)',
     },
   },
 }
