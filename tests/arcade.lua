@@ -849,3 +849,166 @@ do
 
   print('PASS Task 5: canvas (mode table, rings 0/50/100 + clamp, line charts 0/1/20/equal, UTF-8 & ASCII)')
 end
+
+-- =========================================================================
+-- Task 6: Dashboard & :NeoQuest arcade tests
+-- =========================================================================
+do
+  local api = vim.api
+  local store = require('neoquest.arcade.store')
+  local home = require('neoquest.arcade.home')
+
+  local function feed(seq)
+    api.nvim_feedkeys(api.nvim_replace_termcodes(seq, true, false, true), 'xt', false)
+  end
+
+  local function buf_lines()
+    return api.nvim_buf_get_lines(api.nvim_get_current_buf(), 0, -1, false)
+  end
+
+  local function buf_text()
+    return table.concat(buf_lines(), '\n')
+  end
+
+  local function assert_fits(cols, rows, label)
+    local ls = buf_lines()
+    assert(#ls <= rows, string.format('%s: %d lines > %d rows', label, #ls, rows))
+    for i, l in ipairs(ls) do
+      local dw = fn.strdisplaywidth(l)
+      assert(dw <= cols, string.format('%s line %d: width %d > %d (%q)', label, i, dw, cols, l))
+    end
+  end
+
+  -- 1) Fresh state shows invitations and no invented numbers
+  do
+    reset_save(store)
+    vim.o.columns, vim.o.lines = 100, 30
+    home.open({ instant = true })
+    assert(home.is_open(), 'home should be open')
+    local txt = buf_text()
+    assert(txt:find('CONTINUE', 1, true), 'missing CONTINUE')
+    assert(txt:find('1.1 First Steps', 1, true), 'fresh Continue should target 1.1 First Steps')
+    assert(txt:find('Play round 1 to light up', 1, true), 'fresh charts must show invitation, not fake data')
+    assert_fits(100, 30, 'fresh 100x30')
+    feed('q')
+    assert(not home.is_open(), 'q should close home')
+  end
+
+  -- 2) 82 s best with a 20 s goal draws 24%; test 80x24, 100x30, 200x50 & 79x23
+  do
+    reset_save(store)
+    store.update(function(st)
+      store.record_round(st, {
+        lesson = '1.1',
+        ms = 82000,
+        keys = 30,
+        crits = 2,
+        kills = 1,
+        reps = {
+          { skill = 'j', ok = true },
+          { skill = 'j', ok = false },
+          { skill = 'j', ok = true },
+          { skill = 'j', ok = false },
+          { skill = 'j', ok = true },
+        },
+        day = '2026-02-10',
+      })
+    end)
+
+    -- 80x24: fits without scrolling, shows Continue, all metrics, 24%, weak spot and footer
+    vim.o.columns, vim.o.lines = 80, 24
+    home.open({ instant = true })
+    assert_fits(80, 24, 'metrics 80x24')
+    local txt80 = buf_text()
+    assert(txt80:find('CONTINUE', 1, true), '80x24 missing CONTINUE')
+    assert(txt80:find('24%', 1, true), '80x24 missing 24% for 82s vs 20s goal:\n' .. txt80)
+    assert(txt80:find('TIME', 1, true) and txt80:find('FASTEST', 1, true) and txt80:find('FEWEST', 1, true),
+      '80x24 missing metric headers')
+    assert(txt80:find('Weak Spot', 1, true), '80x24 missing Weak Spot')
+    assert(txt80:find('[q] Quit', 1, true), '80x24 missing footer')
+
+    -- 100x30
+    vim.o.columns, vim.o.lines = 100, 30
+    api.nvim_exec_autocmds('VimResized', {})
+    assert_fits(100, 30, 'metrics 100x30')
+
+    -- 200x50
+    vim.o.columns, vim.o.lines = 200, 50
+    api.nvim_exec_autocmds('VimResized', {})
+    assert_fits(200, 50, 'metrics 200x50')
+
+    -- 79x23 shows resize message
+    vim.o.columns, vim.o.lines = 79, 23
+    api.nvim_exec_autocmds('VimResized', {})
+    assert_fits(79, 23, 'too_small 79x23')
+    local txt_small = buf_text()
+    assert(txt_small:find('80x24', 1, true), '79x23 must show 80x24 resize message')
+
+    vim.o.columns, vim.o.lines = 100, 30
+    feed('q')
+  end
+
+  -- 3) Corrupt save shows a warning and stays playable
+  do
+    reset_save(store)
+    local bad = '{"version":1,"xp":'
+    write_bytes(store.path(), bad)
+    vim.o.columns, vim.o.lines = 100, 30
+    home.open({ instant = true })
+    local txt = buf_text()
+    assert(txt:lower():find('corrupt', 1, true) or txt:lower():find('warning', 1, true),
+      'corrupt save must show warning on dashboard')
+    assert(txt:find('CONTINUE', 1, true), 'dashboard must stay playable with corrupt save')
+    feed('q')
+    assert(read_bytes(store.path()) == bad, 'dashboard must not overwrite corrupt save')
+    reset_save(store)
+  end
+
+  -- 4) Continue target progression: first uncleared lesson -> boss -> weak spot
+  do
+    local st = store.default_state()
+    assert(home.continue_target(st).id == '1.1')
+    store.record_round(st, { lesson = '1.1', ms = 20000, keys = 25, crits = 5, kills = 3, reps = {}, day = '2026-02-10' })
+    assert(home.continue_target(st).id == '1.2')
+    for _, id in ipairs({ '1.2', '1.3', '1.4', '1.5' }) do
+      store.record_round(st, {
+        lesson = id,
+        ms = 20000,
+        keys = 25,
+        crits = 5,
+        kills = 3,
+        reps = {
+          { skill = 'w', ok = true },
+          { skill = 'w', ok = false },
+        },
+        day = '2026-02-10',
+      })
+    end
+    assert(home.continue_target(st).id == 'boss1', 'after 5 lessons Continue must target boss1')
+    store.record_boss(st, { boss = 'boss1', won = true, shield = 3, day = '2026-02-10' })
+    local after_boss = home.continue_target(st)
+    assert(after_boss.kind == 'weak' and after_boss.skill == 'w',
+      'after boss win Continue must target weak spot, got ' .. vim.inspect(after_boss))
+  end
+
+  -- 5) :NeoQuest arcade command and completion
+  do
+    reset_save(store)
+    store.update(function(st) st.onboarded = true end)
+    vim.o.columns, vim.o.lines = 100, 30
+    vim.cmd('NeoQuest arcade')
+    assert(home.is_open(), ':NeoQuest arcade should open home when onboarded')
+    feed('q')
+    assert(not home.is_open())
+
+    local comp = fn.getcompletion('NeoQuest a', 'cmdline')
+    local has_arcade = false
+    for _, c in ipairs(comp) do
+      if c == 'arcade' then has_arcade = true end
+    end
+    assert(has_arcade, ':NeoQuest completion must include arcade')
+  end
+
+  reset_save(store)
+  print('PASS Task 6: dashboard (fresh, 24% ring, 80x24/100x30/200x50/79x23, corrupt warning, Continue targets, :NeoQuest arcade)')
+end

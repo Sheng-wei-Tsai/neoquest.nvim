@@ -143,9 +143,9 @@ Follow the approved layout: header with level and streak, Continue, three rings,
 
 Keys: `j/k` move, `Enter` run, `h/l` lesson, `g` graphics, `m` motion, `c` chapter list, `q` quit. Show them in a footer. The weak spot starts a 10-rep drill of that skill, recorded under the lesson that teaches it.
 
-- [ ] Write failing tests: fresh state shows invitations and no invented numbers; 82 s best with a 20 s goal draws 24%; no line exceeds the window at 80x24, 100x30 and 200x50; 80x24 shows Continue, all metrics, weak spot and footer without scrolling; 79x23 shows the resize message; a corrupt save shows a warning and stays playable; Continue targets the first uncleared lesson, then the boss, then the weak spot.
-- [ ] See them fail, implement, see them pass, commit.
-- [ ] Add `:NeoQuest arcade` in `init.lua` and to completion in `plugin/neoquest.lua`.
+- [x] Write failing tests: fresh state shows invitations and no invented numbers; 82 s best with a 20 s goal draws 24%; no line exceeds the window at 80x24, 100x30 and 200x50; 80x24 shows Continue, all metrics, weak spot and footer without scrolling; 79x23 shows the resize message; a corrupt save shows a warning and stays playable; Continue targets the first uncleared lesson, then the boss, then the weak spot.
+- [x] See them fail, implement, see them pass, commit.
+- [x] Add `:NeoQuest arcade` in `init.lua` and to completion in `plugin/neoquest.lua`.
 
 ### Task 7: Launcher and installer
 

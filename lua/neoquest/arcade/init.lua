@@ -1,0 +1,30 @@
+local M = {}
+
+local store = require('neoquest.arcade.store')
+local arena = require('neoquest.arcade.arena')
+local home = require('neoquest.arcade.home')
+
+function M.open(opts)
+  opts = opts or {}
+  local st, err = store.load()
+  local has_clears = false
+  for _, rec in pairs(st.lessons or {}) do
+    if rec.clears and rec.clears > 0 then
+      has_clears = true
+      break
+    end
+  end
+
+  if err == nil and not st.onboarded and not has_clears then
+    return arena.play('1.1', {
+      seed = opts.seed,
+      on_exit = function()
+        home.open(opts)
+      end,
+    })
+  end
+
+  return home.open(opts)
+end
+
+return M
