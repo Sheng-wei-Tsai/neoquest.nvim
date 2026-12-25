@@ -5,3 +5,170 @@ Readiness rubric before implementation (100 points). 20 curriculum progression a
 ## Phase 2 · Forge
 
 Neon implements a restricted expression interpreter, 15 labs and the terminal game. Codex integrates the shared save, optional local review and evidence. Unlock two branches after the first boss. Converge on the final agent boss. Preserve old progress and never execute player input as host code. Test against independently written answers, cross-day review, UI actions, bad saves and asynchronous failures. Keep the Phase 1 rubric and >85 gate.
+
+## Phase 3 · Arcade
+
+> **For agentic workers:** work task by task, in order, ticking the checkboxes. If you have the superpowers skills, use superpowers:executing-plans.
+
+**Goal:** A beginner installs NeoQuest with one command in any macOS or Linux terminal and learns real Vim through battles, with a good-looking terminal dashboard.
+
+**Architecture:** New code lives in `lua/neoquest/arcade/`. Game rules are pure functions with no UI. The arena observes a real Neovim buffer and feeds events to them. Existing campaigns are untouched.
+
+**Tech stack:** Lua, stock Neovim API, POSIX sh. No new runtime dependency.
+
+**Spec:** `docs/superpowers/specs/2026-12-25-arcade-design.md`. Read it first. Its numbers and "絕對不能發生" list are binding.
+
+### Global constraints
+
+- Works on Neovim 0.9.5 and later. On 0.9 `vim.on_key` has no `typed` argument, so count `typed` when present and non-empty, otherwise `key`.
+- Never emulate Vim. Goals are checked against real buffer text, cursor and mode.
+- Never modify `progress.json`, `neoquest_learn.json` or user editor config.
+- `:NeoQuest` and all existing subcommands keep their behaviour. Existing tests must not be weakened.
+- Game text is short plain English, like the rest of the game. Write original exercises. Do not copy Vimified text or exercises.
+- No network access in the game. Only `install.sh` downloads.
+- Define both `gui` and `cterm` colours for every highlight.
+- Do not push, open a PR, publish a release or merge into `master`.
+
+### Review focus
+
+- Fast typing or a held `j` when a rep ends: leftover keys must not count against the next rep (Task 4).
+- `:q`, `ZZ`, `<C-c>` or closing the window mid-round: return home, save nothing, leave no stray autocmds or key listeners (Task 4).
+- Resizing below 80x24 mid-round and back: the round survives (Task 4).
+- Two terminals finishing rounds: both rounds are kept (Task 2).
+- Interrupted or corrupted download: the installed version still runs (Task 7).
+
+### Files
+
+| File | Responsibility |
+| --- | --- |
+| `lua/neoquest/arcade/init.lua` | `open()`: first run goes to lesson 1.1, otherwise home |
+| `lua/neoquest/arcade/store.lua` | Safe save, round recording, derived stats |
+| `lua/neoquest/arcade/battle.lua` | Pure combat rules |
+| `lua/neoquest/arcade/drills.lua` | Chapter 1 lessons, rep generators, boss phases |
+| `lua/neoquest/arcade/arena.lua` | Battle screen around the real edit buffer |
+| `lua/neoquest/arcade/canvas.lua` | Graphics mode, braille rings and line charts |
+| `lua/neoquest/arcade/home.lua` | Dashboard |
+| `install.sh`, `scripts/neoquest` | Install and launch |
+| `tests/arcade.lua` | Headless tests, same style as `tests/forge.lua` |
+| `scripts/arcade-smoke.sh` | Real-terminal playthrough using tmux |
+
+### Task 1: Baseline
+
+- [ ] Merge local `master` into this branch. `lua/neoquest/learn.lua` conflicts on one home-screen subtitle: keep master's "New to Vim? Press v" line and keep all Forge behaviour. Check that no key is bound twice on that screen.
+- [ ] Run `make test && make test-engineering && make test-forge`. All must pass before continuing. Report any failure that already exists on `master`.
+- [ ] Add `make test-arcade`, isolated like `test-forge`, and add it to `.github/workflows/test.yml`. Commit.
+
+### Task 2: Store
+
+**Produces:**
+
+- `store.load() -> state, err`. `err` is `nil`, `"corrupt"` or `"newer"`; state is always usable.
+- `store.update(fn) -> state, ok`. Reloads from disk, applies `fn(state)`, writes atomically. Never writes over a corrupt or newer file.
+- `store.record_round(state, r)`, where `r = {lesson, ms, keys, crits, kills, reps = {{skill, ok}}, day}`.
+- `store.record_boss(state, {boss, won, shield, day})`
+- `store.unlocked(state, lesson_id) -> boolean`, `store.level(xp) -> integer` = `floor(sqrt(xp / 50)) + 1`
+- `store.weak_spot(state) -> skill|nil, pct|nil`
+
+Save shape: `{version=1, xp, streak, best_streak, last_day, onboarded, settings={graphics="auto", motion=true}, lessons={[id]={clears, sum_ms, sum_keys, best_ms, fewest_keys, rounds={...last 50}}}, skills={[skill]={...last 30 booleans}}, bosses={[id]={wins, best_shield}}}`.
+Follow the safe-write approach in `learn.lua` (`load_state`, `write_state`): temp file, fsync, rename. Use a lock directory with stale-lock recovery so two processes cannot lose a round.
+
+- [ ] Write failing tests:
+  - A round with 4 crits and 3 kills gives `50 + 20 + 15 = 85` XP.
+  - First boss win gives 200 XP, the second gives 50, a loss gives 0.
+  - Same-day rounds keep the streak at 1, the next local day gives 2, a gap gives 1. Include a month boundary.
+  - 60 rounds keep 50 in `rounds` while `clears`, `sum_ms` and `sum_keys` still cover all 60.
+  - 1.2 is locked until 1.1 has a clear. The boss needs all five.
+  - `weak_spot` ignores a skill with 4 samples and returns `nil` when everything is 100%.
+  - Truncated JSON, an empty file, wrong field types and `version=2` leave the file byte-for-byte unchanged.
+  - Two separate `nvim` processes recording at once keep both rounds.
+- [ ] See them fail, implement, see them pass, commit.
+
+### Task 3: Battle rules and lessons
+
+**Produces:**
+
+- `battle.new(kind, phases?) -> b`, `kind` is `"lesson"` or `"boss"`
+- `battle.start_rep(b, par)`
+- `battle.apply(b, ev) -> effects`. `ev` is `{type="key"}` or `{type="solve", keys=n}`. Effects are a list of `{type="hit"|"crit"|"kill"|"miss"|"shield"|"refill"|"phase"|"win"|"lose", value=n}`.
+- `drills.lessons`, `drills.boss`, `drills.rep(source_id, n, seed) -> {lines, cursor, goal={lines?|cursor?}, mode="n", skill, par, solution, coach}`. Each lesson also has `goal_seconds`; its key goal is the sum of its ten pars.
+
+Rules: values in the spec's 戰鬥規則. The current rep counts toward the combo threshold. In a lesson, a miss fires when keys exceed `2 * par + 6`. In a boss fight only the charge rule (`par + 8`) costs shield.
+
+- [ ] Write failing tests:
+  - Ten crits in a row: damages are `15,15,20,20,20,25,25,25,25,25`; the enemy has 30 HP, overkill is not carried, giving 5 kills.
+  - A miss resets combo and costs one shield. The third miss in a lesson emits `refill` and never `lose`.
+  - Boss at 135 HP hit for 25 stops at 130 and emits `phase`.
+  - Boss charge emits `shield` at exactly `par + 8` unsolved keys, then restarts. Phase change heals one, capped at 3.
+  - For 200 seeds of every lesson and boss phase: running `solution` through a real Neovim buffer reaches the goal in Normal mode, uses exactly `par` keys, and the start does not already satisfy the goal.
+  - No shorter solution exists using keys taught so far. Breadth-first search over movement reps, up to `par - 1`.
+  - Reps 1-3 of lesson 1.1 only need `j`. Rep 1 has par 1.
+  - Boss phases need `hjkl`, then `w b e`, then `i <Esc>`, with the phase skill required to reach par.
+- [ ] See them fail, implement, see them pass, commit.
+
+### Task 4: Arena
+
+**Produces:** `arena.play(id, {on_exit=function(result|nil)})` for a lesson id or `"boss1"`.
+
+Layout: status row on top (lesson, rep n/10, combo, shield), enemy with HP bar, the real edit buffer in the middle, one coach line at the bottom with the next useful key. The target is marked in the buffer with an extmark and also named in the coach line. Text-edit reps show the wanted result beside the buffer.
+
+- Lessons show no clock. The result card shows time and keys afterwards.
+- Hit effects last at most 250 ms and never block input. With motion off they become a static word such as `CRIT 15`.
+- Use a fresh scratch buffer per rep so undo cannot cross reps. On a new rep, drop typed-ahead keys.
+- `?` shows the full solution without penalty. Arrow keys and mouse are disabled and name the Vim key instead.
+- `Q`, `:q`, `:q!`, `:wq` and `ZZ` leave the arena. `<C-c>` acts like Esc or leaves cleanly. The coach line always shows how to leave.
+- Restore every option, mapping, autocmd, `on_key` handler and timer on exit, including after an error. In plugin use, the player's windows and buffers must be exactly as before.
+
+- [ ] Write failing headless tests for: a full 1.1 round recorded once; exit mid-round records nothing; each quit command; leftover keys after a solve; `u` after a solve; resize to 60x20 and back; ten open/close cycles leaving the window, buffer, autocmd and option counts unchanged.
+- [ ] See them fail, implement, see them pass, commit.
+- [ ] Play 1.1 and the boss by hand in tmux. Fix anything confusing before going on.
+
+### Task 5: Canvas
+
+**Produces:**
+
+- `canvas.mode(settings, env) -> "full"|"256"|"ascii", colour:boolean`. `NEOQUEST_GRAPHICS` overrides settings, settings override detection. `NO_COLOR` turns colour off.
+- `canvas.ring(pct, cols, rows, stops, mode) -> {lines, spans}`
+- `canvas.line(values, cols, rows, stops, mode) -> {lines, spans}`. `spans` are byte ranges `{row, start_col, end_col, hl}`.
+
+Braille dots are 2x4 per cell, which is close to square, so rings are drawn on a dot grid. Rings start at 12 o'clock, run clockwise and show the unfilled track. ASCII mode returns a labelled bar.
+
+- [ ] Write failing tests: every row has the requested display width; 0, 50 and 100 percent fill none, the right half and all of the ring; values are clamped outside 0-100; charts accept 0, 1, 20 and all-equal values; ASCII output has only bytes 32-126; spans fall on UTF-8 character boundaries; the mode table in the spec.
+- [ ] See them fail, implement, see them pass, commit.
+
+### Task 6: Dashboard
+
+**Consumes:** `store`, `canvas`, `arena.play`. **Produces:** `home.open()`.
+
+Follow the approved layout: header with level and streak, Continue, three rings, two charts with averages, weak spot. Ring colours: blue, purple to magenta, orange to red. Charts are green. Continue has the strongest emphasis. Rings and charts fill once in at most 600 ms, and any key finishes the animation at once.
+
+Keys: `j/k` move, `Enter` run, `h/l` lesson, `g` graphics, `m` motion, `c` chapter list, `q` quit. Show them in a footer. The weak spot starts a 10-rep drill of that skill, recorded under the lesson that teaches it.
+
+- [ ] Write failing tests: fresh state shows invitations and no invented numbers; 82 s best with a 20 s goal draws 24%; no line exceeds the window at 80x24, 100x30 and 200x50; 80x24 shows Continue, all metrics, weak spot and footer without scrolling; 79x23 shows the resize message; a corrupt save shows a warning and stays playable; Continue targets the first uncleared lesson, then the boss, then the weak spot.
+- [ ] See them fail, implement, see them pass, commit.
+- [ ] Add `:NeoQuest arcade` in `init.lua` and to completion in `plugin/neoquest.lua`.
+
+### Task 7: Launcher and installer
+
+- [ ] `scripts/neoquest`: route `""`, `learn`, `vim`, `uninstall`, `--version` and `--help`. Unknown words print help and exit 2. It must work through a symlink. Use system `nvim` when it is 0.9 or later, otherwise the bundled one. Keep the current `-u NONE -i NONE -n --noplugin` isolation and save location.
+- [ ] `install.sh`, POSIX sh, no sudo. Program files go in `${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`, the command in `$HOME/.local/bin/neoquest`. Refuse to replace a command it did not create. If the bin folder is not on PATH, print the line to add and do not edit shell files.
+- [ ] Download game files as a tarball of `NEOQUEST_REF` (default `master`) from the public repo. `NEOQUEST_SOURCE_URL` overrides it for tests. Support `curl` or `wget`. Stage in a temp folder, check that it launches, then swap. Any failure keeps the old version.
+- [ ] Pin Neovim v0.12.7 from `https://github.com/neovim/neovim/releases/download/v0.12.7/<file>` with these SHA-256 values:
+
+```text
+465d836c7a5bf950f026c4f2debc4764f5699a26e56f431da098bcbbfeab2c70  nvim-macos-arm64.tar.gz
+1a50e1483158dd5a12e7ebdbdef194848950e25589e948ddfa00ec02fd49c7b5  nvim-macos-x86_64.tar.gz
+30a7b798b35426f6d3197c6b780f6f3860125c14f8cc12d10df1d43e60aee4eb  nvim-linux-arm64.tar.gz
+bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86_64.tar.gz
+```
+
+- [ ] If the bundled Neovim cannot run, such as on musl or old glibc, say so and suggest the system package. Do not leave a broken command behind.
+- [ ] `uninstall` deletes only folders the installer marked as its own, and prints where saves remain.
+- [ ] `tests/install.sh`, run by `make test-install`, using temp HOME folders and local `file://` sources: fresh install without `nvim` on PATH; reuse of system `nvim`; bad checksum; interrupted download; update; paths with spaces; uninstall keeps saves. `shellcheck` passes on all shell files. Commit.
+
+### Task 8: Proof
+
+- [ ] `scripts/arcade-smoke.sh`: in tmux with a temp HOME, send real keys through first launch, lessons 1.1-1.5, boss win and dashboard. Solutions come from `drills`, not hard-coded screens. Exit non-zero on failure. Run it at 80x24 and 120x35.
+- [ ] Save screenshots of real terminal output under `docs/proof/arcade/`: dashboard at 80x24 and wide, `256` and `ascii` modes, a crit in 1.1, and the boss. Use invented practice data and say so in the caption. Look at every image and fix misalignment.
+- [ ] Update README: put the one-line install first and note that it works only once this is on the public `master`. Add Arcade to the user guide.
+- [ ] Write `docs/ARCADE_AUDIT.md`: each completion condition in the spec with command, result and limits. List environments not tested.
+- [ ] Run every test target and `shellcheck` one last time. Commit. Report the SHA, results, screenshots and anything unfinished.
