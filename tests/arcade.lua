@@ -27,6 +27,7 @@ end
 local function reset_save(store)
   store.clear_pending()
   store._write_fn = nil
+  pcall(function() require('neoquest.arcade.session').arm_discard(false) end)
   pcall(uv.fs_unlink, store.path())
   pcall(uv.fs_unlink, store.legacy_path())
   local ldir = store.legacy_path() .. '.lock'
@@ -255,6 +256,38 @@ do
   write_bytes(store.path(), raw_once .. valid_line .. '\n')
   local st_dedup = store.load()
   assert(st_dedup.lessons['1.1'].clears == 1 and st_dedup.xp == 65, 'duplicate id must be ignored')
+
+  -- Fourth QA Finding 3: concurrent partial write before writer's write() still leaves intact event readable
+  reset_save(store)
+  store._write_fn = function(fd, payload, offset)
+    -- Simulate another process writing 22 partial bytes & dying right before our single write()
+    local fd2 = assert(uv.fs_open(store.path(), 'a', 420))
+    uv.fs_write(fd2, '{"v":1,"id":"partial"', -1)
+    uv.fs_close(fd2)
+    return uv.fs_write(fd, payload, offset)
+  end
+  local _, ok_f3 = store.save_round({ lesson = '1.1', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  store._write_fn = nil
+  assert(ok_f3 == true and store.pending_count() == 0, 'Finding 3: write should succeed')
+  local st_f3, err_f3, meta_f3 = store.load()
+  assert(err_f3 == 'journal_warn' and meta_f3.bad_lines == 1, 'Finding 3: expected 1 warning for partial line, got ' .. tostring(meta_f3.bad_lines))
+  assert(st_f3.lessons['1.1'] and st_f3.lessons['1.1'].clears == 1 and st_f3.xp == 50,
+    'Finding 3: intact event was merged onto partial line and lost!')
+
+  -- Fourth QA Finding 5: refuse to append when result would exceed MAX_JOURNAL_SIZE and report not saved
+  reset_save(store)
+  local _, ok_seed5 = store.save_round({ lesson = '1.1', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok_seed5 == true)
+  local fd_big = assert(uv.fs_open(store.path(), 'r+', 420))
+  assert(uv.fs_ftruncate(fd_big, 67108864))
+  uv.fs_close(fd_big)
+  local _, ok_lim, err_lim = store.save_round({ lesson = '1.2', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok_lim == false and err_lim == 'file_too_large',
+    'Finding 5: expected refusal with file_too_large, got ' .. tostring(ok_lim) .. '/' .. tostring(err_lim))
+  assert(store.pending_count() == 1, 'Finding 5: refused event must remain queued')
+  local stat_lim = uv.fs_stat(store.path())
+  assert(stat_lim and stat_lim.size <= 67108864, 'Finding 5: journal grew past loadable size limit!')
+  reset_save(store)
 
   -- Finding 1 (store): symlinked neoquest_arcade.json.lock never touched or deleted
   reset_save(store)
@@ -1154,6 +1187,28 @@ do
       'Finding 5 (boss 11-l + jjh): expected HP=175, crits=1, combo=2, shield=3, total=17: ' .. vim.inspect(bp2))
     feed('Q')
 
+    -- C5b) Fourth QA Finding 7: partial boss hold (10 l after kll, ending BEFORE overrun)
+    -- MUST NOT charge the boss (charge_keys stays 0), still counts in total_keys,
+    -- and one wrong key k after it adds only 1 charge (no Wyrm Blast)!
+    reset_save(store)
+    arena.play('boss1', { seed = 42 })
+    feed('kll')
+    vim.wait(35, function() return false end, 5)
+    for _ = 1, 10 do
+      feed('l')
+      vim.wait(35, function() return false end, 5)
+    end
+    local bp_part = arena.debug_state()
+    assert(bp_part.rep_index == 2 and bp_part.charge_keys == 0 and bp_part.total_keys == 13
+      and bp_part.shield == 3 and bp_part.combo == 1,
+      'Finding 7 (partial 10-l hold): held keys must not charge boss: ' .. vim.inspect(bp_part))
+    feed('k') -- 1 wrong key after hold ends -> charge_keys becomes 1, NO Wyrm Blast!
+    vim.wait(30, function() return false end, 5)
+    local bp_after_k = arena.debug_state()
+    assert(bp_after_k.charge_keys == 1 and bp_after_k.shield == 3 and bp_after_k.combo == 1 and bp_after_k.total_keys == 14,
+      'Finding 7 (10-l hold + wrong k): expected charge=1, shield=3, combo=1, total=14: ' .. vim.inspect(bp_after_k))
+    feed('Q')
+
     -- C6) Boss held-chain broken by (a) different key OR (b) gap > 120ms -> charges boss normally & blasts!
     reset_save(store)
     arena.play('boss1', { seed = 42 })
@@ -1603,6 +1658,135 @@ do
     assert(stayed_open, 'Finding 3: first q after unsaved setting must stay open')
     assert(closed_after, 'Finding 3: explicit second q must discard and close')
     assert(store.pending_count() == 0, 'Finding 3: pending queue should be cleared after confirmed discard')
+
+    -- Fourth QA Finding 4: EVERY exit path (:q, :q!, :qa, :wq, ZZ, ZQ, <C-w>c, and closing window)
+    -- from Dashboard, Result Card, and Arena must require confirmation on 1st attempt and leave on 2nd!
+    local arena_mod = require('neoquest.arcade.arena')
+    local exit_seqs = { ':q<CR>', ':q!<CR>', ':qa<CR>', ':wq<CR>', 'ZZ', 'ZQ', '<C-w>c' }
+
+    -- 4a) Dashboard: every Ex & mapped exit path (plugin + standalone no_standalone_quit)
+    for _, seq in ipairs(exit_seqs) do
+      reset_save(store)
+      assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+      store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+      home.open({ instant = true, no_standalone_quit = true })
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local open1 = home.is_open()
+      local txt1 = open1 and buf_text() or ''
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local open2 = home.is_open()
+      uv.fs_chmod(save_dir, tonumber('755', 8))
+      assert(open1, 'Finding 4 (Dashboard 1st ' .. seq .. '): bypassed unsaved confirmation!')
+      assert(txt1:find('UNSAVED', 1, true), 'Finding 4 (Dashboard 1st ' .. seq .. '): missing warning:\n' .. txt1)
+      assert(not open2, 'Finding 4 (Dashboard 2nd ' .. seq .. '): failed to leave on 2nd attempt!')
+    end
+
+    -- 4b) Dashboard: programmatic nvim_win_close reopens Dashboard with warning on 1st close, leaves on 2nd
+    reset_save(store)
+    assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+    store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+    home.open({ instant = true, no_standalone_quit = true })
+    api.nvim_win_close(api.nvim_get_current_win(), true)
+    vim.wait(60, function() return home.is_open() end, 5)
+    local reopened = home.is_open()
+    local retxt = reopened and buf_text() or ''
+    if reopened then
+      api.nvim_win_close(api.nvim_get_current_win(), true)
+      vim.wait(60, function() return not home.is_open() end, 5)
+    end
+    local closed_win2 = not home.is_open()
+    uv.fs_chmod(save_dir, tonumber('755', 8))
+    assert(reopened and retxt:find('UNSAVED', 1, true), 'Finding 4 (Dashboard WinClosed): did not reopen with warning!')
+    assert(closed_win2, 'Finding 4 (Dashboard 2nd WinClosed): failed to close on 2nd attempt!')
+
+    -- 4c) Arena: :q, :q!, :qa, :wq, ZZ, ZQ, <C-w>c and WinClosed with unsaved round queued
+    for _, seq in ipairs(exit_seqs) do
+      reset_save(store)
+      assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+      store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+      arena_mod.play('1.1', { seed = 42 })
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local a_open1 = arena_mod.is_open() or home.is_open()
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local a_open2 = arena_mod.is_open() or home.is_open()
+      uv.fs_chmod(save_dir, tonumber('755', 8))
+      assert(a_open1, 'Finding 4 (Arena 1st ' .. seq .. '): bypassed unsaved confirmation!')
+      assert(not a_open2, 'Finding 4 (Arena 2nd ' .. seq .. '): failed to leave on 2nd attempt!')
+    end
+
+    -- 4d) Result Card: finish lesson 1.1 with read-only dir, test :q, :q!, :qa, :wq, ZZ, ZQ, <C-w>c
+    for _, seq in ipairs(exit_seqs) do
+      reset_save(store)
+      assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+      arena_mod.play('1.1', { seed = 42 })
+      for _ = 1, 10 do
+        local r = arena_mod.current_rep()
+        feed(r.solution)
+        vim.wait(10, function() return false end, 5)
+      end
+      assert(arena_mod.debug_state().showing_result == true, 'Finding 4d: expected result card')
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local r_open1 = arena_mod.is_open() or home.is_open()
+      feed(seq)
+      vim.wait(30, function() return false end, 5)
+      local r_open2 = arena_mod.is_open() or home.is_open()
+      uv.fs_chmod(save_dir, tonumber('755', 8))
+      assert(r_open1, 'Finding 4 (Result 1st ' .. seq .. '): bypassed unsaved confirmation!')
+      assert(not r_open2, 'Finding 4 (Result 2nd ' .. seq .. '): failed to leave on 2nd attempt!')
+    end
+
+    -- 4e) Arena & Result Card programmatic nvim_win_close reopens Dashboard with warning on 1st close, leaves on 2nd
+    for _, screen in ipairs({ 'arena', 'result' }) do
+      reset_save(store)
+      assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+      if screen == 'arena' then
+        store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+        arena_mod.play('1.1', { seed = 42, no_standalone_quit = true })
+      else
+        arena_mod.play('1.1', { seed = 42, no_standalone_quit = true })
+        for _ = 1, 10 do
+          local r = arena_mod.current_rep()
+          feed(r.solution)
+          vim.wait(10, function() return false end, 5)
+        end
+      end
+      api.nvim_win_close(api.nvim_get_current_win(), true)
+      vim.wait(60, function() return home.is_open() end, 5)
+      local reopened_s = home.is_open()
+      local retxt_s = reopened_s and buf_text() or ''
+      if reopened_s then
+        api.nvim_win_close(api.nvim_get_current_win(), true)
+        vim.wait(60, function() return not home.is_open() end, 5)
+      end
+      local closed_s2 = not home.is_open()
+      uv.fs_chmod(save_dir, tonumber('755', 8))
+      assert(reopened_s and retxt_s:find('UNSAVED', 1, true),
+        'Finding 4 (' .. screen .. ' WinClosed): did not reopen Dashboard with warning!')
+      assert(closed_s2, 'Finding 4 (' .. screen .. ' 2nd WinClosed): failed to close on 2nd attempt!')
+    end
+
+    -- 4f) Standalone mode (vim.g.neoquest_standalone = true): :q on Dashboard with unsaved round
+    -- does NOT quit Neovim on 1st attempt, and exits cleanly on 2nd attempt!
+    reset_save(store)
+    local prev_sa = vim.g.neoquest_standalone
+    vim.g.neoquest_standalone = true
+    assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+    store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+    home.open({ instant = true, no_standalone_quit = true })
+    feed(':q<CR>')
+    vim.wait(30, function() return false end, 5)
+    local sa_open1 = home.is_open()
+    feed(':q<CR>')
+    vim.wait(30, function() return false end, 5)
+    local sa_open2 = home.is_open()
+    uv.fs_chmod(save_dir, tonumber('755', 8))
+    vim.g.neoquest_standalone = prev_sa
+    assert(sa_open1 and not sa_open2, 'Finding 4 (standalone :q): expected stay open on 1st :q and close on 2nd')
   end
 
   -- 7) Finding 8 full plugin flow: :NeoQuest arcade on fresh state -> qaQ -> q on Dashboard

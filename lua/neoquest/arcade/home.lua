@@ -187,6 +187,7 @@ local function close_home(s, launch_cb)
   if not s or s.closing then return end
   s.closing = true
   active = nil
+  session.clear_quit_handler(s.quit_handler)
 
   stop_timer(s.anim_timer)
   s.anim_timer = nil
@@ -593,6 +594,7 @@ local function launch_arena(s, id, extra_opts)
   local no_quit = s.no_standalone_quit
   close_home(s, function()
     local opts = vim.tbl_extend('force', {
+      no_standalone_quit = no_quit,
       on_exit = function()
         M.open({ no_standalone_quit = no_quit })
       end,
@@ -613,13 +615,20 @@ function M.open(opts)
   if store.pending_count() > 0 then
     store.flush_pending()
   end
+  if store.pending_count() == 0 then
+    session.arm_discard(false)
+  end
   local st, save_err, save_meta = store.load()
   session.enter()
+  local warn_msg = nil
+  if opts.warn_discard and store.pending_count() > 0 then
+    session.arm_discard(true)
+    warn_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or leave again to discard.'
+  end
   local s = {
     state = st,
     save_err = save_err,
     save_meta = save_meta,
-    confirm_discard = false,
     orig_win = api.nvim_get_current_win(),
     orig_buf = api.nvim_get_current_buf(),
     no_standalone_quit = opts.no_standalone_quit == true,
@@ -627,7 +636,7 @@ function M.open(opts)
     cursor = 1,
     chap_cursor = 1,
     lesson_idx = 1,
-    flash_msg = nil,
+    flash_msg = warn_msg,
     closing = false,
     anim_t = (opts.instant or not st.settings.motion) and 1.0 or 0.15,
   }
@@ -675,6 +684,25 @@ function M.open(opts)
     group = s.augroup,
     callback = function(ev)
       if not s.closing and tostring(s.win) == tostring(ev.match) then
+        if store.pending_count() > 0 then
+          local _, ok = store.flush_pending()
+          if ok then
+            session.arm_discard(false)
+            close_home(s, nil)
+            return
+          end
+          if not session.is_discard_armed() then
+            session.arm_discard(true)
+            local no_quit = s.no_standalone_quit
+            close_home(s, function() end)
+            vim.schedule(function()
+              M.open({ instant = true, warn_discard = true, no_standalone_quit = no_quit })
+            end)
+            return
+          end
+          session.arm_discard(false)
+          store.clear_pending()
+        end
         close_home(s, nil)
       end
     end,
@@ -685,7 +713,7 @@ function M.open(opts)
       if s.closing then return end
       finish_anim(s)
       if not keep_confirm then
-        s.confirm_discard = false
+        session.arm_discard(false)
       end
       s.flash_msg = nil
       fn_cb()
@@ -777,7 +805,7 @@ function M.open(opts)
     local _, ok, err = store.flush_pending()
     s.state, s.save_err, s.save_meta = store.load()
     if ok then
-      s.confirm_discard = false
+      session.arm_discard(false)
       s.flash_msg = 'Saved!'
     else
       s.flash_msg = 'Still not saved (' .. tostring(err or 'io') .. '); [s] retry'
@@ -820,16 +848,18 @@ function M.open(opts)
     if store.pending_count() > 0 then
       local _, ok = store.flush_pending()
       if ok then
+        session.arm_discard(false)
         close_home(s, nil)
         return
       end
       s.state, s.save_err, s.save_meta = store.load()
-      if not s.confirm_discard then
-        s.confirm_discard = true
-        s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.'
+      if not session.is_discard_armed() then
+        session.arm_discard(true)
+        s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or leave again to discard.'
         render(s)
         return
       end
+      session.arm_discard(false)
       store.clear_pending()
     end
     close_home(s, nil)
@@ -838,12 +868,20 @@ function M.open(opts)
   local function quit_action()
     if s.view == 'chapters' then
       s.view = 'main'
-      s.confirm_discard = false
+      session.arm_discard(false)
       render(s)
     else
       try_quit()
     end
   end
+
+  s.quit_handler = function()
+    if not s.closing then
+      finish_anim(s)
+      try_quit()
+    end
+  end
+  session.attach_quit_guard(buf, s.quit_handler)
 
   map('q', quit_action, true)
   map('Q', try_quit, true)

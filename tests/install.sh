@@ -522,3 +522,32 @@ if "$REPO_ROOT/scripts/arcade-smoke.sh" --verify-save "$H13" "$H13/data" >/dev/n
   fail "Test 13: smoke --verify-save returned 0 on empty save dir!"
 fi
 printf 'PASS Test 13: smoke save verification fails non-zero on empty save\n'
+
+# -------------------------------------------------------------------------
+# Test 14 (Finding 6): Updating with system nvim keeps existing bundled nvim linked,
+# and missing-nvim error tells the user the exact installer command
+# -------------------------------------------------------------------------
+H14="$TEST_ROOT/home14"
+mkdir -p "$H14"
+# 14a: Install without system nvim (bundles pinned v0.12.7)
+env -i HOME="$H14" XDG_DATA_HOME="$H14/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 14a: initial bundled install failed"
+# 14b: Update WITH system nvim on PATH
+env HOME="$H14" XDG_DATA_HOME="$H14/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 14b: update with system nvim failed"
+# 14c: Launch again with system nvim GONE from PATH -> MUST still run via linked bundled nvim!
+env -i HOME="$H14" XDG_DATA_HOME="$H14/data" PATH="$NO_NVIM_BIN" \
+  "$H14/.local/bin/neoquest" --self-test \
+  || fail "Test 14c (Finding 6): release lost bundled nvim fallback after update with system nvim"
+
+# 14d: System-nvim-only install launched without nvim on PATH prints exact installer command
+ERR14=$(env -i HOME="$H2" XDG_DATA_HOME="$H2/data" PATH="$NO_NVIM_BIN" \
+  "$H2/.local/bin/neoquest" --self-test 2>&1 || true)
+printf '%s\n' "$ERR14" | grep -q 'curl -fsSL https://raw.githubusercontent.com/' \
+  || fail "Test 14d (Finding 6): missing-nvim error did not include installer command: $ERR14"
+printf 'PASS Test 14 (Finding 6): bundled nvim link preserved across system-nvim update + reinstall command shown\n'

@@ -258,6 +258,9 @@ NEW_NVIM_DIR=""
 if [ -n "$SYS_NVIM" ] && [ "${NEOQUEST_FORCE_BUNDLED_NVIM:-0}" != "1" ] && nvim_version_ok "$SYS_NVIM"; then
   VERIFY_NVIM="$SYS_NVIM"
   printf 'Using system Neovim: %s\n' "$SYS_NVIM"
+  if REUSED_NVIM=$(find_existing_bundled_nvim); then
+    ln -s "$REUSED_NVIM" "$STAGE_DIR/nvim"
+  fi
 elif REUSED_NVIM=$(find_existing_bundled_nvim); then
   ln -s "$REUSED_NVIM" "$STAGE_DIR/nvim"
   VERIFY_NVIM="$REUSED_NVIM/bin/nvim"
