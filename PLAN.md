@@ -149,10 +149,10 @@ Keys: `j/k` move, `Enter` run, `h/l` lesson, `g` graphics, `m` motion, `c` chapt
 
 ### Task 7: Launcher and installer
 
-- [ ] `scripts/neoquest`: route `""`, `learn`, `vim`, `uninstall`, `--version` and `--help`. Unknown words print help and exit 2. It must work through a symlink. Use system `nvim` when it is 0.9 or later, otherwise the bundled one. Keep the current `-u NONE -i NONE -n --noplugin` isolation and save location.
-- [ ] `install.sh`, POSIX sh, no sudo. Program files go in `${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`, the command in `$HOME/.local/bin/neoquest`. Refuse to replace a command it did not create. If the bin folder is not on PATH, print the line to add and do not edit shell files.
-- [ ] Download game files as a tarball of `NEOQUEST_REF` (default `master`) from the public repo. `NEOQUEST_SOURCE_URL` overrides it for tests. Support `curl` or `wget`. Stage in a temp folder, check that it launches, then swap. Any failure keeps the old version.
-- [ ] Pin Neovim v0.12.7 from `https://github.com/neovim/neovim/releases/download/v0.12.7/<file>` with these SHA-256 values:
+- [x] `scripts/neoquest`: route `""`, `learn`, `vim`, `uninstall`, `--version` and `--help`. Unknown words print help and exit 2. It must work through a symlink. Use system `nvim` when it is 0.9 or later, otherwise the bundled one. Keep the current `-u NONE -i NONE -n --noplugin` isolation and save location.
+- [x] `install.sh`, POSIX sh, no sudo. Program files go in `${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`, the command in `$HOME/.local/bin/neoquest`. Refuse to replace a command it did not create. If the bin folder is not on PATH, print the line to add and do not edit shell files.
+- [x] Download game files as a tarball of `NEOQUEST_REF` (default `master`) from the public repo. `NEOQUEST_SOURCE_URL` overrides it for tests. Support `curl` or `wget`. Stage in a temp folder, check that it launches, then swap. Any failure keeps the old version.
+- [x] Pin Neovim v0.12.7 from `https://github.com/neovim/neovim/releases/download/v0.12.7/<file>` with these SHA-256 values:
 
 ```text
 465d836c7a5bf950f026c4f2debc4764f5699a26e56f431da098bcbbfeab2c70  nvim-macos-arm64.tar.gz
@@ -161,9 +161,9 @@ Keys: `j/k` move, `Enter` run, `h/l` lesson, `g` graphics, `m` motion, `c` chapt
 bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86_64.tar.gz
 ```
 
-- [ ] If the bundled Neovim cannot run, such as on musl or old glibc, say so and suggest the system package. Do not leave a broken command behind.
-- [ ] `uninstall` deletes only folders the installer marked as its own, and prints where saves remain.
-- [ ] `tests/install.sh`, run by `make test-install`, using temp HOME folders and local `file://` sources: fresh install without `nvim` on PATH; reuse of system `nvim`; bad checksum; interrupted download; update; paths with spaces; uninstall keeps saves. `shellcheck` passes on all shell files. Commit.
+- [x] If the bundled Neovim cannot run, such as on musl or old glibc, say so and suggest the system package. Do not leave a broken command behind.
+- [x] `uninstall` deletes only folders the installer marked as its own, and prints where saves remain.
+- [x] `tests/install.sh`, run by `make test-install`, using temp HOME folders and local `file://` sources: fresh install without `nvim` on PATH; reuse of system `nvim`; bad checksum; interrupted download; update; paths with spaces; uninstall keeps saves. `shellcheck` passes on all shell files. Commit.
 
 ### Task 8: Proof
 

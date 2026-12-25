@@ -1,8 +1,163 @@
 #!/bin/sh
-# Launch the engineering campaign without loading the player's editor plugins.
+# NeoQuest launcher — isolated Neovim runtime, works through symlinks and spaces.
+# neoquest-managed-launcher
 set -eu
-NEOQUEST_ROOT="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
+
+NEOQUEST_VERSION="0.3.0"
+
+usage() {
+  cat <<'EOF'
+NeoQuest — Learn real Vim through terminal battles.
+
+Usage:
+  neoquest              Start Arcade (first launch opens Lesson 1.1)
+  neoquest learn        Open Engineering & Forge curriculum
+  neoquest vim          Open the 12-chapter Vim quest campaign
+  neoquest uninstall    Remove installed program files (keeps all saves)
+  neoquest --version    Print version
+  neoquest --help       Show this help
+EOF
+}
+
+resolve_self() {
+  _rs_target="$1"
+  while [ -L "$_rs_target" ]; do
+    _rs_dir=$(CDPATH='' cd -- "$(dirname -- "$_rs_target")" && pwd)
+    _rs_link=$(readlink "$_rs_target")
+    case "$_rs_link" in
+      /*) _rs_target="$_rs_link" ;;
+      *)  _rs_target="$_rs_dir/$_rs_link" ;;
+    esac
+  done
+  _rs_dir=$(CDPATH='' cd -- "$(dirname -- "$_rs_target")" && pwd)
+  printf '%s/%s\n' "$_rs_dir" "$(basename -- "$_rs_target")"
+}
+
+nvim_version_ok() {
+  _nv_bin="$1"
+  [ -x "$_nv_bin" ] || return 1
+  _nv_line=$("$_nv_bin" --version 2>/dev/null | head -n 1) || return 1
+  _nv_ver=$(printf '%s\n' "$_nv_line" | sed -n 's/^NVIM v\([0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+  [ -n "$_nv_ver" ] || return 1
+  _nv_maj=$(printf '%s\n' "$_nv_ver" | cut -d. -f1)
+  _nv_min=$(printf '%s\n' "$_nv_ver" | cut -d. -f2)
+  if [ "$_nv_maj" -gt 0 ] 2>/dev/null; then
+    return 0
+  fi
+  if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 9 ] 2>/dev/null; then
+    return 0
+  fi
+  return 1
+}
+
+find_nvim() {
+  _fn_sys=$(command -v nvim 2>/dev/null || true)
+  if [ -n "$_fn_sys" ] && nvim_version_ok "$_fn_sys"; then
+    printf '%s\n' "$_fn_sys"
+    return 0
+  fi
+  _fn_bundled="$NEOQUEST_ROOT/nvim/bin/nvim"
+  if nvim_version_ok "$_fn_bundled"; then
+    printf '%s\n' "$_fn_bundled"
+    return 0
+  fi
+  return 1
+}
+
+do_uninstall() {
+  _ui_data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  _ui_install_dir="$_ui_data_home/neoquest"
+  _ui_bin_link="$HOME/.local/bin/neoquest"
+  _ui_saves_dir="$_ui_data_home/nvim"
+  _ui_removed=0
+
+  if [ -L "$_ui_bin_link" ]; then
+    _ui_link_target=$(readlink "$_ui_bin_link" || true)
+    case "$_ui_link_target" in
+      "$_ui_install_dir/"*)
+        rm -f "$_ui_bin_link"
+        printf 'Removed command: %s\n' "$_ui_bin_link"
+        _ui_removed=1
+        ;;
+    esac
+  elif [ -f "$_ui_bin_link" ] && grep -q 'neoquest-managed-launcher' "$_ui_bin_link" 2>/dev/null; then
+    rm -f "$_ui_bin_link"
+    printf 'Removed command: %s\n' "$_ui_bin_link"
+    _ui_removed=1
+  fi
+
+  if [ -d "$_ui_install_dir" ] && [ -f "$_ui_install_dir/.neoquest-installed" ]; then
+    rm -rf "$_ui_install_dir"
+    printf 'Removed program directory: %s\n' "$_ui_install_dir"
+    _ui_removed=1
+  elif [ -d "$_ui_install_dir" ]; then
+    printf 'Skipped %s (not marked as installer-managed).\n' "$_ui_install_dir" >&2
+  fi
+
+  if [ "$_ui_removed" -eq 0 ]; then
+    printf 'No installer-managed NeoQuest installation found.\n'
+  fi
+  printf 'Your saves were kept in: %s\n' "$_ui_saves_dir"
+  printf '  - %s/neoquest_arcade.json\n' "$_ui_saves_dir"
+  printf '  - %s/neoquest_learn.json\n' "$_ui_saves_dir"
+  printf '  - %s/progress.json\n' "$_ui_saves_dir"
+}
+
+SELF_PATH=$(resolve_self "$0")
+NEOQUEST_ROOT=$(CDPATH='' cd -- "$(dirname -- "$SELF_PATH")/.." && pwd)
 export NEOQUEST_ROOT
-exec nvim -u NONE -i NONE -n --noplugin \
+
+CMD="${1:-}"
+if [ "$#" -gt 1 ]; then
+  usage >&2
+  exit 2
+fi
+
+case "$CMD" in
+  -h|--help)
+    usage
+    exit 0
+    ;;
+  -v|--version)
+    printf 'neoquest %s\n' "$NEOQUEST_VERSION"
+    exit 0
+    ;;
+  uninstall)
+    do_uninstall
+    exit 0
+    ;;
+  --self-test)
+    NVIM_BIN=$(find_nvim) || {
+      printf 'Error: Neovim >= 0.9 not found (and bundled Neovim unavailable).\n' >&2
+      exit 1
+    }
+    exec "$NVIM_BIN" --headless -u NONE -i NONE -n --noplugin \
+      -c 'lua vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT); assert(require("neoquest.arcade")); assert(require("neoquest.arcade.home"))' \
+      -c 'qa!'
+    ;;
+  ""|arcade)
+    NQ_EX="NeoQuest arcade"
+    ;;
+  learn)
+    NQ_EX="NeoQuest learn"
+    ;;
+  vim)
+    NQ_EX="NeoQuest"
+    ;;
+  *)
+    printf 'Unknown command: %s\n\n' "$CMD" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+NVIM_BIN=$(find_nvim) || {
+  printf 'Error: Neovim >= 0.9 is required but was not found.\n' >&2
+  printf 'Install Neovim via your system package manager or re-run install.sh.\n' >&2
+  exit 1
+}
+
+exec "$NVIM_BIN" -u NONE -i NONE -n --noplugin \
   -c 'lua vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT)' \
-  -c 'runtime plugin/neoquest.lua' -c 'NeoQuest learn'
+  -c 'runtime plugin/neoquest.lua' \
+  -c "$NQ_EX"
