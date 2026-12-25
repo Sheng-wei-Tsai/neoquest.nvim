@@ -1,0 +1,793 @@
+local M = {}
+
+local api = vim.api
+local fn = vim.fn
+local uv = vim.uv or vim.loop
+
+local store = require('neoquest.arcade.store')
+local drills = require('neoquest.arcade.drills')
+local canvas = require('neoquest.arcade.canvas')
+local arena = require('neoquest.arcade.arena')
+
+local NS = api.nvim_create_namespace('neoquest_arcade_home')
+local TIME_GOAL_SECONDS = 600
+local GRAPHICS_CYCLE = { 'auto', 'full', '256', 'ascii' }
+
+local active = nil
+
+local function stop_timer(t)
+  if t then
+    pcall(function() t:stop() end)
+    pcall(function() t:close() end)
+  end
+end
+
+local function clip_width(s, w)
+  if w <= 0 then return '' end
+  if fn.strdisplaywidth(s) <= w then return s end
+  local out = ''
+  local n = fn.strchars(s)
+  for i = 0, n - 1 do
+    local ch = fn.strcharpart(s, i, 1)
+    if fn.strdisplaywidth(out .. ch) > w then break end
+    out = out .. ch
+  end
+  return out
+end
+
+local function pad_right(s, w)
+  local clipped = clip_width(s, w)
+  local dw = fn.strdisplaywidth(clipped)
+  if dw < w then
+    return clipped .. string.rep(' ', w - dw)
+  end
+  return clipped
+end
+
+local function setup_highlights(colour)
+  canvas.setup_highlights(colour)
+  if colour == false then
+    local mono = {
+      NeoQuestHomeBorder      = {},
+      NeoQuestHomeTitle       = { bold = true },
+      NeoQuestHomeStat        = { bold = true },
+      NeoQuestHomeDim         = {},
+      NeoQuestHomeWarn        = { bold = true, underline = true },
+      NeoQuestHomeContinueSel = { bold = true, reverse = true },
+      NeoQuestHomeContinue    = { bold = true, underline = true },
+      NeoQuestHomeItemSel     = { bold = true, reverse = true },
+      NeoQuestHomeItem        = {},
+      NeoQuestHomeLocked      = {},
+      NeoQuestHomeGood        = { bold = true },
+    }
+    for k, v in pairs(mono) do api.nvim_set_hl(0, k, v) end
+    return
+  end
+
+  local defs = {
+    NeoQuestHomeBorder      = { fg = '#5c6a72', ctermfg = 244 },
+    NeoQuestHomeTitle       = { fg = '#7aa2f7', ctermfg = 111, bold = true },
+    NeoQuestHomeStat        = { fg = '#e0af68', ctermfg = 179, bold = true },
+    NeoQuestHomeDim         = { fg = '#6b7394', ctermfg = 242 },
+    NeoQuestHomeWarn        = { fg = '#f7768e', ctermfg = 204, bold = true },
+    NeoQuestHomeContinueSel = { fg = '#1a1b26', bg = '#9ece6a', ctermfg = 16, ctermbg = 149, bold = true },
+    NeoQuestHomeContinue    = { fg = '#9ece6a', bg = '#233223', ctermfg = 149, ctermbg = 22, bold = true },
+    NeoQuestHomeItemSel     = { fg = '#c0caf5', bg = '#283457', ctermfg = 255, ctermbg = 24, bold = true },
+    NeoQuestHomeItem        = { fg = '#c0caf5', ctermfg = 252 },
+    NeoQuestHomeLocked      = { fg = '#565f89', ctermfg = 240 },
+    NeoQuestHomeGood        = { fg = '#9ece6a', ctermfg = 149, bold = true },
+  }
+  for k, v in pairs(defs) do api.nvim_set_hl(0, k, v) end
+end
+
+function M.continue_target(st)
+  for _, ls in ipairs(drills.lessons) do
+    local rec = st.lessons and st.lessons[ls.id]
+    if not rec or (rec.clears or 0) < 1 then
+      return {
+        kind = 'lesson',
+        id = ls.id,
+        label = ls.id .. ' ' .. ls.name,
+      }
+    end
+  end
+
+  local b = st.bosses and st.bosses.boss1
+  if not b or (b.wins or 0) < 1 then
+    return {
+      kind = 'boss',
+      id = 'boss1',
+      label = 'Boss: ' .. drills.boss.name,
+    }
+  end
+
+  local ws, wp = store.weak_spot(st)
+  if ws then
+    return {
+      kind = 'weak',
+      id = 'skill:' .. ws,
+      skill = ws,
+      pct = wp,
+      record_lesson = drills.skill_lesson(ws),
+      label = string.format('Weak Spot: %s (%d%%)', ws, wp),
+    }
+  end
+
+  return {
+    kind = 'boss',
+    id = 'boss1',
+    label = 'Rematch: ' .. drills.boss.name,
+  }
+end
+
+local function compute_metrics(st, lesson_idx)
+  local ls = drills.lessons[lesson_idx] or drills.lessons[1]
+  local rec = st.lessons and st.lessons[ls.id] or nil
+  local total_s = store.total_seconds(st)
+  local time_pct = math.min(100, math.floor((total_s / TIME_GOAL_SECONDS) * 100 + 0.5))
+
+  local best_s, fast_pct = nil, 0
+  local fewest_k, keys_pct = nil, 0
+  local time_series, key_series = {}, {}
+  local avg_s, avg_k = nil, nil
+
+  if rec and rec.clears and rec.clears > 0 then
+    if rec.best_ms and rec.best_ms > 0 then
+      best_s = rec.best_ms / 1000
+      fast_pct = math.min(100, math.floor((ls.goal_seconds / best_s) * 100 + 0.5))
+    end
+    if rec.fewest_keys and rec.fewest_keys > 0 then
+      fewest_k = rec.fewest_keys
+      keys_pct = math.min(100, math.floor((ls.goal_keys / fewest_k) * 100 + 0.5))
+    end
+    avg_s = (rec.sum_ms / rec.clears) / 1000
+    avg_k = rec.sum_keys / rec.clears
+
+    local rounds = rec.rounds or {}
+    local start_i = math.max(1, #rounds - 19)
+    for i = start_i, #rounds do
+      time_series[#time_series + 1] = rounds[i].ms / 1000
+      key_series[#key_series + 1] = rounds[i].keys
+    end
+  end
+
+  return {
+    lesson = ls,
+    total_s = total_s,
+    time_pct = time_pct,
+    best_s = best_s,
+    fast_pct = fast_pct,
+    fewest_k = fewest_k,
+    keys_pct = keys_pct,
+    avg_s = avg_s,
+    avg_k = avg_k,
+    time_series = time_series,
+    key_series = key_series,
+  }
+end
+
+local function slice_series(vals, frac)
+  if #vals == 0 or frac >= 1 then return vals end
+  local count = math.max(1, math.floor(#vals * frac + 0.5))
+  local out = {}
+  for i = 1, count do out[i] = vals[i] end
+  return out
+end
+
+local function fmt_time(sec)
+  if not sec then return '--' end
+  if sec >= 60 then
+    return string.format('%dm%02ds', math.floor(sec / 60), math.floor(sec % 60))
+  end
+  return string.format('%.1fs', sec)
+end
+
+local function close_home(s, launch_cb)
+  if not s or s.closing then return end
+  s.closing = true
+  active = nil
+
+  stop_timer(s.anim_timer)
+  s.anim_timer = nil
+
+  if s.augroup then
+    pcall(api.nvim_del_augroup_by_id, s.augroup)
+    s.augroup = nil
+  end
+
+  if s.win and api.nvim_win_is_valid(s.win) then
+    pcall(api.nvim_win_close, s.win, true)
+  end
+  if s.buf and api.nvim_buf_is_valid(s.buf) then
+    pcall(api.nvim_buf_delete, s.buf, { force = true })
+  end
+  s.win = nil
+  s.buf = nil
+
+  if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
+    pcall(api.nvim_set_current_win, s.orig_win)
+    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) then
+      pcall(api.nvim_win_set_buf, s.orig_win, s.orig_buf)
+    end
+  end
+
+  if launch_cb then
+    launch_cb()
+  elseif vim.g.neoquest_standalone and not s.no_standalone_quit then
+    vim.cmd('qa!')
+  end
+end
+
+local function render(s)
+  if not s or s.closing or not s.buf or not api.nvim_buf_is_valid(s.buf) then return end
+  local cols = vim.o.columns
+  local total_lines = vim.o.lines
+  local rows = math.max(1, total_lines - vim.o.cmdheight)
+  local mode, colour = canvas.mode(s.state.settings)
+  s.mode = mode
+  s.colour = colour
+  setup_highlights(colour)
+
+  local ascii = (mode == 'ascii')
+  local tl, tr, bl, br = ascii and '+' or '╭', ascii and '+' or '╮', ascii and '+' or '╰', ascii and '+' or '╯'
+  local hz, vt = ascii and '-' or '─', ascii and '|' or '│'
+  local ml, mr = ascii and '+' or '├', ascii and '+' or '┤'
+  local arrow = ascii and '>' or '▶'
+
+  if s.win and api.nvim_win_is_valid(s.win) then
+    api.nvim_win_set_config(s.win, {
+      relative = 'editor',
+      row = 0,
+      col = 0,
+      width = cols,
+      height = rows,
+    })
+  end
+
+  local lines = {}
+  local hls = {}
+
+  local box_w = math.min(cols, 132)
+  local left_pad = string.rep(' ', math.max(0, math.floor((cols - box_w) / 2)))
+  local inner = math.max(1, box_w - 2)
+
+  local function push_line(content, hl, extra_spans)
+    local r = #lines
+    local full = left_pad .. vt .. pad_right(content, inner) .. vt
+    lines[r + 1] = full
+    local base_byte = #left_pad + #vt
+    hls[#hls + 1] = { r, #left_pad, #left_pad + #vt, 'NeoQuestHomeBorder' }
+    hls[#hls + 1] = { r, #full - #vt, #full, 'NeoQuestHomeBorder' }
+    if hl then
+      hls[#hls + 1] = { r, base_byte, #full - #vt, hl }
+    end
+    if extra_spans then
+      for _, sp in ipairs(extra_spans) do
+        hls[#hls + 1] = { r, base_byte + sp.start_col, base_byte + sp.end_col, sp.hl }
+      end
+    end
+  end
+
+  local function push_rule(lch, rch, label)
+    local r = #lines
+    local body
+    if label and fn.strdisplaywidth(label) + 4 < inner then
+      local fill = inner - fn.strdisplaywidth(label) - 2
+      local ln = math.floor(fill / 2)
+      local rn = fill - ln
+      body = lch .. string.rep(hz, ln) .. ' ' .. label .. ' ' .. string.rep(hz, rn) .. rch
+    else
+      body = lch .. string.rep(hz, inner) .. rch
+    end
+    lines[r + 1] = left_pad .. body
+    hls[#hls + 1] = { r, #left_pad, #left_pad + #body, 'NeoQuestHomeBorder' }
+  end
+
+  -- Too-small guard
+  if cols < 80 or total_lines < 24 then
+    push_rule(tl, tr, 'NEOQUEST')
+    while #lines < math.max(1, math.floor(rows / 2) - 2) do
+      push_line('', nil)
+    end
+    push_line('  Terminal too small (' .. cols .. 'x' .. total_lines .. ').', 'NeoQuestHomeWarn')
+    push_line('  Please resize to at least 80x24.', 'NeoQuestHomeTitle')
+    push_line('  Press q to quit.', 'NeoQuestHomeDim')
+    while #lines < rows - 1 do
+      push_line('', nil)
+    end
+    if #lines < rows then push_rule(bl, br) end
+    vim.bo[s.buf].modifiable = true
+    api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
+    vim.bo[s.buf].modifiable = false
+    api.nvim_buf_clear_namespace(s.buf, NS, 0, -1)
+    for _, h in ipairs(hls) do
+      pcall(api.nvim_buf_add_highlight, s.buf, NS, h[4], h[1], h[2], h[3])
+    end
+    return
+  end
+
+  local st = s.state
+  local lv = store.level(st.xp)
+  local streak = store.current_streak(st)
+  local compact = (cols < 100 or rows < 28)
+
+  if s.view == 'chapters' then
+    push_rule(tl, tr, 'NEOQUEST ARCADE :: CHAPTER 1')
+    push_line(string.format('  Lv %d  |  %d XP  |  Streak %dd   (Select a lesson or Boss)', lv, st.xp, streak), 'NeoQuestHomeStat')
+    push_rule(ml, mr)
+    push_line('', nil)
+
+    local entries = {}
+    for _, ls in ipairs(drills.lessons) do
+      local rec = st.lessons[ls.id]
+      local unl = store.unlocked(st, ls.id)
+      local clears = rec and rec.clears or 0
+      local best = rec and rec.best_ms and string.format('Best %.1fs / %dk', rec.best_ms / 1000, rec.fewest_keys or 0) or 'Not cleared yet'
+      entries[#entries + 1] = {
+        id = ls.id,
+        unlocked = unl,
+        text = string.format('  %s  %-16s  [%-10s]  Clears: %-2d  %s',
+          ls.id, ls.name, table.concat(ls.skills, ' '), clears, unl and best or 'LOCKED (clear previous)'),
+      }
+    end
+    local boss_unl = store.unlocked(st, 'boss1')
+    local boss_rec = st.bosses.boss1
+    local boss_info = boss_rec and boss_rec.wins > 0
+      and string.format('Wins: %d  Best Shield: %d/3', boss_rec.wins, boss_rec.best_shield)
+      or (boss_unl and 'READY TO FIGHT!' or 'LOCKED (clear all 5 lessons)')
+    entries[#entries + 1] = {
+      id = 'boss1',
+      unlocked = boss_unl,
+      text = string.format('  BOSS  %-14s  [All Ch.1 ]  %s', drills.boss.name, boss_info),
+    }
+
+    for i, e in ipairs(entries) do
+      local sel = (s.chap_cursor == i)
+      local prefix = sel and (' ' .. arrow .. ' ') or '   '
+      local hl = sel and 'NeoQuestHomeItemSel' or (e.unlocked and 'NeoQuestHomeItem' or 'NeoQuestHomeLocked')
+      push_line(prefix .. e.text, hl)
+    end
+
+    if s.flash_msg then
+      push_line('', nil)
+      push_line('  ' .. s.flash_msg, 'NeoQuestHomeWarn')
+    end
+
+    while #lines < rows - 3 do push_line('', nil) end
+    push_rule(ml, mr)
+    push_line('  [j/k] Move   [Enter] Play   [c / Esc] Back to Dashboard   [q] Quit', 'NeoQuestHomeDim')
+    push_rule(bl, br)
+  else
+    -- Main Dashboard
+    local metrics = compute_metrics(st, s.lesson_idx)
+    local cont = M.continue_target(st)
+    local ws, wp = store.weak_spot(st)
+    local anim = s.anim_t or 1.0
+
+    push_rule(tl, tr, 'NEOQUEST ARCADE')
+    local header = string.format('  Lv %-2d  %d XP  Streak %dd   |  < %s %s >   [%s%s]',
+      lv, st.xp, streak, metrics.lesson.id, metrics.lesson.name, mode,
+      st.settings.motion and '' or '/static')
+    push_line(header, 'NeoQuestHomeStat')
+
+    if s.save_err == 'corrupt' then
+      push_line('  WARNING: Save file is corrupt (not overwritten). You can still play!', 'NeoQuestHomeWarn')
+    elseif s.save_err == 'newer' then
+      push_line('  WARNING: Save file is from a newer version (not overwritten).', 'NeoQuestHomeWarn')
+    elseif not compact then
+      push_rule(ml, mr)
+    end
+
+    -- Continue button (strongest emphasis)
+    local cont_sel = (s.cursor == 1)
+    local cont_line = string.format('  %s CONTINUE: %s  [Enter]', cont_sel and arrow or ' ', cont.label)
+    push_line(cont_line, cont_sel and 'NeoQuestHomeContinueSel' or 'NeoQuestHomeContinue')
+
+    if not compact then
+      push_rule(ml, mr)
+    end
+
+    -- Three Rings section
+    local ring_rows = compact and 4 or 6
+    local ring_cols = ascii and (compact and 14 or 18) or (compact and 10 or 14)
+    local col_w = math.floor((inner - 4) / 3)
+    local gap = '  '
+
+    local t_title = pad_right(string.format('TIME (%ds)', TIME_GOAL_SECONDS), col_w)
+    local f_title = pad_right(string.format('FASTEST (%ds)', metrics.lesson.goal_seconds), col_w)
+    local k_title = pad_right(string.format('FEWEST (%dk)', metrics.lesson.goal_keys), col_w)
+    push_line('  ' .. t_title .. gap .. f_title .. gap .. k_title, 'NeoQuestHomeTitle')
+
+    local r_time = canvas.ring(metrics.time_pct * anim, ring_cols, ring_rows, canvas.STOPS.blue, mode)
+    local r_fast = canvas.ring(metrics.fast_pct * anim, ring_cols, ring_rows, canvas.STOPS.magenta, mode)
+    local r_keys = canvas.ring(metrics.keys_pct * anim, ring_cols, ring_rows, canvas.STOPS.orange, mode)
+
+    local stat_w = math.max(1, col_w - ring_cols - 1)
+    local t_labels = {
+      ascii and '' or string.format('%3d%%', metrics.time_pct),
+      metrics.total_s > 0 and fmt_time(metrics.total_s) or '0s',
+      metrics.total_s > 0 and ('/' .. TIME_GOAL_SECONDS .. 's') or 'New!',
+    }
+    local f_labels = {
+      ascii and '' or string.format('%3d%%', metrics.fast_pct),
+      metrics.best_s and fmt_time(metrics.best_s) or '--',
+      'goal ' .. metrics.lesson.goal_seconds .. 's',
+    }
+    local k_labels = {
+      ascii and '' or string.format('%3d%%', metrics.keys_pct),
+      metrics.fewest_k and (metrics.fewest_k .. ' keys') or '--',
+      'par ' .. metrics.lesson.goal_keys,
+    }
+
+    for rr = 1, ring_rows do
+      local li = rr - (compact and 0 or 1)
+      local tl_txt = pad_right(t_labels[li] or '', stat_w)
+      local fl_txt = pad_right(f_labels[li] or '', stat_w)
+      local kl_txt = pad_right(k_labels[li] or '', stat_w)
+
+      local p1 = '  '
+      local s1 = r_time.lines[rr]
+      local m1 = ' ' .. tl_txt .. gap
+      local s2 = r_fast.lines[rr]
+      local m2 = ' ' .. fl_txt .. gap
+      local s3 = r_keys.lines[rr]
+      local m3 = ' ' .. kl_txt
+
+      local row_str = p1 .. s1 .. m1 .. s2 .. m2 .. s3 .. m3
+      local row_spans = {}
+
+      local off1 = #p1
+      for _, sp in ipairs(r_time.spans) do
+        if sp.row == rr - 1 then
+          row_spans[#row_spans + 1] = { start_col = off1 + sp.start_col, end_col = off1 + sp.end_col, hl = sp.hl }
+        end
+      end
+      local off2 = off1 + #s1 + #m1
+      for _, sp in ipairs(r_fast.spans) do
+        if sp.row == rr - 1 then
+          row_spans[#row_spans + 1] = { start_col = off2 + sp.start_col, end_col = off2 + sp.end_col, hl = sp.hl }
+        end
+      end
+      local off3 = off2 + #s2 + #m2
+      for _, sp in ipairs(r_keys.spans) do
+        if sp.row == rr - 1 then
+          row_spans[#row_spans + 1] = { start_col = off3 + sp.start_col, end_col = off3 + sp.end_col, hl = sp.hl }
+        end
+      end
+
+      push_line(row_str, 'NeoQuestHomeItem', row_spans)
+    end
+
+    push_rule(ml, mr, 'HISTORY (last 20)')
+
+    -- Two green line charts with averages
+    local chart_rows = compact and 4 or 6
+    local chart_gap = '   '
+    local chart_w = math.max(16, math.floor((inner - 4 - #chart_gap) / 2))
+    local c1_title = pad_right(
+      metrics.avg_s and string.format('Round Time  (avg: %.1fs)', metrics.avg_s) or 'Round Time  (no rounds yet)',
+      chart_w)
+    local c2_title = pad_right(
+      metrics.avg_k and string.format('Keystrokes  (avg: %.1f)', metrics.avg_k) or 'Keystrokes  (no rounds yet)',
+      chart_w)
+    push_line('  ' .. c1_title .. chart_gap .. c2_title, 'NeoQuestHomeGood')
+
+    local c_time = canvas.line(slice_series(metrics.time_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode)
+    local c_keys = canvas.line(slice_series(metrics.key_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode)
+
+    for cr = 1, chart_rows do
+      local p1 = '  '
+      local s1 = c_time.lines[cr]
+      local s2 = c_keys.lines[cr]
+      local row_str = p1 .. s1 .. chart_gap .. s2
+      local row_spans = {}
+      local off1 = #p1
+      for _, sp in ipairs(c_time.spans) do
+        if sp.row == cr - 1 then
+          row_spans[#row_spans + 1] = { start_col = off1 + sp.start_col, end_col = off1 + sp.end_col, hl = sp.hl }
+        end
+      end
+      local off2 = off1 + #s1 + #chart_gap
+      for _, sp in ipairs(c_keys.spans) do
+        if sp.row == cr - 1 then
+          row_spans[#row_spans + 1] = { start_col = off2 + sp.start_col, end_col = off2 + sp.end_col, hl = sp.hl }
+        end
+      end
+      push_line(row_str, 'NeoQuestHomeDim', row_spans)
+    end
+
+    push_rule(ml, mr)
+
+    -- Weak Spot row (selectable item 2)
+    local ws_sel = (s.cursor == 2)
+    local dash = ascii and '-' or '—'
+    local ws_text
+    if ws then
+      ws_text = string.format('  %s Weak Spot: "%s" (%d%%) %s drill 10 reps (Lesson %s)',
+        ws_sel and arrow or ' ', ws, wp, dash, drills.skill_lesson(ws))
+    else
+      ws_text = string.format('  %s Weak Spot: All sharp! Next up: %s',
+        ws_sel and arrow or ' ', cont.label)
+    end
+    push_line(ws_text, ws_sel and 'NeoQuestHomeItemSel' or 'NeoQuestHomeItem')
+
+    -- Chapters row (selectable item 3)
+    local ch_sel = (s.cursor == 3)
+    local cleared_n = 0
+    for _, ls in ipairs(drills.lessons) do
+      if st.lessons[ls.id] and st.lessons[ls.id].clears > 0 then cleared_n = cleared_n + 1 end
+    end
+    local boss_wins = (st.bosses.boss1 and st.bosses.boss1.wins) or 0
+    push_line(string.format('  %s Chapter 1 Lessons (%d/5 cleared, Boss wins: %d)  [c]',
+      ch_sel and arrow or ' ', cleared_n, boss_wins),
+      ch_sel and 'NeoQuestHomeItemSel' or 'NeoQuestHomeItem')
+
+    if s.flash_msg and #lines < rows - 3 then
+      push_line('  ' .. s.flash_msg, 'NeoQuestHomeWarn')
+    end
+
+    while #lines < rows - 3 do push_line('', nil) end
+    if #lines < rows - 2 then push_rule(ml, mr) end
+    local footer = compact
+      and '  [j/k] Nav [Enter] Play [h/l] Lesson [c] Map [g] Gfx [m] Motion [q] Quit'
+      or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Chapters  [g] Gfx  [m] Motion  [q] Quit'
+    push_line(footer, 'NeoQuestHomeDim')
+    push_rule(bl, br)
+  end
+
+  vim.bo[s.buf].modifiable = true
+  api.nvim_buf_set_lines(s.buf, 0, -1, false, lines)
+  vim.bo[s.buf].modifiable = false
+  api.nvim_buf_clear_namespace(s.buf, NS, 0, -1)
+  for _, h in ipairs(hls) do
+    pcall(api.nvim_buf_add_highlight, s.buf, NS, h[4], h[1], h[2], h[3])
+  end
+end
+
+local function finish_anim(s)
+  if s.anim_timer then
+    stop_timer(s.anim_timer)
+    s.anim_timer = nil
+    s.anim_t = 1.0
+    render(s)
+  end
+end
+
+local function launch_arena(s, id, extra_opts)
+  local no_quit = s.no_standalone_quit
+  close_home(s, function()
+    local opts = vim.tbl_extend('force', {
+      on_exit = function()
+        M.open({ no_standalone_quit = no_quit })
+      end,
+    }, extra_opts or {})
+    arena.play(id, opts)
+  end)
+end
+
+function M.open(opts)
+  opts = opts or {}
+  if active then
+    close_home(active, function() end)
+  end
+
+  local st, save_err = store.load()
+  local s = {
+    state = st,
+    save_err = save_err,
+    orig_win = api.nvim_get_current_win(),
+    orig_buf = api.nvim_get_current_buf(),
+    no_standalone_quit = opts.no_standalone_quit == true,
+    view = 'main',
+    cursor = 1,
+    chap_cursor = 1,
+    lesson_idx = 1,
+    flash_msg = nil,
+    closing = false,
+    anim_t = (opts.instant or not st.settings.motion) and 1.0 or 0.15,
+  }
+
+  -- Default inspected lesson to the highest lesson with recorded rounds (or 1.1)
+  s.lesson_idx = 1
+  for i = #drills.lessons, 1, -1 do
+    local rec = st.lessons[drills.lessons[i].id]
+    if rec and rec.clears and rec.clears > 0 then
+      s.lesson_idx = i
+      break
+    end
+  end
+
+  local buf = api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = 'nofile'
+  vim.bo[buf].bufhidden = 'wipe'
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].modifiable = false
+  s.buf = buf
+
+  local cols = vim.o.columns
+  local rows = math.max(1, vim.o.lines - vim.o.cmdheight)
+  s.win = api.nvim_open_win(buf, true, {
+    relative = 'editor',
+    row = 0,
+    col = 0,
+    width = cols,
+    height = rows,
+    style = 'minimal',
+    zindex = 45,
+  })
+  vim.wo[s.win].wrap = false
+  vim.wo[s.win].cursorline = false
+
+  s.augroup = api.nvim_create_augroup('NeoQuestArcadeHome', { clear = true })
+  api.nvim_create_autocmd('VimResized', {
+    group = s.augroup,
+    callback = function()
+      if not s.closing then render(s) end
+    end,
+  })
+  api.nvim_create_autocmd('WinClosed', {
+    group = s.augroup,
+    callback = function(ev)
+      if not s.closing and tostring(s.win) == tostring(ev.match) then
+        close_home(s, nil)
+      end
+    end,
+  })
+
+  local function map(lhs, fn_cb)
+    vim.keymap.set('n', lhs, function()
+      if s.closing then return end
+      finish_anim(s)
+      s.flash_msg = nil
+      fn_cb()
+    end, { buffer = buf, silent = true, nowait = true })
+  end
+
+  local function move_cursor(delta)
+    if s.view == 'chapters' then
+      local max_n = #drills.lessons + 1
+      s.chap_cursor = ((s.chap_cursor - 1 + delta) % max_n) + 1
+    else
+      s.cursor = ((s.cursor - 1 + delta) % 3) + 1
+    end
+    render(s)
+  end
+
+  map('j', function() move_cursor(1) end)
+  map('<Down>', function() move_cursor(1) end)
+  map('k', function() move_cursor(-1) end)
+  map('<Up>', function() move_cursor(-1) end)
+
+  map('h', function()
+    if s.view == 'main' then
+      s.lesson_idx = ((s.lesson_idx - 2) % #drills.lessons) + 1
+      render(s)
+    end
+  end)
+  map('<Left>', function()
+    if s.view == 'main' then
+      s.lesson_idx = ((s.lesson_idx - 2) % #drills.lessons) + 1
+      render(s)
+    end
+  end)
+  map('l', function()
+    if s.view == 'main' then
+      s.lesson_idx = (s.lesson_idx % #drills.lessons) + 1
+      render(s)
+    end
+  end)
+  map('<Right>', function()
+    if s.view == 'main' then
+      s.lesson_idx = (s.lesson_idx % #drills.lessons) + 1
+      render(s)
+    end
+  end)
+
+  map('c', function()
+    s.view = (s.view == 'chapters') and 'main' or 'chapters'
+    render(s)
+  end)
+
+  map('g', function()
+    local cur = s.state.settings.graphics or 'auto'
+    local next_g = 'auto'
+    for i, v in ipairs(GRAPHICS_CYCLE) do
+      if v == cur then
+        next_g = GRAPHICS_CYCLE[(i % #GRAPHICS_CYCLE) + 1]
+        break
+      end
+    end
+    s.state.settings.graphics = next_g
+    store.update(function(st2) st2.settings.graphics = next_g end)
+    s.flash_msg = 'Graphics mode set to: ' .. next_g
+    render(s)
+  end)
+
+  map('m', function()
+    local next_m = not (s.state.settings.motion ~= false)
+    s.state.settings.motion = next_m
+    store.update(function(st2) st2.settings.motion = next_m end)
+    s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF')
+    render(s)
+  end)
+
+  map('<CR>', function()
+    if s.view == 'chapters' then
+      local id = (s.chap_cursor <= #drills.lessons) and drills.lessons[s.chap_cursor].id or 'boss1'
+      if not store.unlocked(s.state, id) then
+        s.flash_msg = (id == 'boss1')
+          and 'Boss locked! Clear all 5 Chapter 1 lessons first.'
+          or 'Lesson locked! Clear the previous lesson first.'
+        render(s)
+        return
+      end
+      launch_arena(s, id)
+      return
+    end
+
+    if s.cursor == 1 then
+      local target = M.continue_target(s.state)
+      launch_arena(s, target.id, { record_lesson = target.record_lesson })
+    elseif s.cursor == 2 then
+      local ws = store.weak_spot(s.state)
+      if ws then
+        launch_arena(s, 'skill:' .. ws, { record_lesson = drills.skill_lesson(ws) })
+      else
+        local target = M.continue_target(s.state)
+        launch_arena(s, target.id, { record_lesson = target.record_lesson })
+      end
+    else
+      s.view = 'chapters'
+      render(s)
+    end
+  end)
+
+  local function quit_action()
+    if s.view == 'chapters' then
+      s.view = 'main'
+      render(s)
+    else
+      close_home(s, nil)
+    end
+  end
+
+  map('q', quit_action)
+  map('Q', function() close_home(s, nil) end)
+  map('<Esc>', quit_action)
+  map('<C-c>', function() close_home(s, nil) end)
+
+  active = s
+  render(s)
+
+  -- One-shot fill animation (<= 600ms total; any key finishes immediately)
+  if s.anim_t < 1.0 then
+    local step = 1
+    local total_steps = 8 -- 8 * 55ms = 440ms <= 600ms
+    local t = uv.new_timer()
+    s.anim_timer = t
+    t:start(55, 55, vim.schedule_wrap(function()
+      if s.closing or s.anim_timer ~= t then return end
+      step = step + 1
+      s.anim_t = math.min(1.0, step / total_steps)
+      render(s)
+      if step >= total_steps then
+        stop_timer(t)
+        s.anim_timer = nil
+      end
+    end))
+  end
+
+  return true
+end
+
+function M.is_open()
+  return active ~= nil and not active.closing
+end
+
+function M.close()
+  if active then
+    close_home(active, nil)
+  end
+end
+
+return M

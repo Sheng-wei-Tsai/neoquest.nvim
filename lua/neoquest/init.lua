@@ -7,6 +7,7 @@ local DEFAULT_CONFIG = {}
 -- Command dispatch table. Each key maps to :NeoQuest <key>.
 -- Empty string = bare :NeoQuest with no subcommand.
 local COMMANDS = {
+  ["arcade"] = function() require("neoquest.arcade").open() end,
   ["learn"] = function() require("neoquest.learn").open() end,
   [""] = function()
     local state = require("neoquest.progress").load()
