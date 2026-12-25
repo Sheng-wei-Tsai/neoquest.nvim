@@ -6,19 +6,26 @@ local bit = bit
 
 local VALID_MODES = { full = true, ['256'] = true, ascii = true }
 
-local DOT_BITS = {
-  [0] = { [0] = 0x01, [1] = 0x02, [2] = 0x04, [3] = 0x40 },
-  [1] = { [0] = 0x08, [1] = 0x10, [2] = 0x20, [3] = 0x80 },
+-- 2x2 Unicode quadrant block lookup indexed by 4-bit mask:
+-- bit 0 (1): top-left, bit 1 (2): top-right, bit 2 (4): bottom-left, bit 3 (8): bottom-right
+local QUAD_CHARS = {
+  [0]  = ' ',
+  [1]  = '▘',
+  [2]  = '▝',
+  [3]  = '▀',
+  [4]  = '▖',
+  [5]  = '▌',
+  [6]  = '▞',
+  [7]  = '▛',
+  [8]  = '▗',
+  [9]  = '▚',
+  [10] = '▐',
+  [11] = '▜',
+  [12] = '▄',
+  [13] = '▙',
+  [14] = '▟',
+  [15] = '█',
 }
-
-local function braille_char(bits)
-  if bits == 0 then return ' ' end
-  local cp = 0x2800 + bits
-  local b1 = 0xE0 + math.floor(cp / 4096)
-  local b2 = 0x80 + (math.floor(cp / 64) % 64)
-  local b3 = 0x80 + (cp % 64)
-  return string.char(b1, b2, b3)
-end
 
 local function clamp(v, lo, hi)
   if v < lo then return lo end
@@ -27,7 +34,6 @@ local function clamp(v, lo, hi)
 end
 
 local function pad_ascii(s, cols)
-  -- Strip any non-printable-ASCII byte so ASCII mode stays strictly 32..126
   local clean = s:gsub('[^%z\32-\126]', '?'):gsub('%z', '')
   if #clean > cols then
     return clean:sub(1, cols)
@@ -110,6 +116,9 @@ M.STOPS = {
   orange  = { 'NeoQuestRingRed1',  'NeoQuestRingRed2',  'NeoQuestRingRed3',  'NeoQuestRingRed4' },
   green   = { 'NeoQuestChartGreen1', 'NeoQuestChartGreen2', 'NeoQuestChartGreen3', 'NeoQuestChartGreen4' },
   track   = 'NeoQuestCanvasTrack',
+  axis    = 'NeoQuestCanvasAxis',
+  center  = 'NeoQuestCanvasCenter',
+  sub     = 'NeoQuestCanvasSub',
 }
 
 function M.setup_highlights(colour)
@@ -132,16 +141,19 @@ function M.setup_highlights(colour)
       NeoQuestChartGreen3 = { bold = true },
       NeoQuestChartGreen4 = { bold = true },
       NeoQuestCanvasTrack = {},
+      NeoQuestCanvasAxis  = {},
+      NeoQuestCanvasCenter = { bold = true },
+      NeoQuestCanvasSub   = {},
     }
     for k, v in pairs(mono) do api.nvim_set_hl(0, k, v) end
     return
   end
 
   local defs = {
-    NeoQuestRingBlue1   = { fg = '#4cc9f0', ctermfg = 45,  bold = true },
+    NeoQuestRingBlue1   = { fg = '#56cfe1', ctermfg = 45,  bold = true },
     NeoQuestRingBlue2   = { fg = '#4895ef', ctermfg = 39,  bold = true },
     NeoQuestRingBlue3   = { fg = '#4361ee', ctermfg = 63,  bold = true },
-    NeoQuestRingBlue4   = { fg = '#3a0ca3', ctermfg = 57,  bold = true },
+    NeoQuestRingBlue4   = { fg = '#5e60ce', ctermfg = 62,  bold = true },
 
     NeoQuestRingMag1    = { fg = '#9d4edd', ctermfg = 135, bold = true },
     NeoQuestRingMag2    = { fg = '#c77dff', ctermfg = 177, bold = true },
@@ -158,7 +170,10 @@ function M.setup_highlights(colour)
     NeoQuestChartGreen3 = { fg = '#74c69d', ctermfg = 114, bold = true },
     NeoQuestChartGreen4 = { fg = '#95d5b2', ctermfg = 151, bold = true },
 
-    NeoQuestCanvasTrack = { fg = '#3b4261', ctermfg = 238 },
+    NeoQuestCanvasTrack  = { fg = '#414868', ctermfg = 239 },
+    NeoQuestCanvasAxis   = { fg = '#565f89', ctermfg = 242 },
+    NeoQuestCanvasCenter = { fg = '#f0f4ff', ctermfg = 255, bold = true },
+    NeoQuestCanvasSub    = { fg = '#9aa5ce', ctermfg = 248 },
   }
   for k, v in pairs(defs) do api.nvim_set_hl(0, k, v) end
 end
@@ -206,7 +221,9 @@ local function pack_row(cells, hls, row_idx)
   return table.concat(parts), spans
 end
 
-function M.ring(pct, cols, rows, stops, mode)
+-- Draw a solid 2x2 quadrant-block ring (with optional centered text inside the hollow middle),
+-- or a clean labelled ASCII bar in 'ascii' mode.
+function M.ring(pct, cols, rows, stops, mode, center_lines)
   cols = math.max(1, math.floor(cols or 16))
   rows = math.max(1, math.floor(rows or 7))
   local p = clamp(tonumber(pct) or 0, 0, 100)
@@ -238,6 +255,10 @@ function M.ring(pct, cols, rows, stops, mode)
             }
           end
         end
+      elseif center_lines and r == mid + 1 and center_lines[2] then
+        local sub = center_lines[2] .. (center_lines[3] and (' ' .. center_lines[3]) or '')
+        lines[r] = center_ascii(sub, cols)
+        spans[#spans + 1] = { row = r - 1, start_col = 0, end_col = #lines[r], hl = M.STOPS.sub }
       else
         lines[r] = string.rep(' ', cols)
       end
@@ -245,78 +266,130 @@ function M.ring(pct, cols, rows, stops, mode)
     return { lines = lines, spans = spans }
   end
 
+  -- 2x2 solid quadrant-block grid:
+  -- Terminal cell aspect is ~1:2 (height ~ 2x width), so each 2x2 subpixel is ~0.5 col x 1.0 col.
   local W = cols * 2
-  local H = rows * 4
+  local H = rows * 2
   local cx = (W - 1) / 2
   local cy = (H - 1) / 2
-  local r_out = math.min(W, H) / 2 - 0.5
-  local r_in = r_out * 0.60
-  local r_mid = (r_out + r_in) / 2
+  local max_rx = (cols - 0.5) / 2
+  local max_ry = (rows - 0.25)
+  local r_out = math.min(max_rx, max_ry)
+  local r_in = r_out * 0.68
   local fill_frac = p / 100
 
-  local lines = {}
-  local spans = {}
+  -- Build cell arrays first so center_lines can be stamped cleanly inside the hollow middle
+  local cell_grid = {}
+  local hl_grid = {}
+  local no_col = (vim.env.NO_COLOR ~= nil and vim.env.NO_COLOR ~= '')
 
   for r = 0, rows - 1 do
-    local cells = {}
-    local hls = {}
+    cell_grid[r + 1] = {}
+    hl_grid[r + 1] = {}
     for c = 0, cols - 1 do
-      local bits = 0
-      local has_fill = false
-      local fill_frac_sum, fill_dot_count = 0, 0
-      local has_track = false
+      local fill_bits = 0
+      local track_bits = 0
+      local fill_frac_sum, fill_count = 0, 0
 
-      for dx_i = 0, 1 do
-        for dy_i = 0, 3 do
+      for dy_i = 0, 1 do
+        for dx_i = 0, 1 do
           local x = c * 2 + dx_i
-          local y = r * 4 + dy_i
-          local dx = x - cx
-          local dy = y - cy
+          local y = r * 2 + dy_i
+          local dx = (x - cx) * 0.5
+          local dy = (y - cy) * 1.0
           local dist = math.sqrt(dx * dx + dy * dy)
           if dist >= r_in and dist <= r_out then
             local angle = math.atan2(dx, -dy)
             if angle < 0 then angle = angle + 2 * math.pi end
             local frac = angle / (2 * math.pi)
+            local qbit = bit.lshift(1, dy_i * 2 + dx_i)
             if fill_frac > 0 and (fill_frac >= 1 or frac < fill_frac) then
-              bits = bit.bor(bits, DOT_BITS[dx_i][dy_i])
-              has_fill = true
+              fill_bits = bit.bor(fill_bits, qbit)
               fill_frac_sum = fill_frac_sum + frac
-              fill_dot_count = fill_dot_count + 1
-            elseif math.abs(dist - r_mid) <= 0.65 then
-              bits = bit.bor(bits, DOT_BITS[dx_i][dy_i])
-              has_track = true
+              fill_count = fill_count + 1
+            else
+              track_bits = bit.bor(track_bits, qbit)
             end
           end
         end
       end
 
-      cells[c + 1] = braille_char(bits)
-      if has_fill then
-        local avg_frac = fill_frac_sum / fill_dot_count
-        hls[c + 1] = pick_stop(fill_stops, avg_frac)
-      elseif has_track then
-        hls[c + 1] = track_hl
+      if fill_bits ~= 0 then
+        -- Render solid quadrant block for filled arc
+        cell_grid[r + 1][c + 1] = QUAD_CHARS[fill_bits]
+        local avg_frac = fill_frac_sum / fill_count
+        hl_grid[r + 1][c + 1] = pick_stop(fill_stops, avg_frac)
+      elseif track_bits ~= 0 then
+        -- Clearly visible unfilled track (uses light shade in NO_COLOR so track != filled)
+        cell_grid[r + 1][c + 1] = no_col and '░' or QUAD_CHARS[track_bits]
+        hl_grid[r + 1][c + 1] = track_hl
       else
-        hls[c + 1] = nil
+        cell_grid[r + 1][c + 1] = ' '
+        hl_grid[r + 1][c + 1] = nil
       end
     end
+  end
 
-    local line, row_spans = pack_row(cells, hls, r)
-    lines[r + 1] = line
+  -- Overlay optional centered labels INSIDE the hollow ring interior
+  if type(center_lines) == 'table' and #center_lines > 0 then
+    -- Compute safe hollow interior width (approx 2 * r_in - 1 cols)
+    local hole_w = math.max(0, math.floor(r_in * 2 - 1.2))
+    local hole_h = math.max(0, math.floor(r_in - 0.6))
+    local show_n = math.min(#center_lines, hole_h)
+    if hole_w >= 4 and show_n >= 1 then
+      local start_row = math.floor((rows - show_n) / 2) + 1
+      for idx = 1, show_n do
+        local txt = tostring(center_lines[idx] or '')
+        if #txt > hole_w then txt = txt:sub(1, hole_w) end
+        local row_i = start_row + idx - 1
+        local start_col = math.floor((cols - #txt) / 2) + 1
+        local lbl_hl = (idx == 1) and M.STOPS.center or M.STOPS.sub
+        for k = 1, #txt do
+          local col_i = start_col + k - 1
+          if row_i >= 1 and row_i <= rows and col_i >= 1 and col_i <= cols then
+            -- Only overwrite empty interior cells (never erase ring walls)
+            if cell_grid[row_i][col_i] == ' ' then
+              cell_grid[row_i][col_i] = txt:sub(k, k)
+              hl_grid[row_i][col_i] = lbl_hl
+            end
+          end
+        end
+      end
+    end
+  end
+
+  local lines = {}
+  local spans = {}
+  for r = 1, rows do
+    local line, row_spans = pack_row(cell_grid[r], hl_grid[r], r - 1)
+    lines[r] = line
     for i = 1, #row_spans do
       spans[#spans + 1] = row_spans[i]
     end
   end
-
   return { lines = lines, spans = spans }
 end
 
-function M.line(values, cols, rows, stops, mode)
+local function fmt_axis_val(v, unit)
+  local u = unit or ''
+  if v >= 100 then
+    return string.format('%d%s', math.floor(v + 0.5), u)
+  elseif v == math.floor(v) then
+    return string.format('%d%s', v, u)
+  else
+    return string.format('%.1f%s', v, u)
+  end
+end
+
+-- Bold interpolated 2x2 quadrant-block line chart with Y-axis min/max labels and baseline.
+function M.line(values, cols, rows, stops, mode, opts)
   cols = math.max(1, math.floor(cols or 28))
   rows = math.max(1, math.floor(rows or 6))
   values = values or {}
+  opts = opts or {}
   local line_stops = (type(stops) == 'table' and stops.fill) or stops or M.STOPS.green
   local track_hl = (type(stops) == 'table' and stops.track) or M.STOPS.track
+  local axis_hl = M.STOPS.axis
 
   if #values == 0 then
     local lines = {}
@@ -347,62 +420,73 @@ function M.line(values, cols, rows, stops, mode)
   end
   local span_v = max_v - min_v
 
+  local show_axis = (cols >= 14 and rows >= 3)
+  local label_w = show_axis and 5 or 0
+  local plot_cols = show_axis and (cols - label_w - 1) or cols
+  local plot_rows = show_axis and (rows - 1) or rows
+  local max_lbl = show_axis and pad_ascii(fmt_axis_val(max_v, opts.unit), label_w) or ''
+  local min_lbl = show_axis and pad_ascii(fmt_axis_val(min_v, opts.unit), label_w) or ''
+  -- Right-align numeric axis labels
+  if show_axis then
+    local s_max = fmt_axis_val(max_v, opts.unit)
+    if #s_max > label_w then s_max = s_max:sub(1, label_w) end
+    max_lbl = string.rep(' ', label_w - #s_max) .. s_max
+
+    local s_min = fmt_axis_val(min_v, opts.unit)
+    if #s_min > label_w then s_min = s_min:sub(1, label_w) end
+    min_lbl = string.rep(' ', label_w - #s_min) .. s_min
+  end
+
   if mode == 'ascii' then
     local grid = {}
-    for r = 1, rows do
+    for r = 1, plot_rows do
       grid[r] = {}
-      for c = 1, cols do grid[r][c] = ' ' end
+      for c = 1, plot_cols do grid[r][c] = ' ' end
     end
 
-    local function plot_row(v)
-      if span_v == 0 then
-        return math.ceil(rows / 2)
-      end
+    local function val_row(v)
+      if span_v == 0 then return math.ceil(plot_rows / 2) end
       local norm = (v - min_v) / span_v
-      return clamp(rows - math.floor(norm * (rows - 1) + 0.5), 1, rows)
+      return clamp(plot_rows - math.floor(norm * (plot_rows - 1) + 0.5), 1, plot_rows)
     end
 
     if n == 1 then
-      local r = math.ceil(rows / 2)
-      local c = math.ceil(cols / 2)
-      grid[r][c] = '*'
+      grid[math.ceil(plot_rows / 2)][math.ceil(plot_cols / 2)] = '#'
     else
-      local prev_c, prev_r = nil, nil
-      for i = 1, n do
-        local c = clamp(math.floor(((i - 1) / (n - 1)) * (cols - 1) + 0.5) + 1, 1, cols)
-        local r = plot_row(values[i])
-        if prev_c then
-          local steps = math.max(math.abs(c - prev_c), math.abs(r - prev_r), 1)
-          for s = 0, steps do
-            local ic = math.floor(prev_c + (c - prev_c) * (s / steps) + 0.5)
-            local ir = math.floor(prev_r + (r - prev_r) * (s / steps) + 0.5)
-            if grid[ir][ic] == ' ' then grid[ir][ic] = '-' end
-          end
-        end
-        grid[r][c] = '*'
-        prev_c, prev_r = c, r
+      -- Smoothly interpolate across every plot column
+      for c = 1, plot_cols do
+        local pos = ((c - 1) / math.max(1, plot_cols - 1)) * (n - 1) + 1
+        local i0 = math.floor(pos)
+        local i1 = math.min(n, i0 + 1)
+        local frac = pos - i0
+        local v = values[i0] + (values[i1] - values[i0]) * frac
+        local r = val_row(v)
+        grid[r][c] = '#'
       end
     end
 
     local lines = {}
     local spans = {}
     local hl = pick_stop(line_stops, 0.7)
-    for r = 1, rows do
-      local line = pad_ascii(table.concat(grid[r]), cols)
+    for r = 1, plot_rows do
+      local prefix = ''
+      if show_axis then
+        local lbl = (r == 1) and max_lbl or ((r == plot_rows) and min_lbl or string.rep(' ', label_w))
+        prefix = lbl .. '|'
+      end
+      local body = table.concat(grid[r])
+      local line = pad_ascii(prefix .. body, cols)
       lines[r] = line
+      if show_axis then
+        spans[#spans + 1] = { row = r - 1, start_col = 0, end_col = #prefix, hl = axis_hl }
+      end
       if hl then
-        -- Highlight non-space runs
-        local i = 1
+        local i = #prefix + 1
         while i <= #line do
           if line:sub(i, i) ~= ' ' then
             local j = i
             while j <= #line and line:sub(j, j) ~= ' ' do j = j + 1 end
-            spans[#spans + 1] = {
-              row = r - 1,
-              start_col = i - 1,
-              end_col = j - 1,
-              hl = hl,
-            }
+            spans[#spans + 1] = { row = r - 1, start_col = i - 1, end_col = j - 1, hl = hl }
             i = j
           else
             i = i + 1
@@ -410,32 +494,30 @@ function M.line(values, cols, rows, stops, mode)
         end
       end
     end
+    if show_axis then
+      local base = string.rep(' ', label_w) .. '+' .. string.rep('-', plot_cols)
+      lines[rows] = pad_ascii(base, cols)
+      spans[#spans + 1] = { row = rows - 1, start_col = 0, end_col = #lines[rows], hl = axis_hl }
+    end
     return { lines = lines, spans = spans }
   end
 
-  -- Braille mode ('full' or '256')
-  local W = cols * 2
-  local H = rows * 4
+  -- Bold solid 2x2 quadrant-block continuous curve with vertical thickness
+  local W = plot_cols * 2
+  local H = plot_rows * 2
   local grid = {}
-  for r = 0, rows - 1 do
+  for r = 0, plot_rows - 1 do
     grid[r] = {}
-    for c = 0, cols - 1 do grid[r][c] = 0 end
+    for c = 0, plot_cols - 1 do grid[r][c] = 0 end
   end
 
-  local function set_dot(x, y)
+  local function set_px(x, y)
     x = clamp(math.floor(x + 0.5), 0, W - 1)
     y = clamp(math.floor(y + 0.5), 0, H - 1)
     local c = math.floor(x / 2)
-    local r = math.floor(y / 4)
-    grid[r][c] = bit.bor(grid[r][c], DOT_BITS[x % 2][y % 4])
-  end
-
-  local function draw_seg(x0, y0, x1, y1)
-    local steps = math.max(math.abs(x1 - x0), math.abs(y1 - y0), 1)
-    for s = 0, steps do
-      local t = s / steps
-      set_dot(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
-    end
+    local r = math.floor(y / 2)
+    local qbit = bit.lshift(1, (y % 2) * 2 + (x % 2))
+    grid[r][c] = bit.bor(grid[r][c], qbit)
   end
 
   local function val_to_y(v)
@@ -443,45 +525,94 @@ function M.line(values, cols, rows, stops, mode)
       return math.floor((H - 1) / 2)
     end
     local norm = (v - min_v) / span_v
-    return clamp(math.floor((1 - norm) * (H - 3) + 1 + 0.5), 1, H - 2)
+    return clamp((1 - norm) * (H - 2), 0, H - 2)
   end
 
   if n == 1 then
     local cx = math.floor((W - 1) / 2)
     local cy = math.floor((H - 1) / 2)
-    set_dot(cx, cy)
-    set_dot(math.min(W - 1, cx + 1), cy)
+    set_px(cx, cy)
+    set_px(math.min(W - 1, cx + 1), cy)
+    set_px(cx, math.min(H - 1, cy + 1))
+    set_px(math.min(W - 1, cx + 1), math.min(H - 1, cy + 1))
   else
-    local px, py = nil, nil
-    for i = 1, n do
-      local x = math.floor(((i - 1) / (n - 1)) * (W - 1) + 0.5)
-      local y = val_to_y(values[i])
-      if px ~= nil then
-        draw_seg(px, py, x, y)
+    -- Sample every horizontal subpixel x = 0..W-1 and connect vertically so there are zero gaps or dashes
+    local prev_y = nil
+    for x = 0, W - 1 do
+      local pos = (x / math.max(1, W - 1)) * (n - 1) + 1
+      local i0 = math.floor(pos)
+      local i1 = math.min(n, i0 + 1)
+      local frac = pos - i0
+      local v = values[i0] + (values[i1] - values[i0]) * frac
+      local y = math.floor(val_to_y(v) + 0.5)
+      if prev_y ~= nil then
+        local y_lo = math.min(prev_y, y)
+        local y_hi = math.max(prev_y, y)
+        for yy = y_lo, y_hi do
+          set_px(x, yy)
+          set_px(x, math.min(H - 1, yy + 1))
+        end
       else
-        set_dot(x, y)
+        set_px(x, y)
+        set_px(x, math.min(H - 1, y + 1))
       end
-      px, py = x, y
+      prev_y = y
     end
   end
 
   local lines = {}
   local spans = {}
-  for r = 0, rows - 1 do
+  for r = 0, plot_rows - 1 do
     local cells = {}
     local hls = {}
-    for c = 0, cols - 1 do
-      local bits = grid[r][c]
-      cells[c + 1] = braille_char(bits)
-      if bits ~= 0 then
-        local frac = cols > 1 and (c / (cols - 1)) or 1
-        hls[c + 1] = pick_stop(line_stops, frac)
-      else
-        hls[c + 1] = nil
+    local col_out = 1
+    if show_axis then
+      local lbl = (r == 0) and max_lbl or ((r == plot_rows - 1) and min_lbl or string.rep(' ', label_w))
+      for k = 1, #lbl do
+        cells[col_out] = lbl:sub(k, k)
+        hls[col_out] = axis_hl
+        col_out = col_out + 1
       end
+      cells[col_out] = '│'
+      hls[col_out] = axis_hl
+      col_out = col_out + 1
+    end
+    for c = 0, plot_cols - 1 do
+      local bits = grid[r][c]
+      cells[col_out] = QUAD_CHARS[bits]
+      if bits ~= 0 then
+        local frac = plot_cols > 1 and (c / (plot_cols - 1)) or 1
+        hls[col_out] = pick_stop(line_stops, frac)
+      else
+        hls[col_out] = nil
+      end
+      col_out = col_out + 1
     end
     local line, row_spans = pack_row(cells, hls, r)
     lines[r + 1] = line
+    for i = 1, #row_spans do
+      spans[#spans + 1] = row_spans[i]
+    end
+  end
+
+  if show_axis then
+    local cells, hls = {}, {}
+    local col_out = 1
+    for _ = 1, label_w do
+      cells[col_out] = ' '
+      hls[col_out] = axis_hl
+      col_out = col_out + 1
+    end
+    cells[col_out] = '└'
+    hls[col_out] = axis_hl
+    col_out = col_out + 1
+    for _ = 1, plot_cols do
+      cells[col_out] = '─'
+      hls[col_out] = axis_hl
+      col_out = col_out + 1
+    end
+    local line, row_spans = pack_row(cells, hls, rows - 1)
+    lines[rows] = line
     for i = 1, #row_spans do
       spans[#spans + 1] = row_spans[i]
     end
