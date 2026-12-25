@@ -707,3 +707,145 @@ do
   reset_save(store)
   print('PASS Task 4: arena (full round, mid-round quits, leftover keys, undo isolation, resize, 10x leak check)')
 end
+
+-- =========================================================================
+-- Task 5: Canvas tests
+-- =========================================================================
+do
+  local canvas = require('neoquest.arcade.canvas')
+
+  -- Helper: check UTF-8 character boundary at 0-indexed byte offset
+  local function is_utf8_boundary(s, byte_idx)
+    if byte_idx == 0 or byte_idx == #s then return true end
+    if byte_idx < 0 or byte_idx > #s then return false end
+    local b = s:byte(byte_idx + 1)
+    -- UTF-8 continuation bytes are 10xxxxxx (0x80..0xBF)
+    return b < 0x80 or b >= 0xC0
+  end
+
+  local function check_ascii_only(lines, label)
+    for r, line in ipairs(lines) do
+      for i = 1, #line do
+        local b = line:byte(i)
+        assert(b >= 32 and b <= 126,
+          string.format('%s row %d col %d has non-ASCII byte %d', label, r, i, b))
+      end
+    end
+  end
+
+  local function check_canvas_invariants(res, cols, rows, mode, label)
+    assert(#res.lines == rows, string.format('%s: expected %d rows, got %d', label, rows, #res.lines))
+    for r, line in ipairs(res.lines) do
+      local dw = fn.strdisplaywidth(line)
+      assert(dw == cols, string.format('%s row %d: expected width %d, got %d (%q)', label, r, cols, dw, line))
+    end
+    for _, sp in ipairs(res.spans) do
+      assert(sp.row >= 0 and sp.row < rows, label .. ': span row out of bounds')
+      local line = res.lines[sp.row + 1]
+      assert(sp.start_col >= 0 and sp.end_col <= #line and sp.start_col <= sp.end_col,
+        label .. ': span byte range out of bounds')
+      assert(is_utf8_boundary(line, sp.start_col), label .. ': span start not on UTF-8 boundary')
+      assert(is_utf8_boundary(line, sp.end_col), label .. ': span end not on UTF-8 boundary')
+    end
+    if mode == 'ascii' then
+      check_ascii_only(res.lines, label)
+    end
+  end
+
+  -- 1) Mode detection table from spec + overrides + NO_COLOR
+  do
+    local m, col
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', COLORTERM = 'truecolor', TERM = 'xterm-256color' })
+    assert(m == 'full' and col == true, 'expected full/true, got ' .. tostring(m) .. '/' .. tostring(col))
+
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', TERM = 'xterm-256color' })
+    assert(m == '256' and col == true, 'expected 256/true, got ' .. tostring(m) .. '/' .. tostring(col))
+
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'C', TERM = 'xterm-256color' })
+    assert(m == 'ascii' and col == true, 'non-UTF-8 must pick ascii')
+
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', TERM = 'linux' })
+    assert(m == 'ascii' and col == true, 'TERM=linux must pick ascii')
+
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', TERM = 'dumb' })
+    assert(m == 'ascii' and col == true, 'TERM=dumb must pick ascii')
+
+    -- Settings override detection
+    m, col = canvas.mode({ graphics = 'ascii' }, { LANG = 'en_US.UTF-8', COLORTERM = 'truecolor', TERM = 'xterm-256color' })
+    assert(m == 'ascii' and col == true, 'settings must override auto detection')
+
+    -- NEOQUEST_GRAPHICS overrides settings
+    m, col = canvas.mode({ graphics = 'ascii' }, { NEOQUEST_GRAPHICS = '256', LANG = 'C', TERM = 'dumb' })
+    assert(m == '256' and col == true, 'NEOQUEST_GRAPHICS must override settings')
+
+    -- NO_COLOR turns colour off
+    m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', COLORTERM = 'truecolor', NO_COLOR = '1' })
+    assert(m == 'full' and col == false, 'NO_COLOR must turn colour off')
+  end
+
+  -- 2) Ring tests: widths, UTF-8 boundaries, 0/50/100% fill geometry, clamping, ASCII bytes
+  do
+    local stops = { 'FillA', 'FillB', 'FillC' }
+    local fill_set = { FillA = true, FillB = true, FillC = true }
+
+    for _, mode in ipairs({ 'full', '256', 'ascii' }) do
+      for _, pct in ipairs({ -25, 0, 50, 100, 180 }) do
+        local res = canvas.ring(pct, 16, 7, stops, mode)
+        check_canvas_invariants(res, 16, 7, mode, 'ring_' .. mode .. '_' .. pct)
+      end
+    end
+
+    -- Check 0%, 50%, 100% fill distribution in braille ('full')
+    local r0 = canvas.ring(0, 16, 7, stops, 'full')
+    local r50 = canvas.ring(50, 16, 7, stops, 'full')
+    local r100 = canvas.ring(100, 16, 7, stops, 'full')
+
+    local function count_fill_halves(res)
+      local left, right = 0, 0
+      for _, sp in ipairs(res.spans) do
+        if fill_set[sp.hl] then
+          local line = res.lines[sp.row + 1]
+          local prefix_w = fn.strdisplaywidth(line:sub(1, sp.start_col))
+          local span_w = fn.strdisplaywidth(line:sub(sp.start_col + 1, sp.end_col))
+          for c = prefix_w, prefix_w + span_w - 1 do
+            if c < 8 then left = left + 1 else right = right + 1 end
+          end
+        end
+      end
+      return left, right
+    end
+
+    local l0, rt0 = count_fill_halves(r0)
+    assert(l0 == 0 and rt0 == 0, string.format('0%% ring should fill none, got L=%d R=%d', l0, rt0))
+
+    local l50, rt50 = count_fill_halves(r50)
+    assert(l50 == 0 and rt50 > 0, string.format('50%% ring should fill right half only, got L=%d R=%d', l50, rt50))
+
+    local l100, rt100 = count_fill_halves(r100)
+    assert(l100 > 0 and rt100 > 0 and l100 == rt100,
+      string.format('100%% ring should fill both halves equally, got L=%d R=%d', l100, rt100))
+
+    -- Clamping: -25 equals 0, 180 equals 100
+    assert(vim.deep_equal(canvas.ring(-25, 16, 7, stops, 'full').lines, r0.lines), 'negative pct must clamp to 0')
+    assert(vim.deep_equal(canvas.ring(180, 16, 7, stops, 'full').lines, r100.lines), '>100 pct must clamp to 100')
+  end
+
+  -- 3) Line chart tests: 0, 1, 20, and all-equal values across all 3 modes
+  do
+    local stops = { 'Green1', 'Green2', 'Green3' }
+    local datasets = {
+      empty = {},
+      single = { 42 },
+      equal = { 10, 10, 10, 10, 10 },
+      twenty = { 35, 32, 30, 28, 29, 25, 24, 22, 23, 20, 21, 19, 18, 19, 17, 16, 15, 16, 14, 13 },
+    }
+    for _, mode in ipairs({ 'full', '256', 'ascii' }) do
+      for name, vals in pairs(datasets) do
+        local res = canvas.line(vals, 30, 6, stops, mode)
+        check_canvas_invariants(res, 30, 6, mode, 'line_' .. mode .. '_' .. name)
+      end
+    end
+  end
+
+  print('PASS Task 5: canvas (mode table, rings 0/50/100 + clamp, line charts 0/1/20/equal, UTF-8 & ASCII)')
+end
