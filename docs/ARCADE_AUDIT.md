@@ -159,3 +159,9 @@ The fourth independent QA review of `35880bc` confirmed the lock-free installer 
 - **Live public network `curl | sh` download**: Requires merging this branch to public `master` first; installer paths were tested offline via `file://` archives.
 - **Native Windows / WSL**: Native Windows is out of scope per spec; WSL was not tested.
 - **Physical terminal emulators beyond `tmux` & physical OS keyboard autorepeat**: Verified via `tmux -f /dev/null`, bursts, and timed 30/35/60/80/90 ms repeat tests; raw Terminal.app, Linux VT (`TERM=linux`), and hardware keyboard repeat were not tested.
+
+## Coordinator check after b18137b
+
+- `make test-arcade` failed in a UTF-8 terminal: the 80x24 dashboard no longer showed percentages, and the test only passed where the locale selected ASCII mode. Compact titles now carry the percent and goal, and the dashboard test runs in `ascii`, `256` and `full`. `dashboard-80x24.png` predates this title change.
+- On Neovim 0.9.5 the suite failed at changing lines with impossible type errors. It passed 3 of 3 with the JIT off. Arcade modules now turn the JIT off for themselves on 0.9 only. Afterwards 0.9.5 passed 5 of 5 and 0.13.0 passed 2 of 2, in both C and UTF-8 locales.
+- Confirmed in a real terminal: with an unwritable save folder, `:q` warns and stays, and `s` saves the round once after permissions return.

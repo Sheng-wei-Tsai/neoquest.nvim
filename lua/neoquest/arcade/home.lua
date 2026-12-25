@@ -1,4 +1,6 @@
 local M = {}
+-- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
+if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
 local api = vim.api
 local fn = vim.fn
@@ -434,9 +436,16 @@ local function render(s)
       return string.rep(' ', l) .. txt .. string.rep(' ', w - fn.strdisplaywidth(txt) - l)
     end
 
-    local t_title = center_hdr(string.format('TIME (%ds)', TIME_GOAL_SECONDS), col_w)
-    local f_title = center_hdr(string.format('FASTEST (%ds)', metrics.lesson.goal_seconds), col_w)
-    local k_title = center_hdr(string.format('FEWEST (%dk)', metrics.lesson.goal_keys), col_w)
+    -- Small rings only have room for the value, so the title carries the percent and goal.
+    local function ring_title(name, pct, goal)
+      if compact and not ascii then
+        return center_hdr(string.format('%s %d%% of %s', name, pct, goal), col_w)
+      end
+      return center_hdr(string.format('%s (%s)', name, goal), col_w)
+    end
+    local t_title = ring_title('TIME', metrics.time_pct, TIME_GOAL_SECONDS .. 's')
+    local f_title = ring_title('FASTEST', metrics.fast_pct, metrics.lesson.goal_seconds .. 's')
+    local k_title = ring_title('FEWEST', metrics.keys_pct, metrics.lesson.goal_keys .. 'k')
     push_line('  ' .. t_title .. gap .. f_title .. gap .. k_title, 'NeoQuestHomeTitle')
 
     local t_center = {

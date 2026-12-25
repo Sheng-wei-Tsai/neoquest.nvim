@@ -1,4 +1,6 @@
 local M = {}
+-- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
+if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
 local function make_rng(seed)
   local state = (tonumber(seed) or 1) % 2147483647
