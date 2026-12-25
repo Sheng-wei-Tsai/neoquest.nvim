@@ -3,6 +3,8 @@
 -- preserves player registers (including restoring unset registers as unset where
 -- Neovim allows it; note that Neovim's read-only '.' register cannot be set via setreg).
 local M = {}
+-- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
+if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
 local api = vim.api
 local fn = vim.fn

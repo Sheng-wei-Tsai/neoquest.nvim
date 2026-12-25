@@ -1482,7 +1482,9 @@ do
   end
 
   -- 2) 82 s best with a 20 s goal draws 24%; test 80x24, 100x30, 200x50 & 79x23
-  do
+  -- Every graphics mode, so the result never depends on the locale of the machine running the test
+  for _, gfx in ipairs({ 'ascii', '256', 'full' }) do
+    vim.env.NEOQUEST_GRAPHICS = gfx
     reset_save(store)
     store.save_round({
       lesson = '1.1',
@@ -1506,7 +1508,7 @@ do
     assert_fits(80, 24, 'metrics 80x24')
     local txt80 = buf_text()
     assert(txt80:find('CONTINUE', 1, true), '80x24 missing CONTINUE')
-    assert(txt80:find('24%', 1, true), '80x24 missing 24% for 82s vs 20s goal:\n' .. txt80)
+    assert(txt80:find('24%', 1, true), gfx .. ' 80x24 missing 24% for 82s vs 20s goal:\n' .. txt80)
     assert(txt80:find('TIME', 1, true) and txt80:find('FASTEST', 1, true) and txt80:find('FEWEST', 1, true),
       '80x24 missing metric headers')
     assert(txt80:find('Weak Spot', 1, true), '80x24 missing Weak Spot')
@@ -1532,6 +1534,7 @@ do
     vim.o.columns, vim.o.lines = 100, 30
     feed('q')
   end
+  vim.env.NEOQUEST_GRAPHICS = nil
 
   -- 3) Corrupt old save & unreadable journal line show a warning and stay playable
   do
