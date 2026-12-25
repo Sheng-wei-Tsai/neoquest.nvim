@@ -23,7 +23,7 @@ An independent QA review of `1599270` held the installer and beginner playtest d
 12. **Low (`canvas.lua`, `arena.lua`)**: `canvas.mode` fell back to Neovim's internal `vim.o.encoding` (`utf-8`), returning `256` instead of `ascii` under `LC_ALL=C`.
 - **Test reliability gaps**: `scripts/arcade-smoke.sh` save verification also had a trailing `-c 'qa!'` that masked failed Lua assertions (exiting 0 on empty saves); `tests/install.sh` relied on the broken `--self-test`; several `tests/arcade.lua` checks did not cover all 10 reps per seed, timed repeats, pause edits, or macro state.
 
-### Second Pass — All 12 Defects Fixed, Visuals Upgraded, Re-verified
+### Second Pass (`ef6d83e`) — All 12 First-Review Defects Fixed, Visuals Upgraded (Held on Retest)
 
 | Finding | Fix Summary | Verification Test & Result |
 | --- | --- | --- |
@@ -35,11 +35,28 @@ An independent QA review of `1599270` held the installer and beginner playtest d
 | F6 | Lock records `pid:hrtime:seq` in `lock_dir/owner`; checks `uv.kill(pid, 0)` (`ESRCH` only) and never evicts live owners; releases only matching token; non-reentrant with `uv.sleep` | `tests/arcade.lua` F6 (live 1500 ms holder never evicted; dead PID 999999 reclaimed `< 500 ms` — **PASS** on 0.13.0 & 0.9.5) |
 | F7 | Real mode detection (`NORMAL`/`INSERT`/`VISUAL`/`V-LINE`/`V-BLOCK`/`REPLACE`/`SELECT`), `<Esc>`-first coach & arrow nudges, mode-accurate footers, Visual `Q` exit; `i`/`v` remain real Vim | `tests/arcade.lua` F7 (**PASS** on 0.13.0 & 0.9.5) |
 | F8 | Shared `session.lua` stops active macro recording (`reg_recording()`) and snapshots/restores all player registers & editor options across every exit path | `tests/arcade.lua` F8 (`qaQ`, `qa:q`, `qaZZ`, `qa<C-c>`, full `:NeoQuest arcade` → `qaQ` → `q`, Dashboard `qaq` — **PASS** on 0.13.0 & 0.9.5) |
-| F9 | Sliding `135 ms` same-key repeat suppression window after solves (cleared immediately by any different key or `>= 135 ms` pause), plus 0.9.5 cursor snap-back | `tests/arcade.lua` F9 (burst + 15 timed 40 ms repeats keep rep 2 at 0 keys, combo 1, shield 3 — **PASS** on 0.13.0 & 0.9.5) |
-| F10 | `too_small` sets `modifiable = false`, exits Insert mode, and blocks all non-quit keys in `vim.on_key` until resized back | `tests/arcade.lua` F10 (`xdd` at `60x20` leaves buffer unchanged — **PASS** on 0.13.0 & 0.9.5) |
-| F11 | Boss Phase 2 uses compound punctuated single-WORD lines (`word.word:word/word-word`) with interior `ww`/`bb`/`we` targets; BFS verifies `{h,j,k,l,W,B,E}` cannot solve at par across all 10 reps × 20 seeds | `tests/arcade.lua` Task 3 #8 (**PASS** on 0.13.0 & 0.9.5) |
+| F9 | Replaced in Third Pass (see Item 6 below) | Superseded by Item 6 |
+| F10 | `too_small` sets `modifiable = false`, exits Insert mode, and blocks all non-quit keys until resized back (hardened for 0.9.5 in Third Pass, see Item 9) | `tests/arcade.lua` F10 (`xdd` at `60x20` leaves buffer unchanged — **PASS** on 0.13.0 & 0.9.5) |
+| F11 | Boss Phase 2 uses compound punctuated single-WORD lines (`word.word:word/word-word`) with interior `ww`/`bb`/`we` targets; expanded to all 200 seeds × 10 reps in Third Pass | `tests/arcade.lua` Task 3 & Item 9 (**PASS** on 0.13.0 & 0.9.5) |
 | F12 | `canvas.mode` inspects `LC_ALL` > `LC_CTYPE` > `LANG` strictly (never `vim.o.encoding`); `arena.lua` delegates directly to `canvas.mode` | `tests/arcade.lua` F12 (`LC_ALL=C` child `nvim` returns `ascii` — **PASS** on 0.13.0 & 0.9.5) |
 | Hollow smoke check | `scripts/arcade-smoke.sh --verify-save` uses `pcall` + `os.exit(1)` / `os.exit(0)` without `-c 'qa!'` | `tests/install.sh` Test 13 (empty dir fails non-zero — **PASS** on 0.13.0 & 0.9.5) |
+
+### Third Pass (Retest of `ef6d83e`) — All 9 Retest Items & `tmux` Isolation Fixed
+
+An independent QA retest of `ef6d83e` found the checkout playable but held `install.sh` and flagged 9 remaining defects (plus `tmux -f /dev/null` isolation). Every item was reproduced with a failing test first, fixed, and re-verified:
+
+| Item | Defect & Fix Summary | Verification Test & Result |
+| --- | --- | --- |
+| 1 | `install.sh` & `scripts/neoquest uninstall` refused symlinks on `INSTALL_DIR`, `releases`, `.neoquest-installed`, and managed legacy dirs; prune/uninstall deletes **only** real `rel-*` dirs directly inside `releases` containing a real `.neoquest-installed` file (and removes legacy `lua`/`plugin`/`scripts`/`nvim` only when the old flat layout is positively recognised), leaving foreign files/subdirs untouched with a notice. | `tests/install.sh` Test 14 (**PASS** on 0.13.0 & 0.9.5) |
+| 2 | Serialized install/update/uninstall via `$DATA_HOME/.neoquest-install.lock` (PID + `ps -o lstart=` identity, dead/unrenamed-owner recovery) acquired before ownership checks and held until after pruning; keeps both active and previous releases, never prunes the release `$BIN_PATH` points to, and rechecks `$BIN_PATH --version` before reporting success. | `tests/install.sh` Test 15 (**PASS** on 0.13.0 & 0.9.5) |
+| 3 | Added installer-owned `verify_staged_release` in `install.sh`: runs the staged launcher directly via a temporary `nvim` shim in disposable `HOME`/`XDG` dirs, verifying `:NeoQuest` exists (`exists(':NeoQuest') == 2`) and the Arcade screen opens, without touching real saves. Rejects missing `plugin/neoquest.lua` and old broken packages that lie in `--self-test`. | `tests/install.sh` Test 16 (**PASS** on 0.13.0 & 0.9.5) |
+| 4 | First install prepares the complete marked root (`$TMP_ROOT/init_root` containing `.neoquest-installed` and `releases/<id>`) and atomically `mv`s it into `$INSTALL_DIR`, so `SIGKILL` at any point of a first install never leaves an unmarked folder and always allows a clean retry. | `tests/install.sh` Test 17 (**PASS** on 0.13.0 & 0.9.5) |
+| 5 | `store.lua` records `pid\|lstart\|hrtime:seq` (detecting PID reuse via `ps -o lstart=`), scans & unlinks `.owner.*` temp files during `remove_lock_dir`, recovers immediately from crashes before `owner` rename (`has_dead_temp_owner`), and queues failed-on-lock rounds in memory (`pending_ops`) with result-card `[s]` / 500 ms auto-retry / next-save flush so overlapping rounds are both preserved. | `tests/arcade.lua` Item 5a/5b/5c (**PASS** on 0.13.0 & 0.9.5) |
+| 6 | Removed the 135 ms input-dropping suppression completely (input is never dropped). Replaced with the overrun-reset rule (`HELD_GAP_MS = 120`): keys after a solve act normally, and if the next rep overruns while every key in it was the same key continuing without a `> 120 ms` gap from the solving key, the rep resets cleanly with zero shield or combo loss. | `tests/arcade.lua` Item 6a/6b/6c/6d (80 ms taps, 18-key burst, 30/60/90 ms repeats, deliberate wrong-key miss — **PASS** on 0.13.0 & 0.9.5) |
+| 7 | `session.can_open()` declines opening Arcade as a plugin when `fn.reg_recording() ~= ''` (notifying the user to finish recording first and leaving the recording active). `restore_regs()` uses `fn.setreg(r, {})` to restore previously unset registers as truly unset (`next(getreginfo(r)) == nil`). **Note:** Neovim's read-only `.` (last-insert) register cannot be written via `setreg` (`E354: Invalid register name: '.'`) and is therefore left untouched. | `tests/arcade.lua` Item 7 (**PASS** on 0.13.0 & 0.9.5) |
+| 8 | Shortened Boss phase weakness descriptions (`Weak: h j k l (step inside scales)`, `Weak: w b e (leap across symbols)`, `Weak: i <Esc> (patch wyrm core)`) so all lines fit `80x24` with zero truncation across Dashboard, Arena 1.1–1.5, Boss Phases 1–3, and Map overlay. Adjusted compact small-ring inner radius and enforced a clear 1-cell space margin on both sides of centered numbers. | `tests/arcade.lua` Item 8 + re-captured `dashboard-80x24.png` & `arena-boss.png` visually inspected (**PASS** on 0.13.0 & 0.9.5) |
+| 9 | Expanded 200-seed verification to cover **all 10 reps × 200 seeds × 8 drill sources = 16,000 cases** (real Neovim solutions, full BFS optimality, boss weak-spot exclusions, coach width `<= 70`) across 4 parallel `vim.v.progpath` child workers. **Root cause of `0.9.5` `E21`:** Neovim `0.9.5` ignores returning `''` from `vim.on_key`, so `xdd` during `too_small` reached the `modifiable = false` arena buffer; fixed by swapping `edit_win` to a dedicated `pause_buf` with silent `<Nop>` edit mappings while paused (**zero `E21`** on `0.9.5`). | `tests/arcade.lua` Task 3 & Item 9 (**PASS** on 0.13.0 & 0.9.5, 0 `E21`) |
+| `tmux` isolation | Every `tmux` server started in `scripts/arcade-smoke.sh` and screenshot captures passes `-f /dev/null` on `new-session` (preventing user tmux config / continuum from loading) and cleans up on `EXIT`/`INT`/`TERM`. | `scripts/arcade-smoke.sh` (`80x24` & `120x35` — **PASS**, 0 lingering test tmux servers) |
 
 ### Part 2 Visual Upgrades
 
@@ -53,12 +70,12 @@ An independent QA review of `1599270` held the installer and beginner playtest d
 
 | # | Spec Completion Condition | Command / Evidence | Result & Limits |
 | --- | --- | --- | --- |
-| 1 | Fresh user data dir, no `nvim` on PATH: install and play 1.1 | `make test-install` (Tests 1–13 on Nvim `0.13.0` & `0.9.5`) + `scripts/arcade-smoke.sh` | **PASS locally.** Bundled Neovim tarball in `tests/install.sh` uses local `file://` archives; live GitHub download of `install.sh` from `master` requires merge to public `master`. |
-| 2 | Every exercise's official solution runs in real Neovim and hits par (plus BFS optimality) | `make test-arcade` on Nvim `0.13.0` and `0.9.5` (200 seeds + all 10 reps × 20 seeds of Boss phases + BFS optimality + seed-42 full-slot regression) | **PASS** on both `0.13.0` and `0.9.5`. |
-| 3 | Real terminal playthrough from first launch through 1.1–1.5, Boss win, and Dashboard | `scripts/arcade-smoke.sh` (`80x24` and `120x35`, with non-hollow `--verify-save` exit gate) | **PASS** at both `80x24` and `120x35`. |
-| 4 | Screenshots for all 3 graphics modes and both sizes, inspected visually | `docs/proof/arcade/*.png` (re-captured after Part 2 upgrades and visually inspected) | **PASS.** Dashboard screenshots use **invented sample practice data**. |
+| 1 | Fresh user data dir, no `nvim` on PATH: install and play 1.1 | `make test-install` (Tests 1–17 on Nvim `0.13.0` & `0.9.5`) + `scripts/arcade-smoke.sh` | **PASS locally.** Bundled Neovim tarball in `tests/install.sh` uses local `file://` archives; live GitHub download of `install.sh` from `master` requires merge to public `master`. |
+| 2 | Every exercise's official solution runs in real Neovim and hits par (plus BFS optimality) | `make test-arcade` on Nvim `0.13.0` and `0.9.5` (all 200 seeds × 10 reps × 8 sources = 16,000 real Neovim solutions + full BFS optimality + boss weak-spot exclusions + seed-42 full-slot regression) | **PASS** on both `0.13.0` and `0.9.5` (0 `E21` messages). |
+| 3 | Real terminal playthrough from first launch through 1.1–1.5, Boss win, and Dashboard | `scripts/arcade-smoke.sh` (`80x24` and `120x35`, isolated with `tmux -f /dev/null`, non-hollow `--verify-save` exit gate) | **PASS** at both `80x24` and `120x35`. |
+| 4 | Screenshots for all 3 graphics modes and both sizes, inspected visually | `docs/proof/arcade/*.png` (re-captured `dashboard-80x24.png` & `arena-boss.png` after Item 8 fixes with `tmux -f /dev/null`, visually inspected) | **PASS.** Dashboard screenshots use **invented sample practice data**. |
 | 5 | All existing tests pass | `make test && make test-engineering && make test-forge` | **PASS** (151 plenary specs + engineering + forge + 2700 signed arithmetic cases). |
-| 6 | Playtest gate before Chapters 2–8 | Verified in real `tmux`, all 12 first-review findings closed with regression tests, visuals upgraded | **Ready for re-review and user playtest.** |
+| 6 | Playtest gate before Chapters 2–8 | Verified in real `tmux`, all 12 first-review findings and all 9 retest items closed with regression tests | **Ready for final re-review and user playtest.** |
 
 ## Screenshots
 
@@ -77,10 +94,10 @@ An independent QA review of `1599270` held the installer and beginner playtest d
 - `make test` — **PASS** (151/151 specs)
 - `make test-engineering` — **PASS**
 - `make test-forge` — **PASS**
-- `make test-arcade` (Neovim `0.13.0`) — **PASS**
-- `make NVIM=.../v0.9.5/bin/nvim test-arcade` (Neovim `0.9.5`) — **PASS**
-- `make test-install` (Neovim `0.13.0` & `0.9.5`, Tests 1–13) — **PASS**
-- `scripts/arcade-smoke.sh` (`80x24` and `120x35`) — **PASS**
+- `make test-arcade` (Neovim `0.13.0`) — **PASS** (all 16,000 drill cases + Items 5–9)
+- `make NVIM=.../v0.9.5/bin/nvim test-arcade` (Neovim `0.9.5`) — **PASS** (all 16,000 drill cases + Items 5–9, 0 `E21`)
+- `make test-install` (Neovim `0.13.0` & `0.9.5`, Tests 1–17) — **PASS**
+- `scripts/arcade-smoke.sh` (`80x24` and `120x35`, `tmux -f /dev/null`) — **PASS**
 
 ## Environments Not Tested
 
@@ -88,4 +105,4 @@ An independent QA review of `1599270` held the installer and beginner playtest d
 - **macOS `x86_64` (Intel)**: Tested on macOS `arm64` only.
 - **Live public network `curl | sh` download**: Requires merging this branch to public `master` first; installer paths were tested offline via `file://` archives.
 - **Native Windows / WSL**: Native Windows is out of scope per spec; WSL was not tested.
-- **Physical terminal emulators beyond `tmux` & physical OS keyboard autorepeat**: Verified via `tmux` and timed 40 ms repeat tests; raw Terminal.app, Linux VT (`TERM=linux`), and hardware keyboard repeat were not tested.
+- **Physical terminal emulators beyond `tmux` & physical OS keyboard autorepeat**: Verified via `tmux -f /dev/null` and timed 30/60/80/90 ms repeat tests; raw Terminal.app, Linux VT (`TERM=linux`), and hardware keyboard repeat were not tested.
