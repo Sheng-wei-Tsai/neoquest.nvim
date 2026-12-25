@@ -25,10 +25,19 @@ local function write_bytes(p, data)
 end
 
 local function reset_save(store)
+  store.clear_pending()
   local p = store.path()
   pcall(uv.fs_unlink, p)
-  pcall(uv.fs_unlink, p .. '.lock/owner')
-  pcall(uv.fs_rmdir, p .. '.lock')
+  local ldir = p .. '.lock'
+  local sc = uv.fs_scandir(ldir)
+  if sc then
+    while true do
+      local name = uv.fs_scandir_next(sc)
+      if not name then break end
+      pcall(uv.fs_unlink, ldir .. '/' .. name)
+    end
+  end
+  pcall(uv.fs_rmdir, ldir)
 end
 
 -- =========================================================================
@@ -357,6 +366,66 @@ do
 
     reset_save(store)
     print('PASS F4-F6: read-only fast fail, strict nested validation, live-owner PID locking')
+
+    -- =======================================================================
+    -- Item 5: Crash before owner rename, PID reuse via start_time, pending-save retry
+    -- =======================================================================
+    do
+      -- 5a: Crash right before renaming .owner.<pid>.<seq> -> owner (non-empty lock_dir)
+      reset_save(store)
+      local ldir = store.path() .. '.lock'
+      assert(uv.fs_mkdir(ldir, 448))
+      write_bytes(ldir .. '/.owner.999999.1', '999999|Mon Jan  1 00:00:00 1990|crashed')
+      local t0 = uv.hrtime()
+      local _, ok5a = store.update(function(s)
+        store.record_round(s, { lesson = '1.1', ms = 5000, keys = 25, crits = 5, kills = 2, reps = {}, day = '2026-02-12' })
+      end)
+      local ms5a = (uv.hrtime() - t0) / 1e6
+      assert(ok5a == true, 'Item 5a: failed to recover lock with unrenamed .owner.<dead_pid>')
+      assert(ms5a < 500, string.format('Item 5a: recovery too slow (%.1f ms)', ms5a))
+
+      -- 5b: PID reuse — live PID in owner file with mismatched or missing start_time
+      for _, fake_owner in ipairs({
+        tostring(uv.os_getpid()) .. '|Mon Jan  1 00:00:00 1990|reused',
+        tostring(uv.os_getpid()) .. ':1234:1',
+      }) do
+        assert(uv.fs_mkdir(ldir, 448))
+        write_bytes(ldir .. '/owner', fake_owner)
+        local t1 = uv.hrtime()
+        local _, ok5b = store.update(function(s)
+          store.record_round(s, { lesson = '1.2', ms = 6000, keys = 22, crits = 3, kills = 1, reps = {}, day = '2026-02-12' })
+        end)
+        local ms5b = (uv.hrtime() - t1) / 1e6
+        assert(ok5b == true, 'Item 5b: failed to reclaim reused-PID lock: ' .. fake_owner)
+        assert(ms5b < 500, string.format('Item 5b: reused-PID recovery too slow (%.1f ms)', ms5b))
+      end
+
+      -- 5c: Pending-save queue keeps overlapping rounds when locked and flushes both once free
+      reset_save(store)
+      local h2_done, h2_rc = false, -1
+      fn.jobstart({ 'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
+        env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
+        on_exit = function(_, rc) h2_done, h2_rc = true, rc end,
+      })
+      assert(vim.wait(2000, function() return uv.fs_stat(ldir) ~= nil end, 10), 'Item 5c: holder did not lock')
+
+      -- Contender uses store.save_round while holder sleeps -> returns locked, queues in memory
+      local _, ok_q, err_q = store.save_round({
+        lesson = '1.2', ms = 7000, keys = 22, crits = 4, kills = 2, reps = {}, day = '2026-02-12',
+      })
+      assert(ok_q == false and err_q == 'locked', 'Item 5c: expected locked, got ' .. tostring(ok_q) .. '/' .. tostring(err_q))
+      assert(store.pending_count() == 1, 'Item 5c: round should be queued in memory')
+
+      assert(vim.wait(4000, function() return h2_done end, 20) and h2_rc == 0, 'Item 5c: holder failed')
+      local _, ok_fl = store.flush_pending()
+      assert(ok_fl == true and store.pending_count() == 0, 'Item 5c: flush_pending should persist queued round')
+      local both = store.load()
+      assert(both.lessons['1.1'] and both.lessons['1.1'].clears == 1, 'Item 5c: holder 1.1 round lost')
+      assert(both.lessons['1.2'] and both.lessons['1.2'].clears == 1, 'Item 5c: queued 1.2 round lost')
+
+      reset_save(store)
+      print('PASS Item 5: pre-rename crash recovery, PID-reuse start_time check, pending-save queue')
+    end
   end
 end
 

@@ -34,6 +34,9 @@ local ORPHAN_LOCK_SEC = 2
 
 local lock_seq = 0
 local in_update = false
+local cached_self_start = nil
+local pending_ops = {}
+local flushing_pending = false
 
 local function now_ms()
   return uv.hrtime() / 1e6
@@ -298,6 +301,22 @@ local function write_owner_file(lock_dir, token)
   return true
 end
 
+local function pid_start_time(pid)
+  if not pid or pid <= 0 then return nil end
+  local out = fn.system({ 'ps', '-o', 'lstart=', '-p', tostring(pid) })
+  if vim.v.shell_error ~= 0 or type(out) ~= 'string' then return nil end
+  local trimmed = out:gsub('^%s+', ''):gsub('%s+$', '')
+  if trimmed == '' then return nil end
+  return trimmed
+end
+
+local function self_start_time()
+  if cached_self_start == nil then
+    cached_self_start = pid_start_time(uv.os_getpid()) or 'unknown'
+  end
+  return cached_self_start
+end
+
 local function is_pid_alive(pid)
   if not pid or pid <= 0 then return false end
   local res, _, err_name = uv.kill(pid, 0)
@@ -307,15 +326,72 @@ local function is_pid_alive(pid)
   if err_name == 'ESRCH' then
     return false
   end
-  -- Unknown error: err on the side of treating as alive so we never evict a live owner
   return true
+end
+
+local function is_owner_alive(owner_raw)
+  if type(owner_raw) ~= 'string' or owner_raw == '' then return false end
+  local pid_s, start_s = owner_raw:match('^(%d+)|([^|]+)|')
+  local pid = tonumber(pid_s)
+  if not pid or not start_s or start_s == '' then
+    -- Malformed or legacy owner format without start time cannot prove identity
+    return false
+  end
+  if not is_pid_alive(pid) then
+    return false
+  end
+  if start_s ~= 'unknown' then
+    local cur_start = pid_start_time(pid)
+    if not cur_start or cur_start ~= start_s then
+      -- PID died or was reused by another process with a different start time
+      return false
+    end
+  end
+  return true
+end
+
+local function remove_lock_dir(lock_dir)
+  local sc = uv.fs_scandir(lock_dir)
+  if sc then
+    while true do
+      local name, ftype = uv.fs_scandir_next(sc)
+      if not name then break end
+      if (name == 'owner' or name:sub(1, 7) == '.owner.') and (ftype == 'file' or ftype == nil) then
+        pcall(uv.fs_unlink, lock_dir .. '/' .. name)
+      end
+    end
+  end
+  pcall(uv.fs_rmdir, lock_dir)
+end
+
+local function has_dead_temp_owner(lock_dir)
+  local sc = uv.fs_scandir(lock_dir)
+  if not sc then return false end
+  local found_temp = false
+  local any_alive = false
+  while true do
+    local name = uv.fs_scandir_next(sc)
+    if not name then break end
+    local tpid_s = name:match('^%.owner%.(%d+)%.')
+    if tpid_s then
+      found_temp = true
+      local raw = read_small_file(lock_dir .. '/' .. name)
+      if raw and raw ~= '' then
+        if is_owner_alive(raw) then any_alive = true end
+      else
+        if is_pid_alive(tonumber(tpid_s)) then any_alive = true end
+      end
+    end
+  end
+  return found_temp and not any_alive
 end
 
 local function acquire_lock(lock_dir)
   local deadline = now_ms() + LOCK_WAIT_MS
   local pid = uv.os_getpid()
+  local start_s = self_start_time()
   lock_seq = lock_seq + 1
-  local my_token = string.format('%d:%s:%d', pid, tostring(uv.hrtime()), lock_seq)
+  local my_token = string.format('%d|%s|%s:%d', pid, start_s, tostring(uv.hrtime()), lock_seq)
 
   while true do
     local ok, err_msg, err_name = uv.fs_mkdir(lock_dir, 448)
@@ -323,7 +399,7 @@ local function acquire_lock(lock_dir)
       if write_owner_file(lock_dir, my_token) then
         return true, my_token, nil
       end
-      pcall(uv.fs_rmdir, lock_dir)
+      remove_lock_dir(lock_dir)
       return false, nil, 'io'
     end
 
@@ -332,26 +408,26 @@ local function acquire_lock(lock_dir)
       return false, nil, err_name or err_msg or 'mkdir_failed'
     end
 
-    -- Lock exists: inspect owner file; NEVER evict a live owner
+    -- Lock exists: inspect owner file; NEVER evict a live owner with matching start time
     local owner_path = lock_dir .. '/owner'
     local owner_raw = read_small_file(owner_path)
     if owner_raw then
-      local owner_pid_str = owner_raw:match('^(%d+):')
-      local owner_pid = tonumber(owner_pid_str)
-      if owner_pid and not is_pid_alive(owner_pid) then
-        -- Owner process is confirmed dead (ESRCH). Re-verify token before reclaiming.
+      if not is_owner_alive(owner_raw) then
+        -- Owner is confirmed dead or PID was reused. Re-verify token before reclaiming.
         if read_small_file(owner_path) == owner_raw then
-          pcall(uv.fs_unlink, owner_path)
-          pcall(uv.fs_rmdir, lock_dir)
+          remove_lock_dir(lock_dir)
         end
       end
     else
-      -- No owner file: either owner just created dir and hasn't written owner yet,
-      -- or crashed right between fs_mkdir and write_owner_file.
-      local stat = uv.fs_stat(lock_dir)
-      if stat and stat.mtime and stat.mtime.sec then
-        if (os.time() - stat.mtime.sec) >= ORPHAN_LOCK_SEC and not read_small_file(owner_path) then
-          pcall(uv.fs_rmdir, lock_dir)
+      -- Crash before owner rename: check .owner.<pid>.<seq> or reclaim aged orphan dir
+      if has_dead_temp_owner(lock_dir) and not read_small_file(owner_path) then
+        remove_lock_dir(lock_dir)
+      else
+        local stat = uv.fs_stat(lock_dir)
+        if stat and stat.mtime and stat.mtime.sec then
+          if (os.time() - stat.mtime.sec) >= ORPHAN_LOCK_SEC and not read_small_file(owner_path) then
+            remove_lock_dir(lock_dir)
+          end
         end
       end
     end
@@ -368,8 +444,7 @@ local function release_lock(lock_dir, my_token)
   local owner_path = lock_dir .. '/owner'
   -- Only release our own lock token
   if read_small_file(owner_path) == my_token then
-    pcall(uv.fs_unlink, owner_path)
-    pcall(uv.fs_rmdir, lock_dir)
+    remove_lock_dir(lock_dir)
   end
 end
 
@@ -422,6 +497,18 @@ function M.update(mutator)
     return st, false, err
   end
 
+  local pending_applied = 0
+  if not flushing_pending and #pending_ops > 0 then
+    for _, op in ipairs(pending_ops) do
+      if op.kind == 'round' then
+        M.record_round(st, op.data)
+      elseif op.kind == 'boss' then
+        M.record_boss(st, op.data)
+      end
+      pending_applied = pending_applied + 1
+    end
+  end
+
   local ok_mut, mut_err = pcall(mutator, st)
   if not ok_mut then
     in_update = false
@@ -435,9 +522,65 @@ function M.update(mutator)
     ok_write, write_err = atomic_write(p, payload)
   end
 
+  if ok_write and pending_applied > 0 then
+    for _ = 1, pending_applied do
+      table.remove(pending_ops, 1)
+    end
+  end
+
   in_update = false
   release_lock(lock_dir, my_token)
   return st, ok_write, write_err
+end
+
+function M.pending_count()
+  return #pending_ops
+end
+
+function M.clear_pending()
+  pending_ops = {}
+end
+
+function M.flush_pending()
+  if #pending_ops == 0 then
+    local st, err = M.load()
+    return st, err == nil, err, 0
+  end
+  local xp_total = 0
+  flushing_pending = true
+  local st, ok, err = M.update(function(s)
+    xp_total = 0
+    for _, op in ipairs(pending_ops) do
+      if op.kind == 'round' then
+        xp_total = xp_total + M.record_round(s, op.data)
+      elseif op.kind == 'boss' then
+        xp_total = xp_total + M.record_boss(s, op.data)
+      end
+    end
+  end)
+  flushing_pending = false
+  if ok then
+    pending_ops = {}
+  end
+  return st, ok, err, xp_total
+end
+
+function M.save_round(r)
+  pending_ops[#pending_ops + 1] = { kind = 'round', data = r }
+  local st, ok, err, xp_total = M.flush_pending()
+  if not ok then
+    xp_total = 50 + 5 * (r.crits or 0) + 5 * (r.kills or 0)
+  end
+  return st, ok, err, xp_total
+end
+
+function M.save_boss(r)
+  pending_ops[#pending_ops + 1] = { kind = 'boss', data = r }
+  local st, ok, err, xp_total = M.flush_pending()
+  if not ok then
+    xp_total = r.won and 200 or 0
+  end
+  return st, ok, err, xp_total
 end
 
 local function touch_streak(st, day)
