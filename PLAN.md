@@ -72,7 +72,7 @@ Neon implements a restricted expression interpreter, 15 labs and the terminal ga
 Save shape: `{version=1, xp, streak, best_streak, last_day, onboarded, settings={graphics="auto", motion=true}, lessons={[id]={clears, sum_ms, sum_keys, best_ms, fewest_keys, rounds={...last 50}}}, skills={[skill]={...last 30 booleans}}, bosses={[id]={wins, best_shield}}}`.
 Follow the safe-write approach in `learn.lua` (`load_state`, `write_state`): temp file, fsync, rename. Use a lock directory with stale-lock recovery so two processes cannot lose a round.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - A round with 4 crits and 3 kills gives `50 + 20 + 15 = 85` XP.
   - First boss win gives 200 XP, the second gives 50, a loss gives 0.
   - Same-day rounds keep the streak at 1, the next local day gives 2, a gap gives 1. Include a month boundary.
@@ -81,7 +81,7 @@ Follow the safe-write approach in `learn.lua` (`load_state`, `write_state`): tem
   - `weak_spot` ignores a skill with 4 samples and returns `nil` when everything is 100%.
   - Truncated JSON, an empty file, wrong field types and `version=2` leave the file byte-for-byte unchanged.
   - Two separate `nvim` processes recording at once keep both rounds.
-- [ ] See them fail, implement, see them pass, commit.
+- [x] See them fail, implement, see them pass, commit.
 
 ### Task 3: Battle rules and lessons
 
