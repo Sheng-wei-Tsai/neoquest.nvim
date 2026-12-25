@@ -41,3 +41,8 @@ test-engineering:
 test-forge:
 	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	NQ_TEST_HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/forge.lua
+
+.PHONY: test-arcade
+test-arcade:
+	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	NQ_TEST_HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/arcade.lua
