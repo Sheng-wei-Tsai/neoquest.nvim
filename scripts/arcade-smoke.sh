@@ -161,29 +161,48 @@ run_size() {
   tmux -L "$_rs_sock" send-keys -t smoke q
   sleep 0.3
 
-  # 5. Verify save file integrity
-  HOME="$_rs_tmp" XDG_DATA_HOME="$_rs_tmp/data" NQ_REPO="$REPO_ROOT" \
-    nvim --headless -u NONE -i NONE -n -c "lua
-      vim.opt.runtimepath:prepend(vim.env.NQ_REPO)
-      local store = require('neoquest.arcade.store')
-      local st, err = store.load()
-      assert(err == nil, 'save err: ' .. tostring(err))
-      assert(st.onboarded == true, 'not onboarded')
-      for _, id in ipairs({'1.1','1.2','1.3','1.4','1.5'}) do
-        assert(st.lessons[id] and st.lessons[id].clears == 1, 'missing clear for ' .. id)
-      end
-      assert(st.bosses.boss1 and st.bosses.boss1.wins == 1, 'missing boss win')
-      assert(st.xp > 0 and st.streak >= 1, 'missing xp/streak')
-    " -c 'qa!' || {
-      tmux -L "$_rs_sock" kill-server 2>/dev/null || true
-      rm -rf "$_rs_tmp"
-      return 1
-    }
+  # 5. Verify save file integrity (exits non-zero on any failed assertion)
+  if ! verify_save "$_rs_tmp" "$_rs_tmp/data"; then
+    tmux -L "$_rs_sock" kill-server 2>/dev/null || true
+    rm -rf "$_rs_tmp"
+    return 1
+  fi
 
   tmux -L "$_rs_sock" kill-server 2>/dev/null || true
   rm -rf "$_rs_tmp"
   printf 'PASS arcade smoke (%sx%s): first launch -> 1.1..1.5 -> Null Wyrm victory -> Dashboard\n' "$_rs_w" "$_rs_h"
 }
+
+verify_save() {
+  _vs_home="$1"
+  _vs_data="$2"
+  HOME="$_vs_home" XDG_DATA_HOME="$_vs_data" NQ_REPO="$REPO_ROOT" \
+    nvim --headless -u NONE -i NONE -n --noplugin -c 'lua
+      local ok, err = pcall(function()
+        vim.opt.runtimepath:prepend(vim.env.NQ_REPO)
+        local store = require("neoquest.arcade.store")
+        local st, lerr = store.load()
+        assert(lerr == nil, "save err: " .. tostring(lerr))
+        assert(st.onboarded == true, "not onboarded")
+        for _, id in ipairs({"1.1","1.2","1.3","1.4","1.5"}) do
+          assert(st.lessons[id] and st.lessons[id].clears == 1, "missing clear for " .. id)
+        end
+        assert(st.bosses.boss1 and st.bosses.boss1.wins == 1, "missing boss win")
+        assert(st.xp > 0 and st.streak >= 1, "missing xp/streak")
+      end)
+      if not ok then
+        io.stderr:write(tostring(err) .. "\n")
+        os.exit(1)
+      end
+      os.exit(0)
+    '
+}
+
+if [ "${1:-}" = "--verify-save" ]; then
+  [ "$#" -eq 3 ] || { printf 'Usage: %s --verify-save <home> <xdg_data_home>\n' "$0" >&2; exit 2; }
+  verify_save "$2" "$3"
+  exit $?
+fi
 
 run_size 80 24
 run_size 120 35
