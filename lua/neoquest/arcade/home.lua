@@ -371,15 +371,25 @@ local function render(s)
     local anim = s.anim_t or 1.0
 
     push_rule(tl, tr, 'NEOQUEST ARCADE')
-    local header = string.format('  Lv %-2d  %d XP  Streak %dd   |  < %s %s >   [%s%s]',
+    local header = string.format('  Lv %-2d  %d XP  Streak %dd   |  < %s %s >   [%s%s]%s',
       lv, st.xp, streak, metrics.lesson.id, metrics.lesson.name, mode,
-      st.settings.motion and '' or '/static')
+      st.settings.motion and '' or '/static',
+      store.pending_count() > 0 and ' [NOT SAVED]' or '')
     push_line(header, 'NeoQuestHomeStat')
 
-    if s.save_err == 'corrupt' then
-      push_line('  WARNING: Save file is corrupt (not overwritten). You can still play!', 'NeoQuestHomeWarn')
-    elseif s.save_err == 'newer' then
-      push_line('  WARNING: Save file is from a newer version (not overwritten).', 'NeoQuestHomeWarn')
+    local warn_line = nil
+    local meta = s.save_meta or {}
+    if store.pending_count() > 0 then
+      warn_line = '  NOT SAVED: ' .. store.pending_summary() .. ' -- [s] retry save'
+    elseif meta.old_err == 'corrupt' or s.save_err == 'corrupt' then
+      warn_line = '  WARNING: Old save file is corrupt (kept). Journal still works!'
+    elseif meta.old_err == 'newer' or s.save_err == 'newer' then
+      warn_line = '  WARNING: Old save file is from a newer version (not overwritten).'
+    elseif (meta.bad_lines or 0) > 0 then
+      warn_line = string.format('  WARNING: Skipped %d unreadable journal line(s) (bytes kept).', meta.bad_lines)
+    end
+    if warn_line then
+      push_line(warn_line, 'NeoQuestHomeWarn')
     elseif not compact then
       push_rule(ml, mr)
     end
@@ -396,7 +406,7 @@ local function render(s)
     -- Dynamic height allocation: use the full terminal height (no empty void below Weak Spot!)
     -- Fixed rows: top(1) + header(1) + [warn/div] + continue(1) + [div] + ring_hdr(1) + hist_div(1)
     --           + chart_hdr(1) + div(1) + weak(1) + chapters(1) + div(1) + footer(1) + bot(1)
-    local has_warn = (s.save_err == 'corrupt' or s.save_err == 'newer')
+    local has_warn = (warn_line ~= nil)
     local has_flash = (s.flash_msg ~= nil and s.flash_msg ~= '')
     local fixed_rows = (compact and 12 or 14) + (has_warn and 1 or 0) + (has_flash and 1 or 0)
     local avail_h = math.max(9, rows - fixed_rows)
@@ -603,11 +613,13 @@ function M.open(opts)
   if store.pending_count() > 0 then
     store.flush_pending()
   end
-  local st, save_err = store.load()
+  local st, save_err, save_meta = store.load()
   session.enter()
   local s = {
     state = st,
     save_err = save_err,
+    save_meta = save_meta,
+    confirm_discard = false,
     orig_win = api.nvim_get_current_win(),
     orig_buf = api.nvim_get_current_buf(),
     no_standalone_quit = opts.no_standalone_quit == true,
@@ -668,10 +680,13 @@ function M.open(opts)
     end,
   })
 
-  local function map(lhs, fn_cb)
+  local function map(lhs, fn_cb, keep_confirm)
     vim.keymap.set('n', lhs, function()
       if s.closing then return end
       finish_anim(s)
+      if not keep_confirm then
+        s.confirm_discard = false
+      end
       s.flash_msg = nil
       fn_cb()
     end, { buffer = buf, silent = true, nowait = true })
@@ -731,8 +746,8 @@ function M.open(opts)
         break
       end
     end
-    s.state.settings.graphics = next_g
-    local _, ok = store.update(function(st2) st2.settings.graphics = next_g end)
+    local st2, ok = store.save_settings({ graphics = next_g })
+    s.state = st2
     if ok then
       s.flash_msg = 'Graphics mode set to: ' .. next_g
     else
@@ -743,12 +758,29 @@ function M.open(opts)
 
   map('m', function()
     local next_m = not (s.state.settings.motion ~= false)
-    s.state.settings.motion = next_m
-    local _, ok = store.update(function(st2) st2.settings.motion = next_m end)
+    local st2, ok = store.save_settings({ motion = next_m })
+    s.state = st2
     if ok then
       s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF')
     else
       s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF') .. ' (not saved: save folder unavailable)'
+    end
+    render(s)
+  end)
+
+  map('s', function()
+    if store.pending_count() == 0 then
+      s.flash_msg = 'All progress is already saved.'
+      render(s)
+      return
+    end
+    local _, ok, err = store.flush_pending()
+    s.state, s.save_err, s.save_meta = store.load()
+    if ok then
+      s.confirm_discard = false
+      s.flash_msg = 'Saved!'
+    else
+      s.flash_msg = 'Still not saved (' .. tostring(err or 'io') .. '); [s] retry'
     end
     render(s)
   end)
@@ -784,19 +816,39 @@ function M.open(opts)
     end
   end)
 
+  local function try_quit()
+    if store.pending_count() > 0 then
+      local _, ok = store.flush_pending()
+      if ok then
+        close_home(s, nil)
+        return
+      end
+      s.state, s.save_err, s.save_meta = store.load()
+      if not s.confirm_discard then
+        s.confirm_discard = true
+        s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.'
+        render(s)
+        return
+      end
+      store.clear_pending()
+    end
+    close_home(s, nil)
+  end
+
   local function quit_action()
     if s.view == 'chapters' then
       s.view = 'main'
+      s.confirm_discard = false
       render(s)
     else
-      close_home(s, nil)
+      try_quit()
     end
   end
 
-  map('q', quit_action)
-  map('Q', function() close_home(s, nil) end)
-  map('<Esc>', quit_action)
-  map('<C-c>', function() close_home(s, nil) end)
+  map('q', quit_action, true)
+  map('Q', try_quit, true)
+  map('<Esc>', quit_action, true)
+  map('<C-c>', try_quit, true)
 
   active = s
   pcall(api.nvim_echo, { { '' } }, false, {})

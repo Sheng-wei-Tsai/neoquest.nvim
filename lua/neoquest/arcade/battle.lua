@@ -113,7 +113,7 @@ function M.apply(b, ev)
 
   if ev.type == 'solve' then
     local keys = ev.keys ~= nil and ev.keys or b.rep_keys
-    local is_crit = keys <= b.par
+    local is_crit = (not ev.no_crit) and (keys <= b.par)
     b.combo = b.combo + 1
     local base = is_crit and 15 or 10
     local dmg = base + combo_bonus(b.combo)

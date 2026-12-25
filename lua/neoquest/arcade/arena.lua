@@ -209,8 +209,6 @@ local function cleanup(s, result)
 
   stop_timer(s.fx_timer)
   s.fx_timer = nil
-  stop_timer(s.retry_timer)
-  s.retry_timer = nil
 
   pcall(vim.on_key, nil, KEY_NS)
   if s.augroup then
@@ -274,15 +272,6 @@ local function is_goal_met(rep, buf, win)
   return true
 end
 
-local function drain_typeahead(s)
-  s.draining = true
-  for _ = 1, 64 do
-    local c = fn.getchar(0)
-    if c == 0 or c == '' then break end
-  end
-  s.draining = false
-end
-
 local function render_bg(s)
   if not s or s.closing or not s.bg_buf or not api.nvim_buf_is_valid(s.bg_buf) then return end
   local cols = vim.o.columns
@@ -338,11 +327,10 @@ local function render_bg(s)
         set_row(mid + 2, string.format('    Shield remaining : %s (%d/3)', shield_str(r.shield or 0, 3, ascii), r.shield or 0), 'NeoQuestArcadeAccent')
         set_row(mid + 3, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
         set_row(mid + 4, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
-        if r.not_saved then
-          local reason = (r.save_err == 'locked')
-            and 'save locked — queued in memory; [s] retry now'
-            or  'save folder unavailable; [s] retry'
-          set_row(mid + 5, '    Warning          : not saved (' .. reason .. ')', 'NeoQuestArcadeWarn')
+        if s.confirm_discard and store.pending_count() > 0 then
+          set_row(mid + 5, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
+        elseif r.not_saved then
+          set_row(mid + 5, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
         elseif r.saved_retry then
           set_row(mid + 5, '    Save status      : Saved!', 'NeoQuestArcadeGood')
         end
@@ -359,11 +347,10 @@ local function render_bg(s)
       set_row(mid + 3, string.format('    Keystrokes       : %d  (Par %d)', r.keys or 0, s.total_par or 0), 'NeoQuestArcadeTitle')
       set_row(mid + 4, string.format('    Crits            : %d / 10   Defeated: %d', r.crits or 0, r.kills or 0), 'NeoQuestArcadeAccent')
       set_row(mid + 5, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
-      if r.not_saved then
-        local reason = (r.save_err == 'locked')
-          and 'save locked — queued in memory; [s] retry now'
-          or  'save folder unavailable; [s] retry'
-        set_row(mid + 6, '    Warning          : not saved (' .. reason .. ')', 'NeoQuestArcadeWarn')
+      if s.confirm_discard and store.pending_count() > 0 then
+        set_row(mid + 6, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
+      elseif r.not_saved then
+        set_row(mid + 6, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
       elseif r.saved_retry then
         set_row(mid + 6, '    Save status      : Saved!', 'NeoQuestArcadeGood')
       end
@@ -651,6 +638,18 @@ local function attach_edit_keymaps(s, buf)
   end
 
   local function quit_mid()
+    if s.on_exit == nil and store.pending_count() > 0 then
+      local _, ok = store.flush_pending()
+      if not ok then
+        if not s.confirm_discard then
+          s.confirm_discard = true
+          s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! Press Q again to discard & leave.'
+          render_bg(s)
+          return
+        end
+        store.clear_pending()
+      end
+    end
     cleanup(s, nil)
   end
 
@@ -749,9 +748,9 @@ end
 show_result_card = function(s, result)
   s.showing_result = true
   s.result = result
-  drain_typeahead(s)
+  s.confirm_discard = false
 
-  -- Record finished round/boss to store exactly once (with in-memory queue if locked)
+  -- Record finished round/boss to journal exactly once (stays queued if write fails)
   if not s.recorded then
     s.recorded = true
     local ok, err, xp_gain
@@ -779,28 +778,18 @@ show_result_card = function(s, result)
   end
 
   local function retry_save()
-    if not result.not_saved then return end
+    s.confirm_discard = false
+    if not result.not_saved and store.pending_count() == 0 then return end
     local _, ok, err = store.flush_pending()
     if ok then
       result.not_saved = false
       result.save_err = nil
       result.saved_retry = true
-      stop_timer(s.retry_timer)
-      s.retry_timer = nil
       render_bg(s)
     else
       result.save_err = err
       render_bg(s)
     end
-  end
-
-  if result.not_saved and result.save_err == 'locked' then
-    local rt = uv.new_timer()
-    s.retry_timer = rt
-    rt:start(500, 500, vim.schedule_wrap(function()
-      if s.closing or not s.showing_result or s.retry_timer ~= rt then return end
-      retry_save()
-    end))
   end
 
   local old_buf = s.edit_buf
@@ -819,6 +808,21 @@ show_result_card = function(s, result)
   delete_buf_safe(old_buf)
 
   local function finish()
+    -- If leaving directly without returning to Dashboard and unsaved events exist,
+    -- require an explicit second key press so nothing is silently discarded.
+    if s.on_exit == nil and store.pending_count() > 0 then
+      local _, ok = store.flush_pending()
+      if ok then
+        result.not_saved = false
+        result.save_err = nil
+      elseif not s.confirm_discard then
+        s.confirm_discard = true
+        render_bg(s)
+        return
+      else
+        store.clear_pending()
+      end
+    end
     cleanup(s, result)
   end
 
@@ -921,7 +925,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
   if solved_skill then
     s.rep_records[#s.rep_records + 1] = {
       skill = solved_skill,
-      ok = not had_miss and s.rep_keys <= s.rep.par,
+      ok = not had_miss and not s.rep_no_crit and s.rep_keys <= s.rep.par,
     }
   end
 
@@ -948,8 +952,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
 
   if need_retry then
     s.rep_had_miss = true
-    drain_typeahead(s)
-    start_rep(s, s.rep_index, true)
+    start_rep(s, s.rep_index, true, false)
     return true
   end
 
@@ -964,24 +967,30 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   s.pending_keys = 0
   s.show_solution = false
   s.flash_msg = nil
-  if keep_held_chain then
-    s.all_same_as_prev_solve = true
-    s.last_key_at = now_ms()
-  else
-    s.all_same_as_prev_solve = (s.prev_solve_key ~= nil)
-    s.last_key_at = s.prev_solve_at or 0
-  end
   if not is_retry then
     s.rep_had_miss = false
+    s.rep_no_crit = false
     if s.kind == 'boss' then
       s.rep = drills.rep('boss1', idx, s.seed, s.battle.phase)
     else
       s.rep = drills.rep(s.id, idx, s.seed)
     end
     s.total_par = (s.total_par or 0) + s.rep.par
+    battle.start_rep(s.battle, s.rep.par)
+    s.held_chain_active = (s.prev_solve_key ~= nil)
+    s.held_chain_start_charge = s.battle.charge_keys
+    s.last_key_at = s.prev_solve_at or 0
+  elseif keep_held_chain then
+    -- Held-key overrun reset: preserve rep_no_crit, shield & combo, restore pre-chain boss charge
+    s.battle.rep_keys = 0
+    s.battle.charge_keys = s.held_chain_start_charge or 0
+    s.held_chain_active = true
+    s.last_key_at = now_ms()
+  else
+    battle.start_rep(s.battle, s.rep.par)
+    s.held_chain_active = false
+    s.held_chain_start_charge = s.battle.charge_keys
   end
-
-  battle.start_rep(s.battle, s.rep.par)
 
   -- Create a brand-new scratch buffer so undo history can NEVER cross reps
   local old_buf = s.edit_buf
@@ -1009,6 +1018,11 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     vim.wo[s.edit_win].relativenumber = false
     vim.wo[s.edit_win].numberwidth = 3
     api.nvim_win_set_cursor(s.edit_win, s.rep.cursor)
+    -- Flush curswant immediately so a vertical key (j/k) arriving in the same
+    -- typeahead burst doesn't inherit the previous rep's column.
+    pcall(api.nvim_win_call, s.edit_win, function()
+      fn.winrestview({ lnum = s.rep.cursor[1], col = s.rep.cursor[2], curswant = s.rep.cursor[2] })
+    end)
   end
 
   delete_buf_safe(old_buf)
@@ -1017,30 +1031,21 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   layout_windows(s)
 end
 
-local function solve_current_rep(s, from_on_key)
+local function solve_current_rep(s)
   local solved_keys = math.max(1, s.rep_keys)
   local solved_skill = s.rep.skill
   local had_miss = s.rep_had_miss
+  local no_crit = s.rep_no_crit == true
   s.pending_keys = 0
   s.transitioning = true
   -- Record solving key + timestamp for held-key overrun detection (never drops input)
   s.prev_solve_key = s.last_counted_key
   s.prev_solve_at = now_ms()
 
-  local function finish_solve()
-    if s.closing or s.showing_result then return end
-    drain_typeahead(s)
-    local fx = battle.apply(s.battle, { type = 'solve', keys = solved_keys })
-    local stopped = handle_effects(s, fx, solved_skill, had_miss)
-    if not stopped and not s.closing and not s.showing_result then
-      start_rep(s, s.rep_index + 1, false)
-    end
-  end
-
-  if from_on_key then
-    vim.schedule(finish_solve)
-  else
-    finish_solve()
+  local fx = battle.apply(s.battle, { type = 'solve', keys = solved_keys, no_crit = no_crit })
+  local stopped = handle_effects(s, fx, solved_skill, had_miss or no_crit)
+  if not stopped and not s.closing and not s.showing_result then
+    start_rep(s, s.rep_index + 1, false, false)
   end
 end
 
@@ -1050,7 +1055,7 @@ local function check_progress(s)
   if api.nvim_get_current_win() ~= s.edit_win then return end
 
   if is_goal_met(s.rep, s.edit_buf, s.edit_win) then
-    solve_current_rep(s, false)
+    solve_current_rep(s)
     return
   end
 
@@ -1058,13 +1063,14 @@ local function check_progress(s)
   while s.pending_keys > 0 and not s.closing and not s.showing_result and not s.transitioning do
     local will_overrun = (b.kind == 'lesson' and (b.rep_keys + 1) > b.miss_limit)
       or (b.kind == 'boss' and (b.charge_keys + 1) >= b.charge_limit)
-    if will_overrun and s.all_same_as_prev_solve then
-      -- Every key in this rep was the same key continuing without a gap from the solving key:
-      -- reset the rep cleanly with NO loss of shield or combo.
-      s.total_keys = math.max(0, s.total_keys - s.rep_keys)
+    if will_overrun and s.held_chain_active then
+      -- Continuously held solving key overran: keep all keys in total_keys,
+      -- disable crit for this rep, restore pre-chain boss charge, keep shield & combo.
+      s.rep_no_crit = true
+      s.rep_had_miss = true
       s.pending_keys = 0
       start_rep(s, s.rep_index, true, true)
-      s.flash_msg = 'Held key overrun — rep reset (shield & combo kept).'
+      s.flash_msg = 'Held key overrun — rep reset (shield & combo kept, no crit).'
       render_bg(s)
       return
     end
@@ -1144,16 +1150,18 @@ function M.play(id, opts)
     total_par = 0,
     rep_records = {},
     rep_had_miss = false,
+    rep_no_crit = false,
     last_counted_key = nil,
     prev_solve_key = nil,
     prev_solve_at = 0,
-    all_same_as_prev_solve = false,
+    held_chain_active = false,
+    held_chain_start_charge = 0,
     last_key_at = 0,
     too_small = false,
     showing_result = false,
+    confirm_discard = false,
     closing = false,
     transitioning = false,
-    draining = false,
     recorded = false,
     flush_scheduled = false,
   }
@@ -1237,33 +1245,24 @@ function M.play(id, opts)
     })
 
     vim.on_key(function(key, typed)
-      if s.closing or s.draining or s.showing_result then
+      if s.closing or s.showing_result or s.too_small or s.transitioning then
+        return
+      end
+      if api.nvim_get_current_win() ~= s.edit_win then
         return
       end
       -- Neovim 0.9 has no `typed` argument; use `typed` when present and non-empty, else `key`.
       local raw = (type(typed) == 'string' and #typed > 0) and typed or key
       local mode = api.nvim_get_mode().mode
 
-      if s.too_small then
-        -- While resize pause is active, only allow quit keys (Q, :, <C-c>, command-line)
-        if mode:sub(1, 1) == 'c' or raw == 'Q' or raw == ':' or raw == '\3' then
+      -- If the preceding key in a fast typeahead burst already satisfied the rep goal
+      -- before Neovim fired CursorMoved, advance synchronously without dropping this key.
+      if s.pending_keys > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
+        solve_current_rep(s)
+        if s.closing or s.showing_result then
           return
         end
-        return ''
-      end
-
-      if s.transitioning then
-        return ''
-      end
-      if api.nvim_get_current_win() ~= s.edit_win then
-        return
-      end
-
-      -- If the previous key in a fast typeahead burst already satisfied the goal,
-      -- solve immediately so buffered burst keys don't corrupt the solved rep.
-      if s.pending_keys > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
-        solve_current_rep(s, true)
-        return ''
+        mode = api.nvim_get_mode().mode
       end
 
       if not is_countable_key(raw, mode) then
@@ -1271,14 +1270,15 @@ function M.play(id, opts)
       end
       -- Track whether this rep consists solely of continuous repeats of the previous solving key
       local t = now_ms()
-      if s.all_same_as_prev_solve then
+      if s.held_chain_active then
         if raw ~= s.prev_solve_key or (t - s.last_key_at) > HELD_GAP_MS then
-          s.all_same_as_prev_solve = false
+          s.held_chain_active = false
         end
       end
       s.last_key_at = t
 
-      -- Clear temporary arrow/mouse flash on real Vim input
+      -- Clear temporary arrow/mouse/discard flash on real Vim input
+      s.confirm_discard = false
       if s.flash_msg then s.flash_msg = nil end
       s.last_counted_key = raw
       s.rep_keys = s.rep_keys + 1
@@ -1323,12 +1323,15 @@ function M.debug_state()
     rep_index = active.rep_index,
     rep_keys = active.rep_keys,
     total_keys = active.total_keys,
+    rep_no_crit = active.rep_no_crit,
     too_small = active.too_small,
     showing_result = active.showing_result,
     phase = active.battle.phase,
     enemy_hp = active.battle.enemy_hp,
     shield = active.battle.shield,
     combo = active.battle.combo,
+    crits = active.battle.crits,
+    charge_keys = active.battle.charge_keys,
   }
 end
 
