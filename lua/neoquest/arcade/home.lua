@@ -393,51 +393,72 @@ local function render(s)
       push_rule(ml, mr)
     end
 
-    -- Three Rings section
-    local ring_rows = compact and 4 or 6
-    local ring_cols = ascii and (compact and 14 or 18) or (compact and 10 or 14)
+    -- Dynamic height allocation: use the full terminal height (no empty void below Weak Spot!)
+    -- Fixed rows: top(1) + header(1) + [warn/div] + continue(1) + [div] + ring_hdr(1) + hist_div(1)
+    --           + chart_hdr(1) + div(1) + weak(1) + chapters(1) + div(1) + footer(1) + bot(1)
+    local has_warn = (s.save_err == 'corrupt' or s.save_err == 'newer')
+    local has_flash = (s.flash_msg ~= nil and s.flash_msg ~= '')
+    local fixed_rows = (compact and 12 or 14) + (has_warn and 1 or 0) + (has_flash and 1 or 0)
+    local avail_h = math.max(9, rows - fixed_rows)
+    local ring_rows, chart_rows
+    if compact then
+      ring_rows = math.max(5, math.min(6, math.floor(avail_h / 2)))
+      chart_rows = math.max(4, avail_h - ring_rows)
+    else
+      ring_rows = math.max(7, math.min(13, math.floor(avail_h * 0.48)))
+      chart_rows = math.max(6, avail_h - ring_rows)
+    end
+
+    -- Three Rings section (value and goal centered INSIDE each solid ring!)
     local col_w = math.floor((inner - 4) / 3)
     local gap = '  '
+    local ring_cols = ascii and math.min(col_w, compact and 22 or 26)
+      or math.min(col_w, math.max(16, ring_rows * 2 + 4))
+    local ring_pad_l = math.floor((col_w - ring_cols) / 2)
+    local ring_pad_r = col_w - ring_cols - ring_pad_l
 
-    local t_title = pad_right(string.format('TIME (%ds)', TIME_GOAL_SECONDS), col_w)
-    local f_title = pad_right(string.format('FASTEST (%ds)', metrics.lesson.goal_seconds), col_w)
-    local k_title = pad_right(string.format('FEWEST (%dk)', metrics.lesson.goal_keys), col_w)
+    local function center_hdr(txt, w)
+      if fn.strdisplaywidth(txt) >= w then return clip_width(txt, w) end
+      local l = math.floor((w - fn.strdisplaywidth(txt)) / 2)
+      return string.rep(' ', l) .. txt .. string.rep(' ', w - fn.strdisplaywidth(txt) - l)
+    end
+
+    local t_title = center_hdr(string.format('TIME (%ds)', TIME_GOAL_SECONDS), col_w)
+    local f_title = center_hdr(string.format('FASTEST (%ds)', metrics.lesson.goal_seconds), col_w)
+    local k_title = center_hdr(string.format('FEWEST (%dk)', metrics.lesson.goal_keys), col_w)
     push_line('  ' .. t_title .. gap .. f_title .. gap .. k_title, 'NeoQuestHomeTitle')
 
-    local r_time = canvas.ring(metrics.time_pct * anim, ring_cols, ring_rows, canvas.STOPS.blue, mode)
-    local r_fast = canvas.ring(metrics.fast_pct * anim, ring_cols, ring_rows, canvas.STOPS.magenta, mode)
-    local r_keys = canvas.ring(metrics.keys_pct * anim, ring_cols, ring_rows, canvas.STOPS.orange, mode)
-
-    local stat_w = math.max(1, col_w - ring_cols - 1)
-    local t_labels = {
-      ascii and '' or string.format('%3d%%', metrics.time_pct),
+    local t_center = {
+      string.format('%d%%', metrics.time_pct),
       metrics.total_s > 0 and fmt_time(metrics.total_s) or '0s',
-      metrics.total_s > 0 and ('/' .. TIME_GOAL_SECONDS .. 's') or 'New!',
+      '/' .. TIME_GOAL_SECONDS .. 's',
     }
-    local f_labels = {
-      ascii and '' or string.format('%3d%%', metrics.fast_pct),
+    local f_center = {
+      string.format('%d%%', metrics.fast_pct),
       metrics.best_s and fmt_time(metrics.best_s) or '--',
-      'goal ' .. metrics.lesson.goal_seconds .. 's',
+      '/' .. metrics.lesson.goal_seconds .. 's',
     }
-    local k_labels = {
-      ascii and '' or string.format('%3d%%', metrics.keys_pct),
-      metrics.fewest_k and (metrics.fewest_k .. ' keys') or '--',
-      'par ' .. metrics.lesson.goal_keys,
+    local k_center = {
+      string.format('%d%%', metrics.keys_pct),
+      metrics.fewest_k and (metrics.fewest_k .. 'k') or '--',
+      '/' .. metrics.lesson.goal_keys .. 'k',
     }
+
+    local r_time = canvas.ring(metrics.time_pct * anim, ring_cols, ring_rows, canvas.STOPS.blue, mode, t_center)
+    local r_fast = canvas.ring(metrics.fast_pct * anim, ring_cols, ring_rows, canvas.STOPS.magenta, mode, f_center)
+    local r_keys = canvas.ring(metrics.keys_pct * anim, ring_cols, ring_rows, canvas.STOPS.orange, mode, k_center)
+
+    local pad_l_str = string.rep(' ', ring_pad_l)
+    local pad_r_str = string.rep(' ', ring_pad_r)
 
     for rr = 1, ring_rows do
-      local li = rr - (compact and 0 or 1)
-      local tl_txt = pad_right(t_labels[li] or '', stat_w)
-      local fl_txt = pad_right(f_labels[li] or '', stat_w)
-      local kl_txt = pad_right(k_labels[li] or '', stat_w)
-
-      local p1 = '  '
+      local p1 = '  ' .. pad_l_str
       local s1 = r_time.lines[rr]
-      local m1 = ' ' .. tl_txt .. gap
+      local m1 = pad_r_str .. gap .. pad_l_str
       local s2 = r_fast.lines[rr]
-      local m2 = ' ' .. fl_txt .. gap
+      local m2 = pad_r_str .. gap .. pad_l_str
       local s3 = r_keys.lines[rr]
-      local m3 = ' ' .. kl_txt
+      local m3 = pad_r_str
 
       local row_str = p1 .. s1 .. m1 .. s2 .. m2 .. s3 .. m3
       local row_spans = {}
@@ -466,8 +487,7 @@ local function render(s)
 
     push_rule(ml, mr, 'HISTORY (last 20)')
 
-    -- Two green line charts with averages
-    local chart_rows = compact and 4 or 6
+    -- Two bold green interpolated charts with baseline and min/max labels
     local chart_gap = '   '
     local chart_w = math.max(16, math.floor((inner - 4 - #chart_gap) / 2))
     local c1_title = pad_right(
@@ -478,8 +498,8 @@ local function render(s)
       chart_w)
     push_line('  ' .. c1_title .. chart_gap .. c2_title, 'NeoQuestHomeGood')
 
-    local c_time = canvas.line(slice_series(metrics.time_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode)
-    local c_keys = canvas.line(slice_series(metrics.key_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode)
+    local c_time = canvas.line(slice_series(metrics.time_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = 's' })
+    local c_keys = canvas.line(slice_series(metrics.key_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = '' })
 
     for cr = 1, chart_rows do
       local p1 = '  '
@@ -773,6 +793,7 @@ function M.open(opts)
   map('<C-c>', function() close_home(s, nil) end)
 
   active = s
+  pcall(api.nvim_echo, { { '' } }, false, {})
   render(s)
 
   -- One-shot fill animation (<= 600ms total; any key finishes immediately)

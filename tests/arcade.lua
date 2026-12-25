@@ -815,6 +815,9 @@ do
     local orig_aus = #api.nvim_get_autocmds({})
     local orig_mouse = vim.o.mouse
     local orig_showmode = vim.o.showmode
+    local orig_ruler = vim.o.ruler
+    local orig_showcmd = vim.o.showcmd
+    local orig_laststatus = vim.o.laststatus
 
     for cycle = 1, 10 do
       arena.play('1.1', { seed = cycle })
@@ -834,6 +837,9 @@ do
       string.format('autocmd count leaked: %d -> %d', orig_aus, #api.nvim_get_autocmds({})))
     assert(vim.o.mouse == orig_mouse, 'mouse option not restored')
     assert(vim.o.showmode == orig_showmode, 'showmode option not restored')
+    assert(vim.o.ruler == orig_ruler, 'ruler option not restored')
+    assert(vim.o.showcmd == orig_showcmd, 'showcmd option not restored')
+    assert(vim.o.laststatus == orig_laststatus, 'laststatus option not restored')
   end
 
   reset_save(store)

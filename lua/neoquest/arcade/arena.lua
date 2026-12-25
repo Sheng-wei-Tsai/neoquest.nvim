@@ -21,18 +21,63 @@ local function now_ms()
 end
 
 local ENEMIES = {
-  { name = 'Cursor Slime', art = { '  .--.  ', ' ( o_o) ', '  `~~`  ' } },
-  { name = 'Arrow Imp',    art = { '  /\\/\\  ', ' ( >_<) ', '  `--`  ' } },
-  { name = 'Tab Goblin',   art = { '  [==]  ', ' ( o.o) ', '  /||\\  ' } },
-  { name = 'Mode Beetle',  art = { '  _/\\_  ', ' ( @@ ) ', '  /\\/\\  ' } },
-  { name = 'Lag Wisp',     art = { '  .~*.  ', ' ( *.* )', '  `~.~` ' } },
-  { name = 'Byte Mimic',   art = { '  +--+  ', '  |><|  ', '  +--+  ' } },
+  {
+    name = 'Cursor Slime',
+    idle = { '   .------.   ', " .'  o  o  '. ", '/    \\__/    \\', " '~~~~~~~~~~' " },
+    hurt = { ' * .------. * ', " .'  >  <  '. ", '/   /====\\   \\', " * '~~~~~~' * " },
+    ko   = { '  +  *  *  +  ', '   ( x  x )   ', ' *  `~~~~`  * ', '    K . O .   ' },
+  },
+  {
+    name = 'Arrow Imp',
+    idle = { '   /\\____/\\   ', '  (  >__<  )  ', '  /|  \\/  |\\  ', '   `--  --`   ' },
+    hurt = { ' * /\\____/\\ * ', '  (  X__X  )  ', '  /| /==\\ |\\  ', ' * `--  --` * ' },
+    ko   = { '  +  *  *  +  ', '   ( x__x )   ', ' *  /    \\  * ', '    K . O .   ' },
+  },
+  {
+    name = 'Tab Goblin',
+    idle = { '   [======]   ', '  (  o..o  )  ', '  /| [__] |\\  ', '   `------`   ' },
+    hurt = { ' * [======] * ', '  (  >..<  )  ', '  /| /==\\ |\\  ', ' * `------` * ' },
+    ko   = { '  +  *  *  +  ', '   ( x..x )   ', ' *  `----`  * ', '    K . O .   ' },
+  },
+  {
+    name = 'Mode Beetle',
+    idle = { '   __/\\/\\__   ', '  (  @  @  )  ', ' /|  \\__/  |\\ ', '   `--\\/--`   ' },
+    hurt = { ' * __/\\/\\__ * ', '  (  X  X  )  ', ' /|  /==\\  |\\ ', ' * `--\\/--` * ' },
+    ko   = { '  +  *  *  +  ', '   ( x  x )   ', ' *  `----`  * ', '    K . O .   ' },
+  },
+  {
+    name = 'Lag Wisp',
+    idle = { '   .~*~~*~.   ', '  (  *  *  )  ', '   \\  ~~  /   ', '    `~..~`    ' },
+    hurt = { ' * .~*~~*~. * ', '  (  >  <  )  ', '   \\ /==\\ /   ', ' *  `~..~`  * ' },
+    ko   = { '  +  *  *  +  ', '   ( x  x )   ', ' *  `~..~`  * ', '    K . O .   ' },
+  },
+  {
+    name = 'Byte Mimic',
+    idle = { '   +------+   ', '   | >  < |   ', '   | [==] |   ', '   +------+   ' },
+    hurt = { ' * +------+ * ', '   | X  X |   ', '   | /\\/\\ |   ', ' * +------+ * ' },
+    ko   = { '  +  *  *  +  ', '   | x  x |   ', ' * +------+ * ', '    K . O .   ' },
+  },
 }
 
 local BOSS_ART = {
-  '  /\\____/\\  ',
-  ' < (o)(o) > ',
-  '  \\_====_/  ',
+  idle = {
+    '  /\\________/\\  ',
+    ' <  (o)  (o)  > ',
+    '  \\  \\====/  /  ',
+    '   `--^^^^--`   ',
+  },
+  hurt = {
+    '*/\\________/\\* ',
+    ' <  (X)  (X)  > ',
+    '  \\  /VVVV\\  /  ',
+    '*  `--^^^^--`  *',
+  },
+  phase = {
+    '!!/\\________/\\!!',
+    ' <  (*)  (*)  > ',
+    '  \\  /====\\  /  ',
+    '!! `--^^^^--` !!',
+  },
 }
 
 local active = nil
@@ -72,6 +117,8 @@ local function setup_highlights(colour)
       NeoQuestArcadeErr    = { bold = true, reverse = true },
       NeoQuestArcadeDim    = {},
       NeoQuestArcadeCrit   = { bold = true, reverse = true },
+      NeoQuestArcadeCritBanner = { bold = true, reverse = true },
+      NeoQuestArcadePhaseBanner = { bold = true, reverse = true },
       NeoQuestArcadeTarget = { bold = true, reverse = true },
       NeoQuestArcadeBoss   = { bold = true },
       NeoQuestArcadeKey    = { bold = true, underline = true },
@@ -89,6 +136,8 @@ local function setup_highlights(colour)
     NeoQuestArcadeErr    = { fg = '#f7768e', ctermfg = 204, bold = true },
     NeoQuestArcadeDim    = { fg = '#6b7394', ctermfg = 242 },
     NeoQuestArcadeCrit   = { fg = '#ff9e64', ctermfg = 215, bold = true },
+    NeoQuestArcadeCritBanner = { fg = '#1a1b26', bg = '#ff9e64', ctermfg = 16, ctermbg = 215, bold = true },
+    NeoQuestArcadePhaseBanner = { fg = '#1a1b26', bg = '#bb9af7', ctermfg = 16, ctermbg = 177, bold = true },
     NeoQuestArcadeTarget = { fg = '#1a1b26', bg = '#e0af68', ctermfg = 16, ctermbg = 179, bold = true },
     NeoQuestArcadeBoss   = { fg = '#f7768e', ctermfg = 204, bold = true },
     NeoQuestArcadeKey    = { fg = '#7dcfff', ctermfg = 117, bold = true },
@@ -319,37 +368,48 @@ local function render_bg(s)
     set_row(2, status, 'NeoQuestArcadeTitle')
     set_rule(3, ml, mr)
 
-    -- Enemy panel (rows 4..7)
+    -- Enemy panel (4 expressive rows: rows 4..7, divider on row 8)
     local enemy_name, art, hp_hl
+    local pose = s.fx_pose or 'idle'
     if s.kind == 'boss' then
       enemy_name = drills.boss.name .. '  [' .. drills.boss.phase_skills[b.phase].label .. ']'
-      art = BOSS_ART
-      hp_hl = 'NeoQuestArcadeBoss'
+      art = BOSS_ART[pose] or BOSS_ART.idle
+      hp_hl = (pose == 'hurt') and 'NeoQuestArcadeCrit' or (pose == 'phase' and 'NeoQuestArcadeAccent' or 'NeoQuestArcadeBoss')
     else
-      local enemy = ENEMIES[(b.kills % #ENEMIES) + 1]
+      local enemy = ENEMIES[((s.fx_ko_enemy or b.kills) % #ENEMIES) + 1]
       enemy_name = enemy.name .. '  (Defeated: ' .. b.kills .. ')'
-      art = enemy.art
-      hp_hl = 'NeoQuestArcadeErr'
+      art = enemy[pose] or enemy.idle
+      hp_hl = (pose == 'hurt' or pose == 'ko') and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeErr'
     end
 
     local hp_bar = bar_str(b.enemy_hp, b.enemy_max_hp, 20, ascii)
-    local fx_badge = s.fx_text and ('   ' .. s.fx_text) or ''
-    set_row(4, string.format('  %-12s  %s%s', art[1], enemy_name, fx_badge), s.fx_hl or hp_hl)
-    set_row(5, string.format('  %-12s  HP %3d/%-3d %s', art[2], b.enemy_hp, b.enemy_max_hp, hp_bar), hp_hl)
-
     local mode_label, mode_kind = mode_display()
+    set_row(4, string.format('  %-16s  %s', art[1], enemy_name), hp_hl)
+    set_row(5, string.format('  %-16s  HP %3d/%-3d %s', art[2], b.enemy_hp, b.enemy_max_hp, hp_bar), hp_hl)
+
     if s.kind == 'boss' then
       local ch_bar = bar_str(b.charge_keys, b.charge_limit, 16, ascii)
-      set_row(6, string.format('  %-12s  Charge %s %d/%d  Mode: [%s]  Weak: %s',
-        art[3], ch_bar, b.charge_keys, b.charge_limit, mode_label, drills.boss.phase_skills[b.phase].label),
+      set_row(6, string.format('  %-16s  Charge %s %d/%d  Weak: %s',
+        art[3], ch_bar, b.charge_keys, b.charge_limit, drills.boss.phase_skills[b.phase].label),
         b.charge_keys >= (b.charge_limit - 3) and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeAccent')
     else
       local par_n = rep and rep.par or 1
-      set_row(6, string.format('  %-12s  Mode: [%s]   Par: %d %s for CRIT',
+      set_row(6, string.format('  %-16s  Mode: [%s]   Par: %d %s for CRIT',
         art[3], mode_label, par_n, par_n == 1 and 'key' or 'keys'),
         mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
     end
-    set_rule(7, ml, mr)
+
+    -- Row 7: big bold hit / CRIT / KO / PHASE banner (or mode badge for Boss)
+    if s.fx_text then
+      set_row(7, string.format('  %-16s  %s', art[4], s.fx_text), s.fx_hl or 'NeoQuestArcadeCritBanner')
+    elseif s.kind == 'boss' then
+      set_row(7, string.format('  %-16s  Mode: [%s]   %s',
+        art[4], mode_label, drills.boss.phase_skills[b.phase].desc),
+        mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
+    else
+      set_row(7, string.format('  %-16s', art[4]), 'NeoQuestArcadeDim')
+    end
+    set_rule(8, ml, mr)
 
     -- Wanted box for edit reps
     if rep and rep.goal and rep.goal.lines then
@@ -465,10 +525,10 @@ local function layout_windows(s)
       end
       local rep = s.rep
       local is_edit = rep and rep.goal and rep.goal.lines ~= nil
-      local avail_h = math.max(4, rows - 13)
+      local avail_h = math.max(4, rows - 14)
       local want_h = rep and math.min(avail_h, math.max(4, #rep.lines)) or 6
       if is_edit and cols < 96 then
-        want_h = math.min(want_h, math.max(4, rows - 15))
+        want_h = math.min(want_h, math.max(4, rows - 16))
       end
 
       local edit_w, edit_col
@@ -480,9 +540,9 @@ local function layout_windows(s)
         edit_col = math.max(2, math.floor((cols - edit_w) / 2))
       end
 
-      local edit_row = 8
-      if rows > 25 and not (is_edit and cols < 96) then
-        edit_row = 8 + math.floor((avail_h - want_h) / 3)
+      local edit_row = 9
+      if rows > 26 and not (is_edit and cols < 96) then
+        edit_row = 9 + math.floor((avail_h - want_h) / 3)
       end
 
       s.edit_top = edit_row
@@ -503,21 +563,25 @@ local function layout_windows(s)
   render_bg(s)
 end
 
-local function show_fx(s, text, hl)
+local function show_fx(s, text, hl, pose, ko_enemy)
   s.fx_text = text
   s.fx_hl = hl
+  s.fx_pose = pose or 'idle'
+  s.fx_ko_enemy = ko_enemy
   stop_timer(s.fx_timer)
   s.fx_timer = nil
   render_bg(s)
   if s.motion then
     local t = uv.new_timer()
     s.fx_timer = t
-    t:start(220, 0, vim.schedule_wrap(function()
+    t:start(230, 0, vim.schedule_wrap(function()
       if s.closing or s.fx_timer ~= t then return end
       stop_timer(t)
       s.fx_timer = nil
       s.fx_text = nil
       s.fx_hl = nil
+      s.fx_pose = 'idle'
+      s.fx_ko_enemy = nil
       render_bg(s)
     end))
   end
@@ -723,27 +787,50 @@ show_result_card = function(s, result)
 end
 
 local function handle_effects(s, effects, solved_skill, had_miss)
-  local hit_text, hit_hl
+  local hit_text, hit_hl, hit_pose, ko_enemy
   local need_retry = false
   local finished_win = false
   local finished_lose = false
+  local ascii = s.ascii
 
   for _, e in ipairs(effects) do
     if e.type == 'crit' then
-      hit_text = string.format('CRIT %d!', e.value)
-      hit_hl = 'NeoQuestArcadeCrit'
+      if s.motion then
+        hit_text = ascii
+          and string.format('** CRIT %d! **', e.value)
+          or  string.format(' ★ ★  CRIT %d!  ★ ★ ', e.value)
+      else
+        hit_text = string.format('CRIT %d', e.value)
+      end
+      hit_hl = 'NeoQuestArcadeCritBanner'
+      hit_pose = 'hurt'
     elseif e.type == 'hit' then
-      hit_text = string.format('HIT %d', e.value)
+      hit_text = s.motion
+        and (ascii and string.format('>> HIT %d <<', e.value) or string.format(' » HIT %d « ', e.value))
+        or  string.format('HIT %d', e.value)
       hit_hl = 'NeoQuestArcadeGood'
+      hit_pose = 'hurt'
     elseif e.type == 'kill' then
-      hit_text = (hit_text and (hit_text .. '  KO!') or 'KO!')
-      hit_hl = 'NeoQuestArcadeCrit'
+      local ko_tag = s.motion
+        and (ascii and '!! K.O.! ENEMY DEFEATED !!' or ' ✦ K.O.! ENEMY DEFEATED ✦ ')
+        or  'KO'
+      hit_text = hit_text and (hit_text .. '  ' .. ko_tag) or ko_tag
+      hit_hl = 'NeoQuestArcadeCritBanner'
+      hit_pose = 'ko'
+      ko_enemy = math.max(0, (e.value or 1) - 1)
     elseif e.type == 'phase' then
-      hit_text = string.format('PHASE %d! Shield +1', e.value)
-      hit_hl = 'NeoQuestArcadeAccent'
+      local p_skill = drills.boss.phase_skills[e.value] and drills.boss.phase_skills[e.value].label or ''
+      hit_text = s.motion
+        and (ascii
+          and string.format('!! PHASE %d · WEAK: %s · SHIELD +1 !!', e.value, p_skill)
+          or  string.format(' ⚡ PHASE %d · WEAK: %s · SHIELD +1 ⚡ ', e.value, p_skill))
+        or  string.format('PHASE %d (%s) Shield +1', e.value, p_skill)
+      hit_hl = 'NeoQuestArcadePhaseBanner'
+      hit_pose = 'phase'
     elseif e.type == 'miss' then
       hit_text = 'OVER PAR! Shield -1 — try again'
       hit_hl = 'NeoQuestArcadeErr'
+      hit_pose = 'idle'
       need_retry = true
     elseif e.type == 'refill' then
       hit_text = 'Shield refilled! Press ? anytime for a hint'
@@ -766,7 +853,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
   end
 
   if hit_text then
-    show_fx(s, hit_text, hit_hl)
+    show_fx(s, hit_text, hit_hl, hit_pose, ko_enemy)
   end
 
   if finished_win or finished_lose then
@@ -1133,6 +1220,7 @@ function M.play(id, opts)
     end, KEY_NS)
 
     active = s
+    pcall(api.nvim_echo, { { '' } }, false, {})
     start_rep(s, 1, false)
   end)
 
