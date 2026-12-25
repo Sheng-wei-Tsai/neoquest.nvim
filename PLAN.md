@@ -132,8 +132,8 @@ Layout: status row on top (lesson, rep n/10, combo, shield), enemy with HP bar, 
 
 Braille dots are 2x4 per cell, which is close to square, so rings are drawn on a dot grid. Rings start at 12 o'clock, run clockwise and show the unfilled track. ASCII mode returns a labelled bar.
 
-- [ ] Write failing tests: every row has the requested display width; 0, 50 and 100 percent fill none, the right half and all of the ring; values are clamped outside 0-100; charts accept 0, 1, 20 and all-equal values; ASCII output has only bytes 32-126; spans fall on UTF-8 character boundaries; the mode table in the spec.
-- [ ] See them fail, implement, see them pass, commit.
+- [x] Write failing tests: every row has the requested display width; 0, 50 and 100 percent fill none, the right half and all of the ring; values are clamped outside 0-100; charts accept 0, 1, 20 and all-equal values; ASCII output has only bytes 32-126; spans fall on UTF-8 character boundaries; the mode table in the spec.
+- [x] See them fail, implement, see them pass, commit.
 
 ### Task 6: Dashboard
 
