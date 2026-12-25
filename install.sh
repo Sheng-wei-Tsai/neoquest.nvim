@@ -1,7 +1,7 @@
 #!/bin/sh
 # NeoQuest one-line installer (POSIX sh, no sudo).
-# Installs program files into ${XDG_DATA_HOME:-$HOME/.local/share}/neoquest
-# and links $HOME/.local/bin/neoquest without editing shell rc files.
+# Installs versioned releases under ${XDG_DATA_HOME:-$HOME/.local/share}/neoquest
+# and atomically updates $HOME/.local/bin/neoquest without editing shell rc files.
 set -eu
 
 NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
@@ -14,11 +14,14 @@ BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/neoquest"
 
 TMP_ROOT=""
-BACKUP_DIR=""
+TMP_LINK=""
 
 cleanup() {
+  if [ -n "$TMP_LINK" ] && [ -L "$TMP_LINK" ]; then
+    rm -f "$TMP_LINK" 2>/dev/null || true
+  fi
   if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
-    rm -rf "$TMP_ROOT"
+    rm -rf "$TMP_ROOT" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT INT TERM
@@ -96,6 +99,16 @@ check_bin_ownership() {
   die "Refusing to replace existing $BIN_PATH (not created by NeoQuest installer)."
 }
 
+check_install_dir_ownership() {
+  if [ ! -e "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ]; then
+    return 0
+  fi
+  if [ -d "$INSTALL_DIR" ] && [ ! -L "$INSTALL_DIR" ] && [ -f "$INSTALL_DIR/.neoquest-installed" ]; then
+    return 0
+  fi
+  die "Refusing to modify existing $INSTALL_DIR (missing NeoQuest installer marker .neoquest-installed)."
+}
+
 detect_nvim_asset() {
   _da_os=$(uname -s)
   _da_arch=$(uname -m)
@@ -122,13 +135,14 @@ detect_nvim_asset() {
   esac
 }
 
-# 1. Verify we will not clobber an unrelated command
+# 1. Verify we will not clobber an unrelated command or program directory
 check_bin_ownership
+check_install_dir_ownership
 
 # 2. Prepare staging directory on the same filesystem as INSTALL_DIR
 mkdir -p "$DATA_HOME" "$BIN_DIR"
 TMP_ROOT=$(mktemp -d "$DATA_HOME/.neoquest-stage.XXXXXX")
-STAGE_DIR="$TMP_ROOT/neoquest"
+STAGE_DIR="$TMP_ROOT/release"
 mkdir -p "$STAGE_DIR"
 
 # 3. Download and extract NeoQuest game files
@@ -213,28 +227,41 @@ if [ "$NEED_BUNDLE" -eq 1 ]; then
   fi
 fi
 
-# 5. Verify the staged installation actually launches before swapping
+# 5. Verify the staged installation actually launches (including Arcade) before activating
 if ! "$STAGE_DIR/scripts/neoquest" --self-test >/dev/null 2>&1; then
   die "Staged NeoQuest failed launch verification; existing installation (if any) was not modified."
 fi
 
-# 6. Atomic swap with rollback on failure
-if [ -e "$INSTALL_DIR" ]; then
-  BACKUP_DIR="$TMP_ROOT/backup"
-  mv "$INSTALL_DIR" "$BACKUP_DIR" || die "Failed to back up existing installation."
+# 6. Crash-safe activation:
+#    - Publish complete new release under $INSTALL_DIR/releases/$REL_ID (previous release untouched).
+#    - Atomically swap $BIN_PATH symlink to the new release's launcher file via rename(2).
+#    - Only AFTER $BIN_PATH points to the new release, prune superseded releases.
+mkdir -p "$INSTALL_DIR/releases"
+if [ ! -f "$INSTALL_DIR/.neoquest-installed" ]; then
+  printf 'neoquest-installed\n' > "$INSTALL_DIR/.neoquest-installed"
 fi
 
-if ! mv "$STAGE_DIR" "$INSTALL_DIR"; then
-  if [ -n "$BACKUP_DIR" ] && [ -e "$BACKUP_DIR" ]; then
-    mv "$BACKUP_DIR" "$INSTALL_DIR" || true
-  fi
-  die "Failed to activate new NeoQuest installation."
-fi
+REL_ID="rel-$(date +%s)-$$"
+REL_DIR="$INSTALL_DIR/releases/$REL_ID"
+mv "$STAGE_DIR" "$REL_DIR" || die "Failed to publish staged NeoQuest release."
 
-# Atomic symlink update in BIN_DIR
 TMP_LINK="$BIN_DIR/.neoquest.link.$$"
-ln -s "$INSTALL_DIR/scripts/neoquest" "$TMP_LINK"
-mv -f "$TMP_LINK" "$BIN_PATH"
+ln -s "$REL_DIR/scripts/neoquest" "$TMP_LINK" || die "Failed to create launcher symlink."
+mv -f "$TMP_LINK" "$BIN_PATH" || die "Failed to activate launcher symlink."
+TMP_LINK=""
+
+# Prune older releases (never removing the newly active REL_DIR)
+for _old in "$INSTALL_DIR/releases"/*; do
+  if [ -d "$_old" ] && [ "$_old" != "$REL_DIR" ]; then
+    rm -rf "$_old" 2>/dev/null || true
+  fi
+done
+# Clean any legacy flat-layout directories left by earlier installer versions
+for _leg in lua plugin scripts nvim LICENSE; do
+  if [ -e "$INSTALL_DIR/$_leg" ]; then
+    rm -rf "${INSTALL_DIR:?}/$_leg" 2>/dev/null || true
+  fi
+done
 
 printf 'NeoQuest installed to %s\n' "$INSTALL_DIR"
 printf 'Command ready at %s\n' "$BIN_PATH"

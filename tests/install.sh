@@ -72,7 +72,7 @@ BAD_NVIM_SHA=$(sha256_file "$BAD_NVIM_TAR")
 # Create a minimal PATH directory that contains standard tools EXCEPT nvim
 NO_NVIM_BIN="$TEST_ROOT/no-nvim-bin"
 mkdir -p "$NO_NVIM_BIN"
-for tool in sh env cp mv rm mkdir mktemp tar chmod cat grep sed awk cut head printf ln readlink dirname basename uname sha256sum shasum; do
+for tool in sh env cp mv rm mkdir mktemp tar chmod cat grep sed awk cut head printf ln readlink dirname basename uname sha256sum shasum date find; do
   _tp=$(command -v "$tool" 2>/dev/null || true)
   if [ -n "$_tp" ]; then
     ln -sf "$_tp" "$NO_NVIM_BIN/$tool"
@@ -91,7 +91,8 @@ OUT1=$(env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   sh "$REPO_ROOT/install.sh") || fail "Test 1: fresh install without nvim failed"
 
 [ -x "$H1/.local/bin/neoquest" ] || fail "Test 1: command missing"
-[ -x "$H1/data/neoquest/nvim/bin/nvim" ] || fail "Test 1: bundled nvim missing"
+BUNDLED_NVIM=$(find "$H1/data/neoquest/releases" -path '*/nvim/bin/nvim' -type f | head -n 1)
+[ -n "$BUNDLED_NVIM" ] && [ -x "$BUNDLED_NVIM" ] || fail "Test 1: bundled nvim missing"
 printf '%s\n' "$OUT1" | grep -q 'export PATH=' || fail "Test 1: expected PATH instruction"
 
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
@@ -117,7 +118,8 @@ env HOME="$H2" XDG_DATA_HOME="$H2/data" \
   NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
   NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
   sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 2: install reusing system nvim failed"
-[ ! -e "$H2/data/neoquest/nvim" ] || fail "Test 2: should not bundle nvim when system nvim >= 0.9 exists"
+BUNDLED_H2=$(find "$H2/data/neoquest" -path '*/nvim/bin/nvim' -type f | head -n 1)
+[ -z "$BUNDLED_H2" ] || fail "Test 2: should not bundle nvim when system nvim >= 0.9 exists"
 env HOME="$H2" XDG_DATA_HOME="$H2/data" "$H2/.local/bin/neoquest" --self-test || fail "Test 2: self-test failed"
 printf 'PASS Test 2: reuse system nvim\n'
 
@@ -220,3 +222,130 @@ UOUT=$(env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
 grep -q '"xp":999' "$H1/data/nvim/neoquest_arcade.json" || fail "Test 9: save file contents altered!"
 printf '%s\n' "$UOUT" | grep -q 'neoquest_arcade.json' || fail "Test 9: uninstall did not print save location"
 printf 'PASS Test 9: uninstall removes program and keeps saves\n'
+
+# -------------------------------------------------------------------------
+# Test 10 (Finding 1): Refuse to touch unmarked existing $XDG_DATA_HOME/neoquest
+# -------------------------------------------------------------------------
+H10="$TEST_ROOT/home10"
+mkdir -p "$H10/data/neoquest"
+printf 'important unrelated user notes\n' > "$H10/data/neoquest/notes"
+OUT10=$(env HOME="$H10" XDG_DATA_HOME="$H10/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" 2>&1 || true)
+if [ -e "$H10/.local/bin/neoquest" ]; then
+  fail "Test 10: installer installed over unmarked existing program folder"
+fi
+[ -f "$H10/data/neoquest/notes" ] || fail "Test 10: unrelated notes file was deleted!"
+grep -q 'important unrelated user notes' "$H10/data/neoquest/notes" || fail "Test 10: notes file altered!"
+printf '%s\n' "$OUT10" | grep -qi 'marker\|exist\|refus' || fail "Test 10: missing clear refusal explanation: $OUT10"
+printf 'PASS Test 10 (F1): refuses unmarked existing program folder and preserves files\n'
+
+# -------------------------------------------------------------------------
+# Test 11 (Finding 2): TERM at EVERY swap step keeps old or new copy runnable
+# -------------------------------------------------------------------------
+H11="$TEST_ROOT/home11"
+mkdir -p "$H11"
+env HOME="$H11" XDG_DATA_HOME="$H11/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 11: initial install failed"
+
+for _step in mv_release ln_link mv_bin rm_old; do
+  HOOK_DIR="$TEST_ROOT/hooks_$_step"
+  mkdir -p "$HOOK_DIR"
+  case "$_step" in
+    mv_release)
+      cat > "$HOOK_DIR/mv" <<'EOF'
+#!/bin/sh
+/bin/mv "$@"
+_rc=$?
+case "$*" in *"/releases/"*|*"/backup"*) kill -TERM "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$HOOK_DIR/mv"
+      ;;
+    ln_link)
+      cat > "$HOOK_DIR/ln" <<'EOF'
+#!/bin/sh
+/bin/ln "$@"
+_rc=$?
+case "$*" in *".neoquest.link."*) kill -TERM "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$HOOK_DIR/ln"
+      ;;
+    mv_bin)
+      cat > "$HOOK_DIR/mv" <<'EOF'
+#!/bin/sh
+/bin/mv "$@"
+_rc=$?
+case "$*" in *"/.local/bin/neoquest"*) kill -TERM "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$HOOK_DIR/mv"
+      ;;
+    rm_old)
+      cat > "$HOOK_DIR/rm" <<'EOF'
+#!/bin/sh
+case "$*" in *"/releases/"*) /bin/rm "$@"; _rc=$?; kill -TERM "$PPID" 2>/dev/null || true; sleep 0.2; exit $_rc ;; esac
+exec /bin/rm "$@"
+EOF
+      chmod +x "$HOOK_DIR/rm"
+      ;;
+  esac
+
+  # Run update with TERM injected at this step (expected to be terminated or succeed if after swap)
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" PATH="$HOOK_DIR:$PATH" \
+    NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" \
+    sh "$REPO_ROOT/install.sh" >/dev/null 2>&1 || true
+
+  # Invariant: $BIN_PATH must NOT dangle, and --version + --self-test MUST succeed
+  [ -x "$H11/.local/bin/neoquest" ] || fail "Test 11 ($_step): neoquest command missing or dangling after TERM"
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --version >/dev/null \
+    || fail "Test 11 ($_step): --version failed after TERM"
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --self-test \
+    || fail "Test 11 ($_step): --self-test failed after TERM"
+
+  # A clean rerun must recover to v1 cleanly before the next step test
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" \
+    NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+    sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 11 ($_step): recovery rerun failed"
+done
+printf 'PASS Test 11 (F2): TERM at every swap step preserves a runnable copy\n'
+
+# -------------------------------------------------------------------------
+# Test 12 (Finding 3): --self-test exits non-zero on failure; bad package rejected
+# -------------------------------------------------------------------------
+BAD_PKG_STAGE="$TEST_ROOT/bad-pkg/neoquest.nvim-master"
+mkdir -p "$BAD_PKG_STAGE/scripts"
+cp -R "$REPO_ROOT/lua" "$BAD_PKG_STAGE/lua"
+rm -rf "$BAD_PKG_STAGE/lua/neoquest/arcade"
+cp -R "$REPO_ROOT/plugin" "$BAD_PKG_STAGE/plugin"
+cp "$REPO_ROOT/scripts/neoquest" "$BAD_PKG_STAGE/scripts/neoquest"
+chmod +x "$BAD_PKG_STAGE/scripts/neoquest"
+BAD_PKG_TAR="$TEST_ROOT/bad-pkg.tar.gz"
+tar -czf "$BAD_PKG_TAR" -C "$TEST_ROOT/bad-pkg" "neoquest.nvim-master"
+
+# Direct --self-test on broken checkout MUST exit non-zero
+if "$BAD_PKG_STAGE/scripts/neoquest" --self-test >/dev/null 2>&1; then
+  fail "Test 12: --self-test returned 0 on package missing arcade module"
+fi
+
+# Updating over working H11 with broken package MUST fail and keep H11 working
+if env HOME="$H11" XDG_DATA_HOME="$H11/data" \
+  NEOQUEST_SOURCE_URL="file://$BAD_PKG_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 12: installer accepted package missing arcade module"
+fi
+env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --self-test \
+  || fail "Test 12: working install broke after rejected bad package"
+printf 'PASS Test 12 (F3): --self-test exits non-zero and installer rejects broken package\n'
+
+# -------------------------------------------------------------------------
+# Test 13 (Hollow smoke save check): verify_save must fail non-zero on empty/incomplete save
+# -------------------------------------------------------------------------
+H13="$TEST_ROOT/home13"
+mkdir -p "$H13/data"
+if "$REPO_ROOT/scripts/arcade-smoke.sh" --verify-save "$H13" "$H13/data" >/dev/null 2>&1; then
+  fail "Test 13: smoke --verify-save returned 0 on empty save dir!"
+fi
+printf 'PASS Test 13 (hollow test fix): smoke save verification fails non-zero on empty save\n'
