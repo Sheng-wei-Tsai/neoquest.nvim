@@ -246,3 +246,281 @@ do
   reset_save(store)
   print('PASS Task 2: store (XP, streak, locks, 60-round cap, weak_spot, corrupt/newer, concurrent writes)')
 end
+
+-- =========================================================================
+-- Task 3: Battle rules and Chapter 1 drills tests
+-- =========================================================================
+do
+  local api = vim.api
+  local battle = require('neoquest.arcade.battle')
+  local drills = require('neoquest.arcade.drills')
+
+  -- Helper: parse key sequence string like "jjll" or "iok<Esc>" into key tokens
+  local function split_keys(seq)
+    local out, i = {}, 1
+    while i <= #seq do
+      if seq:sub(i, i) == '<' then
+        local close = seq:find('>', i, true)
+        assert(close, 'unclosed key token in ' .. seq)
+        out[#out + 1] = seq:sub(i, close)
+        i = close + 1
+      else
+        out[#out + 1] = seq:sub(i, i)
+        i = i + 1
+      end
+    end
+    return out
+  end
+
+  local function find_effect(effects, typ)
+    for _, e in ipairs(effects) do
+      if e.type == typ then return e end
+    end
+    return nil
+  end
+
+  -- 1) Ten crits in a row: damages 15,15,20,20,20,25,25,25,25,25; 30 HP no overkill -> 5 kills
+  do
+    local b = battle.new('lesson')
+    local expected_dmg = { 15, 15, 20, 20, 20, 25, 25, 25, 25, 25 }
+    local kills = 0
+    for i = 1, 10 do
+      battle.start_rep(b, 3)
+      local fx = battle.apply(b, { type = 'solve', keys = 3 })
+      local crit = find_effect(fx, 'crit')
+      assert(crit and crit.value == expected_dmg[i],
+        string.format('rep %d: expected crit %d, got %s', i, expected_dmg[i], vim.inspect(fx)))
+      if find_effect(fx, 'kill') then kills = kills + 1 end
+      if i == 10 then
+        assert(find_effect(fx, 'win'), 'expected win on rep 10')
+      end
+    end
+    assert(kills == 5 and b.kills == 5, 'expected 5 kills, got ' .. tostring(kills))
+  end
+
+  -- 2) Miss resets combo and costs 1 shield; 3rd miss in lesson emits refill and never lose
+  do
+    local b = battle.new('lesson')
+    battle.start_rep(b, 2)
+    battle.apply(b, { type = 'solve', keys = 2 })
+    battle.apply(b, { type = 'solve', keys = 2 })
+    assert(b.combo == 2)
+
+    -- 2 * par + 6 = 10 -> 11th key triggers miss
+    for miss_n = 1, 3 do
+      battle.start_rep(b, 2)
+      local fx
+      for k = 1, 11 do
+        fx = battle.apply(b, { type = 'key' })
+        if k < 11 then
+          assert(#fx == 0, 'unexpected effect before 2*par+7 at key ' .. k)
+        end
+      end
+      assert(find_effect(fx, 'miss'), 'expected miss on key 11')
+      assert(find_effect(fx, 'shield'), 'expected shield on miss')
+      assert(b.combo == 0, 'miss must reset combo')
+      assert(not find_effect(fx, 'lose'), 'lesson must never emit lose')
+      if miss_n == 3 then
+        assert(find_effect(fx, 'refill'), '3rd miss in lesson must emit refill')
+        assert(b.shield == 3, 'shield must refill to 3')
+      end
+    end
+  end
+
+  -- 3) Boss at 135 HP hit for 25 stops at 130 and emits phase; heals 1 shield capped at 3
+  do
+    local b = battle.new('boss', { 130, 65 })
+    b.enemy_hp = 135
+    b.combo = 5 -- next solve makes combo=6 -> crit=15+10=25
+    b.shield = 2
+    battle.start_rep(b, 3)
+    local fx = battle.apply(b, { type = 'solve', keys = 3 })
+    assert(b.enemy_hp == 130, 'boss HP must stop at 130, got ' .. tostring(b.enemy_hp))
+    local ph = find_effect(fx, 'phase')
+    assert(ph and ph.value == 2, 'expected phase 2 effect')
+    assert(b.shield == 3, 'phase change must heal 1 shield to 3')
+
+    -- Cap at 3 when already at 3
+    b.enemy_hp = 70
+    b.shield = 3
+    battle.start_rep(b, 3)
+    local fx2 = battle.apply(b, { type = 'solve', keys = 3 })
+    assert(b.enemy_hp == 65, 'boss HP must stop at 65')
+    assert(find_effect(fx2, 'phase'), 'expected phase 3 effect')
+    assert(b.shield == 3, 'shield must stay capped at 3')
+  end
+
+  -- 4) Boss charge emits shield at exactly par + 8 unsolved keys, then restarts; 0 shield emits lose
+  do
+    local b = battle.new('boss', { 130, 65 })
+    battle.start_rep(b, 3) -- charge fires at 11
+    for cycle = 1, 3 do
+      local fx
+      for k = 1, 11 do
+        fx = battle.apply(b, { type = 'key' })
+        if k < 11 then
+          assert(#fx == 0, 'boss charge fired early at key ' .. k)
+        end
+      end
+      assert(find_effect(fx, 'shield'), 'boss charge must emit shield at par + 8')
+      if cycle < 3 then
+        assert(not find_effect(fx, 'lose'), 'boss should not lose before 0 shield')
+      else
+        assert(find_effect(fx, 'lose'), 'boss must emit lose at 0 shield')
+      end
+    end
+  end
+
+  -- Helper: run keys in a real scratch Neovim buffer and check goal
+  local scratch_buf = api.nvim_create_buf(false, true)
+  local scratch_win = api.nvim_get_current_win()
+  api.nvim_win_set_buf(scratch_win, scratch_buf)
+
+  local function is_goal_met(rep, buf, win)
+    local mode = api.nvim_get_mode().mode
+    if mode ~= (rep.mode or 'n') then return false end
+    if rep.goal.cursor then
+      local cur = api.nvim_win_get_cursor(win)
+      if cur[1] ~= rep.goal.cursor[1] or cur[2] ~= rep.goal.cursor[2] then
+        return false
+      end
+    end
+    if rep.goal.lines then
+      local cur_lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+      if #cur_lines ~= #rep.goal.lines then return false end
+      for i = 1, #cur_lines do
+        if cur_lines[i] ~= rep.goal.lines[i] then return false end
+      end
+    end
+    return true
+  end
+
+  local function run_solution_in_nvim(rep)
+    api.nvim_buf_set_lines(scratch_buf, 0, -1, false, rep.lines)
+    api.nvim_win_set_cursor(scratch_win, rep.cursor)
+    -- Ensure Normal mode
+    api.nvim_feedkeys(api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
+    assert(not is_goal_met(rep, scratch_buf, scratch_win),
+      'start state already satisfies goal! ' .. vim.inspect(rep))
+
+    local tokens = split_keys(rep.solution)
+    assert(#tokens == rep.par,
+      string.format('solution %q has %d keys != par %d', rep.solution, #tokens, rep.par))
+
+    local raw = api.nvim_replace_termcodes(rep.solution, true, false, true)
+    api.nvim_feedkeys(raw, 'nx', false)
+    assert(is_goal_met(rep, scratch_buf, scratch_win),
+      string.format('solution %q did not reach goal! cur=%s lines=%s expected=%s',
+        rep.solution,
+        vim.inspect(api.nvim_win_get_cursor(scratch_win)),
+        vim.inspect(api.nvim_buf_get_lines(scratch_buf, 0, -1, false)),
+        vim.inspect(rep.goal)))
+  end
+
+  -- Helper: BFS over real Neovim Normal-mode motions up to max_depth
+  local function bfs_shortest_motion(rep, allowed_keys, max_depth)
+    if max_depth <= 0 then return nil end
+    api.nvim_buf_set_lines(scratch_buf, 0, -1, false, rep.lines)
+    local target_r, target_c = rep.goal.cursor[1], rep.goal.cursor[2]
+    local start_key = rep.cursor[1] .. ':' .. rep.cursor[2]
+    local visited = { [start_key] = true }
+    local queue = { { r = rep.cursor[1], c = rep.cursor[2], d = 0, path = '' } }
+    local head = 1
+
+    while head <= #queue do
+      local node = queue[head]
+      head = head + 1
+      if node.d < max_depth then
+        for _, k in ipairs(allowed_keys) do
+          api.nvim_win_set_cursor(scratch_win, { node.r, node.c })
+          api.nvim_feedkeys(k, 'nx', false)
+          local nxt = api.nvim_win_get_cursor(scratch_win)
+          if nxt[1] == target_r and nxt[2] == target_c then
+            return node.path .. k
+          end
+          local nk = nxt[1] .. ':' .. nxt[2]
+          if not visited[nk] then
+            visited[nk] = true
+            queue[#queue + 1] = { r = nxt[1], c = nxt[2], d = node.d + 1, path = node.path .. k }
+          end
+        end
+      end
+    end
+    return nil
+  end
+
+  -- 5) Lesson 1.1 reps 1-3 only need 'j'; rep 1 has par 1
+  for seed = 1, 20 do
+    local r1 = drills.rep('1.1', 1, seed)
+    assert(r1.par == 1 and r1.solution == 'j', '1.1 rep 1 must have par=1 and solution=j')
+    for n = 1, 3 do
+      local rn = drills.rep('1.1', n, seed)
+      assert(rn.solution:match('^j+$'), '1.1 reps 1-3 must only need j, got ' .. rn.solution)
+    end
+  end
+
+  -- 6) Lesson metadata: 5 lessons, goal_seconds > 0, goal_keys == sum of 10 pars
+  assert(#drills.lessons == 5, 'expected 5 lessons')
+  for _, lesson in ipairs(drills.lessons) do
+    assert(lesson.goal_seconds and lesson.goal_seconds > 0, lesson.id .. ' missing goal_seconds')
+    local sum_par = 0
+    for n = 1, 10 do
+      sum_par = sum_par + drills.rep(lesson.id, n, 1).par
+    end
+    assert(lesson.goal_keys == sum_par,
+      string.format('%s goal_keys=%s != sum_par=%d', lesson.id, tostring(lesson.goal_keys), sum_par))
+  end
+
+  -- 7) 200 seeds of every lesson and boss phase: official solution works in real Neovim
+  --    AND BFS over movement reps proves no shorter solution exists using keys taught so far.
+  local taught_by_source = {
+    ['1.1'] = { 'j', 'k' },
+    ['1.2'] = { 'j', 'k', 'h', 'l' },
+    ['1.4'] = { 'j', 'k', 'h', 'l', 'w', 'b' },
+    ['1.5'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+    ['boss1.1'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+    ['boss1.2'] = { 'j', 'k', 'h', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
+  }
+
+  local sources = { '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1.1', 'boss1.2', 'boss1.3' }
+  for _, src in ipairs(sources) do
+    for seed = 1, 200 do
+      local n = ((seed - 1) % 10) + 1
+      local rep = drills.rep(src, n, seed)
+      assert(rep.coach and #rep.coach > 0, src .. ' missing coach')
+      assert(rep.skill and #rep.skill > 0, src .. ' missing skill')
+      run_solution_in_nvim(rep)
+
+      -- BFS check on movement reps across all 200 seeds
+      if taught_by_source[src] and rep.goal.cursor then
+        local shorter = bfs_shortest_motion(rep, taught_by_source[src], rep.par - 1)
+        assert(shorter == nil,
+          string.format('%s n=%d seed=%d: found shorter %q < par %d (sol=%q)',
+            src, n, seed, tostring(shorter), rep.par, rep.solution))
+      end
+    end
+  end
+
+  -- 8) Boss phase weak-spot verification:
+  --    Phase 1: w/b/e/W/B/E alone cannot solve in <= par keys; requires h/j/k/l
+  --    Phase 2: h/j/k/l alone cannot solve in <= par keys; requires w/b/e
+  --    Phase 3: requires i and <Esc> (goal.lines differs from start lines)
+  for seed = 1, 20 do
+    local p1 = drills.rep('boss1.1', ((seed - 1) % 10) + 1, seed)
+    assert(p1.solution:match('^[hjkl]+$'), 'boss1.1 solution must use hjkl: ' .. p1.solution)
+    local alt1 = bfs_shortest_motion(p1, { 'w', 'b', 'e', 'W', 'B', 'E' }, p1.par)
+    assert(alt1 == nil, 'boss1.1 solved without hjkl: ' .. tostring(alt1))
+
+    local p2 = drills.rep('boss1.2', ((seed - 1) % 10) + 1, seed)
+    assert(p2.solution:match('[wbe]'), 'boss1.2 solution must use w/b/e: ' .. p2.solution)
+    local alt2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l' }, p2.par)
+    assert(alt2 == nil, 'boss1.2 solved with only hjkl in <= par: ' .. tostring(alt2))
+
+    local p3 = drills.rep('boss1.3', ((seed - 1) % 10) + 1, seed)
+    assert(p3.goal.lines ~= nil, 'boss1.3 must be a text edit goal')
+    assert(p3.solution:find('i', 1, true) and p3.solution:find('<Esc>', 1, true),
+      'boss1.3 solution must use i and <Esc>: ' .. p3.solution)
+  end
+
+  print('PASS Task 3: battle rules, 200-seed real Neovim solutions, BFS optimality & boss phases')
+end
