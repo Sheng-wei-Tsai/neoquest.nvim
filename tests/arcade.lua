@@ -27,6 +27,7 @@ end
 local function reset_save(store)
   local p = store.path()
   pcall(uv.fs_unlink, p)
+  pcall(uv.fs_unlink, p .. '.lock/owner')
   pcall(uv.fs_rmdir, p .. '.lock')
 end
 
@@ -245,6 +246,118 @@ do
 
   reset_save(store)
   print('PASS Task 2: store (XP, streak, locks, 60-round cap, weak_spot, corrupt/newer, concurrent writes)')
+
+  -- =========================================================================
+  -- Regression tests for QA Findings 4, 5, 6 (store safety, timeouts, locking)
+  -- =========================================================================
+  do
+    -- Finding 5: nested invalid fields (crits="bad", kills="bad", day=123, etc.) -> corrupt & untouched
+    reset_save(store)
+    local _, ok_seed = store.update(function(s)
+      store.record_round(s, {
+        lesson = '1.1', ms = 10000, keys = 25, crits = 10, kills = 5,
+        reps = { { skill = 'j', ok = true } }, day = '2026-02-10',
+      })
+    end)
+    assert(ok_seed, 'F5 seed write failed')
+    local valid_raw = read_bytes(store.path())
+    local nested_bad = {
+      { label = 'nested string crits', raw = valid_raw:gsub('"crits":10', '"crits":"bad"') },
+      { label = 'nested string kills', raw = valid_raw:gsub('"kills":5', '"kills":"bad"') },
+      { label = 'nested numeric day', raw = valid_raw:gsub('"day":"2026%-02%-10"', '"day":12345') },
+      { label = 'nested non-bool skill', raw = valid_raw:gsub('%[true%]', '["yes"]') },
+    }
+    for _, tc in ipairs(nested_bad) do
+      assert(tc.raw ~= valid_raw, 'F5 mutation did not apply for ' .. tc.label)
+      write_bytes(store.path(), tc.raw)
+      local _, lerr = store.load()
+      assert(lerr == 'corrupt', 'F5 ' .. tc.label .. ': expected corrupt, got ' .. tostring(lerr))
+      local _, uok = store.update(function(s)
+        store.record_round(s, { lesson = '1.1', ms = 5000, keys = 20, crits = 1, kills = 1, reps = {}, day = '2026-02-10' })
+      end)
+      assert(uok == false, 'F5 ' .. tc.label .. ': update must return false')
+      assert(read_bytes(store.path()) == tc.raw, 'F5 ' .. tc.label .. ': bytes were modified!')
+    end
+    reset_save(store)
+
+    -- Finding 4: read-only save dir fails immediately (< 1s) without hanging
+    local save_dir = fn.fnamemodify(store.path(), ':h')
+    if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
+    assert(uv.fs_chmod(save_dir, tonumber('555', 8)), 'chmod 555 failed')
+    local t0 = uv.hrtime()
+    local _, ro_ok, ro_err = store.update(function(s)
+      s.settings.motion = false
+    end)
+    local elapsed_ms = (uv.hrtime() - t0) / 1e6
+    uv.fs_chmod(save_dir, tonumber('755', 8))
+    assert(ro_ok == false, 'F4: read-only dir must return ok=false')
+    assert(elapsed_ms < 500, string.format('F4: permission failure took %.1f ms (expected immediate < 500ms)', elapsed_ms))
+    assert(ro_err ~= nil, 'F4: expected error reason on permission failure')
+
+    -- Finding 6: live lock owner is NEVER evicted; dead owner is immediately reclaimed
+    reset_save(store)
+    local holder_lua = [[
+      vim.opt.runtimepath:prepend(vim.fn.getcwd())
+      local store = require('neoquest.arcade.store')
+      local uv = vim.uv or vim.loop
+      local _, ok = store.update(function(s)
+        uv.sleep(1500)
+        store.record_round(s, {
+          lesson = '1.1', ms = 9000, keys = 25, crits = 5, kills = 2,
+          reps = {}, day = '2026-02-11',
+        })
+      end)
+      assert(ok, 'holder update failed')
+    ]]
+    local holder_path = vim.env.NQ_TEST_HOME .. '/holder.lua'
+    write_bytes(holder_path, holder_lua)
+    local holder_done, holder_rc = false, -1
+    fn.jobstart({ 'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
+      env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
+      on_exit = function(_, rc) holder_done, holder_rc = true, rc end,
+    })
+    -- Wait for holder to acquire the lock directory
+    local lock_seen = vim.wait(2000, function() return uv.fs_stat(store.path() .. '.lock') ~= nil end, 10)
+    assert(lock_seen, 'F6: holder did not create lock')
+
+    -- Contender arrives while holder (alive PID) is sleeping inside lock:
+    -- Must NOT evict holder, and must give up within <= 1.2s returning ok=false
+    local ct0 = uv.hrtime()
+    local _, cont_ok = store.update(function(s)
+      store.record_round(s, {
+        lesson = '1.2', ms = 8000, keys = 20, crits = 0, kills = 0,
+        reps = {}, day = '2026-02-11',
+      })
+    end)
+    local cont_ms = (uv.hrtime() - ct0) / 1e6
+    assert(cont_ok == false, 'F6: contender must NOT evict live lock owner')
+    assert(cont_ms <= 1200, string.format('F4/F6: contender waited %.1f ms (> 1.2s bound)', cont_ms))
+
+    assert(vim.wait(4000, function() return holder_done end, 20), 'F6: holder did not finish')
+    assert(holder_rc == 0, 'F6: holder exited ' .. tostring(holder_rc))
+    local after_holder = store.load()
+    assert(after_holder.lessons['1.1'] and after_holder.lessons['1.1'].clears == 1,
+      'F6: holder write must survive intact')
+    assert(after_holder.lessons['1.2'] == nil, 'F6: timed-out contender must not have written')
+
+    -- Dead PID lock is reclaimed promptly
+    local lock_dir = store.path() .. '.lock'
+    assert(uv.fs_mkdir(lock_dir, 448))
+    write_bytes(lock_dir .. '/owner', '999999:dead-token')
+    local dt0 = uv.hrtime()
+    local _, dead_ok = store.update(function(s)
+      store.record_round(s, {
+        lesson = '1.2', ms = 8000, keys = 20, crits = 1, kills = 1,
+        reps = {}, day = '2026-02-11',
+      })
+    end)
+    local dead_ms = (uv.hrtime() - dt0) / 1e6
+    assert(dead_ok == true, 'F6: dead PID lock must be reclaimed')
+    assert(dead_ms < 500, string.format('F6: dead lock recovery took %.1f ms', dead_ms))
+
+    reset_save(store)
+    print('PASS F4-F6: read-only fast fail, strict nested validation, live-owner PID locking')
+  end
 end
 
 -- =========================================================================
@@ -1014,6 +1127,25 @@ do
       if c == 'arcade' then has_arcade = true end
     end
     assert(has_arcade, ':NeoQuest completion must include arcade')
+  end
+
+  -- 6) Finding 4 UI check: read-only save dir on Dashboard shows "not saved" and quits immediately
+  do
+    reset_save(store)
+    local save_dir = fn.fnamemodify(store.path(), ':h')
+    if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
+    assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+    vim.o.columns, vim.o.lines = 100, 30
+    home.open({ instant = true })
+    local t0 = uv.hrtime()
+    feed('m')
+    local dt = (uv.hrtime() - t0) / 1e6
+    local txt = buf_text()
+    feed('q')
+    uv.fs_chmod(save_dir, tonumber('755', 8))
+    assert(dt < 500, string.format('F4 UI: m on read-only dir took %.1f ms', dt))
+    assert(txt:lower():find('not saved', 1, true), 'F4 UI: Dashboard must show "not saved" on read-only dir:\n' .. txt)
+    assert(not home.is_open(), 'F4 UI: Dashboard must stay responsive and close on q')
   end
 
   reset_save(store)

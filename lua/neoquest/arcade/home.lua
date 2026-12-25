@@ -699,16 +699,24 @@ function M.open(opts)
       end
     end
     s.state.settings.graphics = next_g
-    store.update(function(st2) st2.settings.graphics = next_g end)
-    s.flash_msg = 'Graphics mode set to: ' .. next_g
+    local _, ok = store.update(function(st2) st2.settings.graphics = next_g end)
+    if ok then
+      s.flash_msg = 'Graphics mode set to: ' .. next_g
+    else
+      s.flash_msg = 'Graphics: ' .. next_g .. ' (not saved: save folder unavailable)'
+    end
     render(s)
   end)
 
   map('m', function()
     local next_m = not (s.state.settings.motion ~= false)
     s.state.settings.motion = next_m
-    store.update(function(st2) st2.settings.motion = next_m end)
-    s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF')
+    local _, ok = store.update(function(st2) st2.settings.motion = next_m end)
+    if ok then
+      s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF')
+    else
+      s.flash_msg = 'Motion: ' .. (next_m and 'ON' or 'OFF') .. ' (not saved: save folder unavailable)'
+    end
     render(s)
   end)
 

@@ -271,7 +271,10 @@ local function render_bg(s)
         set_row(mid + 2, string.format('    Shield remaining : %s (%d/3)', shield_str(r.shield or 0, 3, ascii), r.shield or 0), 'NeoQuestArcadeAccent')
         set_row(mid + 3, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
         set_row(mid + 4, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
-        set_row(mid + 6, '    [Enter / q] Return Home    [r] Rematch', 'NeoQuestArcadeKey')
+        if r.not_saved then
+          set_row(mid + 5, '    Warning          : not saved (save folder unavailable)', 'NeoQuestArcadeWarn')
+        end
+        set_row(mid + 7, '    [Enter / q] Return Home    [r] Rematch', 'NeoQuestArcadeKey')
       else
         set_row(mid,     '    DEFEATED! Shield shattered — no XP lost.', 'NeoQuestArcadeErr')
         set_row(mid + 2, string.format('    Boss HP left     : %d / %d (Phase %d/3)', s.battle.enemy_hp, s.battle.enemy_max_hp, s.battle.phase), 'NeoQuestArcadeWarn')
@@ -284,7 +287,10 @@ local function render_bg(s)
       set_row(mid + 3, string.format('    Keystrokes       : %d  (Par %d)', r.keys or 0, s.total_par or 0), 'NeoQuestArcadeTitle')
       set_row(mid + 4, string.format('    Crits            : %d / 10   Defeated: %d', r.crits or 0, r.kills or 0), 'NeoQuestArcadeAccent')
       set_row(mid + 5, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
-      set_row(mid + 7, '    [Enter / q] Continue    [r] Replay Round', 'NeoQuestArcadeKey')
+      if r.not_saved then
+        set_row(mid + 6, '    Warning          : not saved (save folder unavailable)', 'NeoQuestArcadeWarn')
+      end
+      set_row(mid + 8, '    [Enter / q] Continue    [r] Replay Round', 'NeoQuestArcadeKey')
     end
     set_rule(rows, bl, br)
   else
@@ -585,7 +591,7 @@ show_result_card = function(s, result)
         })
       end)
       if not ok then
-        -- Still compute XP display if save was corrupt/read-only
+        result.not_saved = true
         xp_gain = result.won and 200 or 0
       end
     else
@@ -600,6 +606,7 @@ show_result_card = function(s, result)
         })
       end)
       if not ok then
+        result.not_saved = true
         xp_gain = 50 + 5 * (result.crits or 0) + 5 * (result.kills or 0)
       end
     end
