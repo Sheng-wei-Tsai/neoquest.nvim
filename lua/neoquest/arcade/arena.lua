@@ -7,10 +7,18 @@ local uv = vim.uv or vim.loop
 local battle = require('neoquest.arcade.battle')
 local drills = require('neoquest.arcade.drills')
 local store = require('neoquest.arcade.store')
+local canvas = require('neoquest.arcade.canvas')
+local session = require('neoquest.arcade.session')
 
 local KEY_NS = api.nvim_create_namespace('neoquest_arcade_keys')
 local BG_NS = api.nvim_create_namespace('neoquest_arcade_bg')
 local EDIT_NS = api.nvim_create_namespace('neoquest_arcade_edit')
+
+local REPEAT_GAP_MS = 135
+
+local function now_ms()
+  return uv.hrtime() / 1e6
+end
 
 local ENEMIES = {
   { name = 'Cursor Slime', art = { '  .--.  ', ' ( o_o) ', '  `~~`  ' } },
@@ -29,27 +37,32 @@ local BOSS_ART = {
 
 local active = nil
 
-local function no_color_enabled()
-  local v = vim.env.NO_COLOR
-  return v ~= nil and v ~= ''
+local function mode_display()
+  local m = api.nvim_get_mode().mode
+  local c = m:sub(1, 1)
+  if c == 'n' then
+    if m:sub(1, 2) == 'no' then return 'OP-PENDING', 'o' end
+    return 'NORMAL', 'n'
+  elseif c == 'i' then
+    return 'INSERT', 'i'
+  elseif m == 'v' then
+    return 'VISUAL', 'v'
+  elseif m == 'V' then
+    return 'V-LINE', 'v'
+  elseif c == '\22' then
+    return 'V-BLOCK', 'v'
+  elseif c == 'R' then
+    return 'REPLACE', 'r'
+  elseif c == 's' or c == 'S' or c == '\19' then
+    return 'SELECT', 's'
+  elseif c == 'c' then
+    return 'COMMAND', 'c'
+  end
+  return m:upper(), c
 end
 
-local function use_ascii(settings)
-  local g = vim.env.NEOQUEST_GRAPHICS
-  if g == 'ascii' then return true end
-  if g == 'full' or g == '256' then return false end
-  if settings and settings.graphics == 'ascii' then return true end
-  if settings and (settings.graphics == 'full' or settings.graphics == '256') then return false end
-  local term = vim.env.TERM or ''
-  if term == 'linux' or term == 'dumb' then return true end
-  local enc = (vim.o.encoding or ''):lower()
-  local lang = ((vim.env.LC_ALL or vim.env.LC_CTYPE or vim.env.LANG or '')):lower()
-  if enc ~= 'utf-8' and not lang:find('utf%-?8') then return true end
-  return false
-end
-
-local function setup_highlights()
-  if no_color_enabled() then
+local function setup_highlights(colour)
+  if colour == false then
     local mono = {
       NeoQuestArcadeBorder = {},
       NeoQuestArcadeTitle  = { bold = true },
@@ -154,6 +167,9 @@ local function cleanup(s, result)
     s.augroup = nil
   end
 
+  -- Stop any active macro recording before tearing down windows
+  session.stop_recording()
+
   close_win_safe(s.edit_win)
   close_win_safe(s.bg_win)
   s.edit_win = nil
@@ -165,9 +181,6 @@ local function cleanup(s, result)
   s.edit_buf = nil
   s.result_buf = nil
   s.bg_buf = nil
-
-  pcall(function() vim.o.mouse = s.orig_mouse end)
-  pcall(function() vim.o.showmode = s.orig_showmode end)
 
   if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
     pcall(api.nvim_set_current_win, s.orig_win)
@@ -181,6 +194,7 @@ local function cleanup(s, result)
     s.on_exit = nil
     cb(result)
   end
+  session.leave()
 end
 
 local function is_goal_met(rep, buf, win)
@@ -323,16 +337,17 @@ local function render_bg(s)
     set_row(4, string.format('  %-12s  %s%s', art[1], enemy_name, fx_badge), s.fx_hl or hp_hl)
     set_row(5, string.format('  %-12s  HP %3d/%-3d %s', art[2], b.enemy_hp, b.enemy_max_hp, hp_bar), hp_hl)
 
+    local mode_label, mode_kind = mode_display()
     if s.kind == 'boss' then
       local ch_bar = bar_str(b.charge_keys, b.charge_limit, 16, ascii)
-      set_row(6, string.format('  %-12s  Charge %s %d/%d  (Weak: %s)',
-        art[3], ch_bar, b.charge_keys, b.charge_limit, drills.boss.phase_skills[b.phase].label),
+      set_row(6, string.format('  %-12s  Charge %s %d/%d  Mode: [%s]  Weak: %s',
+        art[3], ch_bar, b.charge_keys, b.charge_limit, mode_label, drills.boss.phase_skills[b.phase].label),
         b.charge_keys >= (b.charge_limit - 3) and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeAccent')
     else
-      local mode_name = api.nvim_get_mode().mode == 'i' and 'INSERT' or 'NORMAL'
       local par_n = rep and rep.par or 1
       set_row(6, string.format('  %-12s  Mode: [%s]   Par: %d %s for CRIT',
-        art[3], mode_name, par_n, par_n == 1 and 'key' or 'keys'), 'NeoQuestArcadeDim')
+        art[3], mode_label, par_n, par_n == 1 and 'key' or 'keys'),
+        mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
     end
     set_rule(7, ml, mr)
 
@@ -360,9 +375,25 @@ local function render_bg(s)
     end
 
     set_rule(rows - 3, ml, mr)
+    local is_edit_rep = rep and rep.goal and rep.goal.lines ~= nil
+    local wrong_mode = (mode_kind ~= 'n') and not (mode_kind == 'i' and is_edit_rep)
     local coach_msg
+    local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
       coach_msg = '  ' .. s.flash_msg
+      coach_hl = 'NeoQuestArcadeWarn'
+    elseif wrong_mode then
+      coach_msg = string.format('  Coach: Press <Esc> to leave %s mode first! (%s)', mode_label, rep and rep.coach or '')
+      coach_hl = 'NeoQuestArcadeWarn'
+    elseif mode_kind == 'i' and is_edit_rep then
+      -- Check if text already matches wanted lines while still in Insert mode
+      local cur_lines = (s.edit_buf and api.nvim_buf_is_valid(s.edit_buf)) and api.nvim_buf_get_lines(s.edit_buf, 0, -1, false) or {}
+      if vim.deep_equal(cur_lines, rep.goal.lines) then
+        coach_msg = '  Coach: Text matches! Press <Esc> to return to Normal mode and strike!'
+        coach_hl = 'NeoQuestArcadeWarn'
+      else
+        coach_msg = '  Coach: ' .. (rep and rep.coach or '')
+      end
     elseif s.show_solution and rep then
       coach_msg = '  Solution: ' .. rep.solution .. '   (' .. rep.coach .. ')'
     elseif rep then
@@ -370,11 +401,19 @@ local function render_bg(s)
     else
       coach_msg = ''
     end
-    set_row(rows - 2, coach_msg, s.flash_msg and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeGood')
+    set_row(rows - 2, coach_msg, coach_hl)
 
-    local mode_badge = api.nvim_get_mode().mode == 'i' and '[INSERT - press <Esc> for Normal]' or '[NORMAL]'
-    local footer = string.format('  %s   [?] Solution   [Q / :q] Leave', mode_badge)
-    set_row(rows - 1, footer, 'NeoQuestArcadeDim')
+    local footer
+    if mode_kind == 'n' then
+      footer = '  [NORMAL]   [?] Solution   [Q / :q] Leave'
+    elseif mode_kind == 'i' then
+      footer = '  [INSERT]   [<Esc>] Return to Normal mode'
+    elseif mode_kind == 'v' then
+      footer = string.format('  [%s]   [<Esc>] Normal mode   [Q] Leave', mode_label)
+    else
+      footer = string.format('  [%s]   [<Esc>] Return to Normal mode', mode_label)
+    end
+    set_row(rows - 1, footer, mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
   end
 
@@ -406,6 +445,12 @@ local function layout_windows(s)
 
   if s.edit_win and api.nvim_win_is_valid(s.edit_win) then
     if s.too_small or s.showing_result then
+      if s.too_small and s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
+        if api.nvim_get_mode().mode ~= 'n' then
+          pcall(vim.cmd, 'stopinsert')
+        end
+        vim.bo[s.edit_buf].modifiable = false
+      end
       api.nvim_win_set_config(s.edit_win, {
         relative = 'editor',
         row = math.max(1, rows - 2),
@@ -415,6 +460,9 @@ local function layout_windows(s)
         border = 'none',
       })
     else
+      if s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
+        vim.bo[s.edit_buf].modifiable = true
+      end
       local rep = s.rep
       local is_edit = rep and rep.goal and rep.goal.lines ~= nil
       local avail_h = math.max(4, rows - 13)
@@ -488,11 +536,13 @@ local function attach_edit_keymaps(s, buf)
     cleanup(s, nil)
   end
 
-  -- Quit commands in Normal mode
+  -- Quit commands in Normal and Visual modes (no E354 in Visual)
   map('n', 'Q', quit_mid)
+  map('x', 'Q', quit_mid)
   map('n', 'ZZ', quit_mid)
   map('n', 'ZQ', quit_mid)
   map('n', '<C-c>', quit_mid)
+  map('x', '<C-c>', quit_mid)
 
   -- In Insert mode, <C-c> acts like <Esc> so ModeChanged & goal checks run cleanly
   map('i', '<C-c>', '<Esc>', { remap = false })
@@ -505,16 +555,21 @@ local function attach_edit_keymaps(s, buf)
     render_bg(s)
   end)
 
-  -- Disable arrow keys & name the Vim key instead (no shield penalty)
+  -- Disable arrow keys & name the Vim key instead (saying Esc first outside Normal mode)
   local arrows = {
-    ['<Up>']    = 'Arrows disabled! Use k to move up.',
-    ['<Down>']  = 'Arrows disabled! Use j to move down.',
-    ['<Left>']  = 'Arrows disabled! Use h to move left.',
-    ['<Right>'] = 'Arrows disabled! Use l to move right.',
+    ['<Up>']    = { key = 'k', dir = 'up' },
+    ['<Down>']  = { key = 'j', dir = 'down' },
+    ['<Left>']  = { key = 'h', dir = 'left' },
+    ['<Right>'] = { key = 'l', dir = 'right' },
   }
-  for key, msg in pairs(arrows) do
-    map({ 'n', 'i' }, key, function()
-      s.flash_msg = msg
+  for key, info in pairs(arrows) do
+    map({ 'n', 'i', 'x' }, key, function()
+      local _, mk = mode_display()
+      if mk ~= 'n' then
+        s.flash_msg = string.format('Arrows disabled! Press <Esc> first, then use %s to move %s.', info.key, info.dir)
+      else
+        s.flash_msg = string.format('Arrows disabled! Use %s to move %s.', info.key, info.dir)
+      end
       render_bg(s)
     end)
   end
@@ -715,7 +770,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
   end
 
   if finished_win or finished_lose then
-    local elapsed_ms = math.max(1, uv.now() - s.start_ms)
+    local elapsed_ms = math.max(1, math.floor(now_ms() - s.start_ms))
     local result = {
       id = s.id,
       lesson = s.record_lesson,
@@ -801,6 +856,11 @@ local function solve_current_rep(s, from_on_key)
   local had_miss = s.rep_had_miss
   s.pending_keys = 0
   s.transitioning = true
+  -- Suppress sustained repeats of the solving key until a ~135ms gap or a different key
+  if s.last_counted_key then
+    s.suppress_key = s.last_counted_key
+    s.suppress_until = now_ms() + REPEAT_GAP_MS
+  end
 
   local function finish_solve()
     if s.closing or s.showing_result then return end
@@ -863,6 +923,7 @@ function M.play(id, opts)
   end
 
   local st = store.load()
+  local gfx_mode, colour = canvas.mode(st.settings)
   local kind = (id == 'boss1') and 'boss' or 'lesson'
   local record_lesson = opts.record_lesson
   local title
@@ -879,6 +940,8 @@ function M.play(id, opts)
     title = 'Weak Spot: ' .. sk
   end
 
+  session.enter()
+
   local s = {
     id = id,
     kind = kind,
@@ -886,14 +949,13 @@ function M.play(id, opts)
     record_lesson = record_lesson,
     seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
     on_exit = opts.on_exit,
-    ascii = use_ascii(st.settings),
+    ascii = (gfx_mode == 'ascii'),
+    colour = colour,
     motion = st.settings.motion ~= false,
     battle = battle.new(kind, kind == 'boss' and drills.boss.phases or nil),
     orig_win = api.nvim_get_current_win(),
     orig_buf = api.nvim_get_current_buf(),
-    orig_mouse = vim.o.mouse,
-    orig_showmode = vim.o.showmode,
-    start_ms = uv.now(),
+    start_ms = now_ms(),
     rep_index = 1,
     rep_keys = 0,
     pending_keys = 0,
@@ -901,6 +963,9 @@ function M.play(id, opts)
     total_par = 0,
     rep_records = {},
     rep_had_miss = false,
+    last_counted_key = nil,
+    suppress_key = nil,
+    suppress_until = 0,
     too_small = false,
     showing_result = false,
     closing = false,
@@ -911,9 +976,7 @@ function M.play(id, opts)
   }
 
   local ok_init, init_err = pcall(function()
-    setup_highlights()
-    vim.o.mouse = ''
-    vim.o.showmode = false
+    setup_highlights(colour)
 
     local bg_buf = api.nvim_create_buf(false, true)
     vim.bo[bg_buf].buftype = 'nofile'
@@ -961,11 +1024,11 @@ function M.play(id, opts)
 
     s.augroup = api.nvim_create_augroup('NeoQuestArcadeArena', { clear = true })
 
-    api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'TextChanged', 'TextChangedI', 'ModeChanged' }, {
+    api.nvim_create_autocmd({ 'CursorMoved', 'CursorMovedI', 'TextChanged', 'TextChangedI', 'ModeChanged', 'InsertEnter', 'InsertLeave' }, {
       group = s.augroup,
       callback = function(ev)
         if s.closing or s.transitioning or s.showing_result then return end
-        if ev.buf == s.edit_buf then
+        if ev.buf == s.edit_buf or ev.event == 'ModeChanged' then
           check_progress(s)
         end
       end,
@@ -991,29 +1054,69 @@ function M.play(id, opts)
     })
 
     vim.on_key(function(key, typed)
-      if s.closing or s.draining or s.showing_result or s.too_small then
+      if s.closing or s.draining or s.showing_result then
         return
       end
+      -- Neovim 0.9 has no `typed` argument; use `typed` when present and non-empty, else `key`.
+      local raw = (type(typed) == 'string' and #typed > 0) and typed or key
+      local mode = api.nvim_get_mode().mode
+
+      if s.too_small then
+        -- While resize pause is active, only allow quit keys (Q, :, <C-c>, command-line)
+        if mode:sub(1, 1) == 'c' or raw == 'Q' or raw == ':' or raw == '\3' then
+          return
+        end
+        return ''
+      end
+
       if s.transitioning then
+        if s.suppress_key and raw == s.suppress_key then
+          s.suppress_until = now_ms() + REPEAT_GAP_MS
+        end
         return ''
       end
       if api.nvim_get_current_win() ~= s.edit_win then
         return
       end
+
       -- If the previous key in a fast typeahead burst already satisfied the goal,
       -- solve immediately and swallow leftover keys before they touch the next rep.
       if s.pending_keys > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
         solve_current_rep(s, true)
         return ''
       end
-      -- Neovim 0.9 has no `typed` argument; use `typed` when present and non-empty, else `key`.
-      local raw = (type(typed) == 'string' and #typed > 0) and typed or key
-      local mode = api.nvim_get_mode().mode
+
+      -- Held-key repeat suppression across rep boundaries (Finding 9)
+      if s.suppress_key then
+        local t = now_ms()
+        if t < s.suppress_until then
+          if raw == s.suppress_key then
+            s.suppress_until = t + REPEAT_GAP_MS
+            -- On Neovim 0.9 where returning '' is ignored, snap cursor back to rep start
+            if fn.has('nvim-0.10') == 0 and s.rep_keys == 0 then
+              vim.schedule(function()
+                if not s.closing and s.rep_keys == 0 and s.rep and s.edit_win and api.nvim_win_is_valid(s.edit_win) then
+                  pcall(api.nvim_win_set_cursor, s.edit_win, s.rep.cursor)
+                end
+              end)
+            end
+            return ''
+          else
+            s.suppress_key = nil
+            s.suppress_until = 0
+          end
+        else
+          s.suppress_key = nil
+          s.suppress_until = 0
+        end
+      end
+
       if not is_countable_key(raw, mode) then
         return
       end
       -- Clear temporary arrow/mouse flash on real Vim input
       if s.flash_msg then s.flash_msg = nil end
+      s.last_counted_key = raw
       s.rep_keys = s.rep_keys + 1
       s.total_keys = s.total_keys + 1
       s.pending_keys = s.pending_keys + 1

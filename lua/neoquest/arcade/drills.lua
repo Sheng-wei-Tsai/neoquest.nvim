@@ -702,40 +702,82 @@ local function gen_boss_p1(n, rng)
   }
 end
 
-local function gen_boss_p2(n, rng)
-  local lines, starts, ends = make_word_lines(rng, 5, 6)
-  local skills = { 'w', 'b', 'e' }
-  local skill = skills[((n - 1) % 3) + 1]
-  local dist = (n % 2 == 0) and 3 or 2
-  local r = rng(1, 5)
-  local start_c, target_c
+local P2_SEPS = { '.', ':', '/', '-' }
 
-  if skill == 'w' then
-    local wi = rng(1, 6 - dist)
+local function make_compound_lines(rng, num_lines, words_per_line)
+  local lines, starts, ends = {}, {}, {}
+  for r = 1, num_lines do
+    local parts, st, en = {}, {}, {}
+    local col = 0
+    for w = 1, words_per_line do
+      local word = pick(rng, WORD_POOL)
+      -- Guarantee >= 5 chars so h/l can never rival w/b/e
+      while #word < 5 do
+        word = pick(rng, WORD_POOL)
+      end
+      st[w] = col
+      en[w] = col + #word - 1
+      parts[#parts + 1] = word
+      col = col + #word
+      if w < words_per_line then
+        parts[#parts + 1] = pick(rng, P2_SEPS)
+        col = col + 1
+      end
+    end
+    lines[r] = table.concat(parts)
+    starts[r] = st
+    ends[r] = en
+  end
+  return lines, starts, ends
+end
+
+local function gen_boss_p2(n, rng)
+  -- Compound punctuated identifiers with NO spaces: entire line is a single WORD,
+  -- so W/B/E only reach line start/end and can NEVER solve interior targets at par.
+  local lines, starts, ends = make_compound_lines(rng, 5, 6)
+  local r = rng(1, 5)
+  local kind = ((n - 1) % 3) + 1
+  local skill, start_c, target_c, sol, par
+
+  if kind == 1 then
+    -- 'w': jump across punctuation to interior word start (words 3 or 4)
+    skill = 'w'
+    local wi = rng(2, 3) -- 2->3 or 3->4 (always >= 2 words from both line edges)
     start_c = starts[r][wi]
-    target_c = starts[r][wi + dist]
-  elseif skill == 'b' then
-    local wi = rng(1 + dist, 6)
+    target_c = starts[r][wi + 1]
+    sol = 'ww'
+    par = 2
+  elseif kind == 2 then
+    -- 'b': jump back across punctuation to interior word start (words 3 or 4)
+    skill = 'b'
+    local wi = rng(4, 5) -- 4->3 or 5->4 (target is word 3 or 4, far from col 0 & line end)
     start_c = starts[r][wi]
-    target_c = starts[r][wi - dist]
+    target_c = starts[r][wi - 1]
+    sol = 'bb'
+    par = 2
   else
-    local wi = rng(1, 6 - dist + 1)
+    -- 'e': jump across punctuation to interior word end (end of word 3 or 4)
+    skill = 'e'
+    local wi = rng(2, 3) -- 2->end(3) or 3->end(4) via w (to punct) + e (to word end)
     start_c = starts[r][wi]
-    target_c = ends[r][wi + dist - 1]
+    target_c = ends[r][wi + 1]
+    sol = 'we'
+    par = 2
   end
 
-  local sol = string.rep(skill, dist)
   local ch = lines[r]:sub(target_c + 1, target_c + 1)
-
+  local coach = (sol == 'we')
+    and string.format('Phase 2 (w b e): press w then e to reach "%s" on line %d.', ch, r)
+    or string.format('Phase 2 (w b e): leap with %s (%dx) to "%s" on line %d.', skill, par, ch, r)
   return {
     lines = lines,
     cursor = { r, start_c },
     goal = { cursor = { r, target_c } },
     mode = 'n',
     skill = skill,
-    par = dist,
+    par = par,
     solution = sol,
-    coach = string.format('Phase 2 (w b e): leap with %s (%dx) to "%s" on line %d.', skill, dist, ch, r),
+    coach = coach,
   }
 end
 

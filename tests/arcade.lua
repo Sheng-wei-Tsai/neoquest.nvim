@@ -614,25 +614,37 @@ do
     end
   end
 
-  -- 8) Boss phase weak-spot verification:
+  -- 8) Boss phase weak-spot verification (check ALL 10 reps per seed!):
   --    Phase 1: w/b/e/W/B/E alone cannot solve in <= par keys; requires h/j/k/l
-  --    Phase 2: h/j/k/l alone cannot solve in <= par keys; requires w/b/e
+  --    Phase 2: h/j/k/l/W/B/E alone cannot solve in <= par keys (nor uppercase sol); requires w/b/e
   --    Phase 3: requires i and <Esc> (goal.lines differs from start lines)
   for seed = 1, 20 do
-    local p1 = drills.rep('boss1.1', ((seed - 1) % 10) + 1, seed)
-    assert(p1.solution:match('^[hjkl]+$'), 'boss1.1 solution must use hjkl: ' .. p1.solution)
-    local alt1 = bfs_shortest_motion(p1, { 'w', 'b', 'e', 'W', 'B', 'E' }, p1.par)
-    assert(alt1 == nil, 'boss1.1 solved without hjkl: ' .. tostring(alt1))
+    for n = 1, 10 do
+      local p1 = drills.rep('boss1', n, seed, 1)
+      assert(p1.solution:match('^[hjkl]+$'), 'boss1.1 solution must use hjkl: ' .. p1.solution)
+      run_solution_in_nvim(p1)
+      local alt1 = bfs_shortest_motion(p1, { 'w', 'b', 'e', 'W', 'B', 'E' }, p1.par)
+      assert(alt1 == nil, 'boss1.1 solved without hjkl: ' .. tostring(alt1))
 
-    local p2 = drills.rep('boss1.2', ((seed - 1) % 10) + 1, seed)
-    assert(p2.solution:match('[wbe]'), 'boss1.2 solution must use w/b/e: ' .. p2.solution)
-    local alt2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l' }, p2.par)
-    assert(alt2 == nil, 'boss1.2 solved with only hjkl in <= par: ' .. tostring(alt2))
+      local p2 = drills.rep('boss1', n, seed, 2)
+      assert(p2.solution:match('^[wbe]+$'), 'boss1.2 solution must use w/b/e: ' .. p2.solution)
+      run_solution_in_nvim(p2)
+      -- Finding 11: neither uppercase W/B/E nor {h,j,k,l,W,B,E} may solve phase 2 at par
+      local alt2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l', 'W', 'B', 'E' }, p2.par)
+      assert(alt2 == nil,
+        string.format('F11 boss1.2 n=%d seed=%d solved without w/b/e using %q (par=%d)',
+          n, seed, tostring(alt2), p2.par))
+      local shorter2 = bfs_shortest_motion(p2, { 'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E' }, p2.par - 1)
+      assert(shorter2 == nil,
+        string.format('F11 boss1.2 n=%d seed=%d has shorter solution %q < par %d',
+          n, seed, tostring(shorter2), p2.par))
 
-    local p3 = drills.rep('boss1.3', ((seed - 1) % 10) + 1, seed)
-    assert(p3.goal.lines ~= nil, 'boss1.3 must be a text edit goal')
-    assert(p3.solution:find('i', 1, true) and p3.solution:find('<Esc>', 1, true),
-      'boss1.3 solution must use i and <Esc>: ' .. p3.solution)
+      local p3 = drills.rep('boss1', n, seed, 3)
+      assert(p3.goal.lines ~= nil, 'boss1.3 must be a text edit goal')
+      assert(p3.solution:find('i', 1, true) and p3.solution:find('<Esc>', 1, true),
+        'boss1.3 solution must use i and <Esc>: ' .. p3.solution)
+      run_solution_in_nvim(p3)
+    end
   end
 
   -- Regression: verify every rep slot 1..10 of seed 42 (used by smoke test)
@@ -685,7 +697,7 @@ do
       local rep = arena.current_rep()
       assert(rep ~= nil, 'missing rep ' .. i)
       feed(rep.solution)
-      vim.wait(50, function() return false end, 10)
+      vim.wait(150, function() return false end, 10)
     end
     -- Round should be complete and recorded once in store
     local st, err = store.load()
@@ -719,7 +731,7 @@ do
       for _ = 1, 2 do
         local rep = arena.current_rep()
         feed(rep.solution)
-        vim.wait(20, function() return false end, 10)
+        vim.wait(150, function() return false end, 10)
       end
       feed(qcmd)
       vim.wait(30, function() return exited end, 5)
@@ -771,7 +783,7 @@ do
     arena.play('1.1', { seed = 19 })
     for _ = 1, 3 do
       feed(arena.current_rep().solution)
-      vim.wait(20, function() return false end, 10)
+      vim.wait(150, function() return false end, 10)
     end
     assert(arena.debug_state().rep_index == 4)
     vim.o.columns, vim.o.lines = 60, 20
@@ -786,7 +798,7 @@ do
     -- Complete remaining 7 reps after resize
     for _ = 4, 10 do
       feed(arena.current_rep().solution)
-      vim.wait(20, function() return false end, 10)
+      vim.wait(150, function() return false end, 10)
     end
     local st = store.load()
     assert(st.lessons['1.1'] and st.lessons['1.1'].clears == 1, 'round should complete after resize recovery')
@@ -826,6 +838,130 @@ do
 
   reset_save(store)
   print('PASS Task 4: arena (full round, mid-round quits, leftover keys, undo isolation, resize, 10x leak check)')
+
+  -- =========================================================================
+  -- Regression tests for QA Findings 7, 8, 9, 10 (modes, macros, held repeats, pause edits)
+  -- =========================================================================
+  do
+    local function bg_text()
+      for _, w in ipairs(api.nvim_list_wins()) do
+        local b = api.nvim_win_get_buf(w)
+        if b ~= api.nvim_get_current_buf() then
+          local txt = table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+          if txt:find('NEOQUEST', 1, true) then return txt end
+        end
+      end
+      return ''
+    end
+
+    -- Finding 7: real mode display (INSERT, VISUAL), Esc-first coach/arrows, mode-safe footer, Visual Q leaves
+    reset_save(store)
+    vim.o.columns, vim.o.lines = 80, 24
+    arena.play('1.1', { seed = 42 })
+    local ins_txt, ins_arrow_txt = nil, nil
+    local f7_au = api.nvim_create_augroup('TestF7Check', { clear = true })
+    api.nvim_create_autocmd('ModeChanged', {
+      group = f7_au,
+      pattern = '*:i*',
+      once = true,
+      callback = function()
+        ins_txt = bg_text()
+      end,
+    })
+    local bg_buf_id
+    for _, w in ipairs(api.nvim_list_wins()) do
+      local b = api.nvim_win_get_buf(w)
+      if b ~= api.nvim_get_current_buf() then
+        local txt = table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+        if txt:find('NEOQUEST', 1, true) then bg_buf_id = b; break end
+      end
+    end
+    assert(bg_buf_id, 'F7: could not locate bg_buf')
+    api.nvim_buf_attach(bg_buf_id, false, {
+      on_lines = function()
+        local txt = table.concat(api.nvim_buf_get_lines(bg_buf_id, 0, -1, false), '\n')
+        if txt:find('Arrows disabled!', 1, true) then
+          ins_arrow_txt = txt
+        end
+      end,
+    })
+    feed('i<Down><Esc>')
+    api.nvim_del_augroup_by_id(f7_au)
+    vim.wait(20, function() return false end, 5)
+    assert(ins_txt and ins_txt:find('INSERT', 1, true), 'F7: HUD must show INSERT mode:\n' .. tostring(ins_txt))
+    assert(ins_txt:find('<Esc>', 1, true) or ins_txt:find('Esc', 1, true), 'F7: Insert coach must tell user to press Esc')
+    assert(not ins_txt:find('[?] Solution', 1, true), 'F7: Insert footer must NOT advertise [?] Solution')
+    assert(not ins_txt:find('[Q / :q]', 1, true), 'F7: Insert footer must NOT advertise [Q / :q]')
+    assert(ins_arrow_txt and ins_arrow_txt:find('Press <Esc> first', 1, true),
+      'F7: Insert arrow nudge must say Esc first:\n' .. tostring(ins_arrow_txt))
+
+    -- Visual mode: must show VISUAL (not NORMAL), and Q must exit cleanly without E354
+    feed('v')
+    vim.wait(20, function() return false end, 5)
+    local vis_txt = bg_text()
+    assert(vis_txt:find('VISUAL', 1, true), 'F7: HUD must show VISUAL mode:\n' .. vis_txt)
+    assert(not vis_txt:find('[NORMAL]', 1, true), 'F7: HUD must NOT say [NORMAL] while in Visual mode')
+    assert(not vis_txt:find('[?] Solution', 1, true), 'F7: Visual footer must NOT advertise [?] Solution')
+    feed('Q')
+    vim.wait(30, function() return not arena.is_open() end, 5)
+    assert(not arena.is_open(), 'F7: Q in Visual mode must leave arena cleanly')
+
+    -- Finding 8: macro recording stopped & player registers restored on every exit path
+    reset_save(store)
+    fn.setreg('a', 'KEEP_ME')
+    for _, seq in ipairs({ 'qaQ', 'qa:q<CR>', 'qaZZ', 'qa<C-c>' }) do
+      arena.play('1.1', { seed = 42 })
+      feed(seq)
+      vim.wait(30, function() return not arena.is_open() end, 5)
+      assert(not arena.is_open(), 'F8: failed to exit with ' .. seq)
+      assert(fn.reg_recording() == '', 'F8: macro recording leaked after ' .. seq .. ': ' .. fn.reg_recording())
+      assert(fn.getreg('a') == 'KEEP_ME', 'F8: register a clobbered after ' .. seq .. ': ' .. tostring(fn.getreg('a')))
+    end
+
+    -- Finding 9: sustained timed key repeats (40ms apart, mimicking held key) do not drop combo/shield
+    reset_save(store)
+    vim.o.columns, vim.o.lines = 100, 30
+    arena.play('1.1', { seed = 42 })
+    assert(arena.current_rep().solution == 'j')
+    for _ = 1, 15 do
+      feed('j')
+      vim.wait(40, function() return false end, 10)
+    end
+    local held_st = arena.debug_state()
+    assert(held_st.rep_index == 2, 'F9: held j repeats advanced past rep 2 to ' .. tostring(held_st.rep_index))
+    assert(held_st.rep_keys == 0, 'F9: held j repeats counted against rep 2: ' .. tostring(held_st.rep_keys))
+    assert(held_st.combo == 1 and held_st.shield == 3,
+      'F9: held j repeats hurt combo/shield: ' .. vim.inspect(held_st))
+    -- After a >= 150ms gap, deliberate j must work normally!
+    vim.wait(160, function() return false end, 10)
+    feed(arena.current_rep().solution)
+    vim.wait(30, function() return false end, 10)
+    assert(arena.debug_state().rep_index == 3, 'F9: deliberate j after gap did not solve rep 2')
+    feed('Q')
+
+    -- Finding 10: no edits permitted while resize message is showing (60x20)
+    reset_save(store)
+    vim.o.columns, vim.o.lines = 80, 24
+    arena.play('1.1', { seed = 42 })
+    local orig_lines = api.nvim_buf_get_lines(api.nvim_get_current_buf(), 0, -1, false)
+    vim.o.columns, vim.o.lines = 60, 20
+    api.nvim_exec_autocmds('VimResized', {})
+    vim.wait(20, function() return false end, 5)
+    assert(arena.debug_state().too_small == true)
+    feed('xdd')
+    vim.wait(20, function() return false end, 5)
+    vim.o.columns, vim.o.lines = 80, 24
+    api.nvim_exec_autocmds('VimResized', {})
+    vim.wait(20, function() return false end, 5)
+    local after_lines = api.nvim_buf_get_lines(api.nvim_get_current_buf(), 0, -1, false)
+    assert(vim.deep_equal(orig_lines, after_lines),
+      'F10: buffer was edited while resize pause was active!\nbefore=' .. vim.inspect(orig_lines) .. '\nafter=' .. vim.inspect(after_lines))
+    assert(arena.debug_state().rep_keys == 0, 'F10: keys during resize pause were counted')
+    feed('Q')
+
+    reset_save(store)
+    print('PASS F7-F10: real mode UI/Visual Q, macro/register cleanup, timed held-key suppression, pause edit lock')
+  end
 end
 
 -- =========================================================================
@@ -901,6 +1037,14 @@ do
     -- NO_COLOR turns colour off
     m, col = canvas.mode({ graphics = 'auto' }, { LANG = 'en_US.UTF-8', COLORTERM = 'truecolor', NO_COLOR = '1' })
     assert(m == 'full' and col == false, 'NO_COLOR must turn colour off')
+
+    -- Finding 12: production fallback (no explicit env table) must respect LC_ALL=C, not Neovim's internal utf-8 encoding
+    local lc_out = fn.system({
+      'env', 'LC_ALL=C', 'LANG=C', 'TERM=xterm-256color',
+      'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '--noplugin',
+      '-c', 'lua vim.opt.runtimepath:prepend(vim.fn.getcwd()); local m = require("neoquest.arcade.canvas").mode({graphics="auto"}); io.write(m); os.exit(0)',
+    })
+    assert(lc_out == 'ascii', 'F12: LC_ALL=C without explicit env must detect ascii, got ' .. tostring(lc_out))
   end
 
   -- 2) Ring tests: widths, UTF-8 boundaries, 0/50/100% fill geometry, clamping, ASCII bytes
@@ -1146,6 +1290,27 @@ do
     assert(dt < 500, string.format('F4 UI: m on read-only dir took %.1f ms', dt))
     assert(txt:lower():find('not saved', 1, true), 'F4 UI: Dashboard must show "not saved" on read-only dir:\n' .. txt)
     assert(not home.is_open(), 'F4 UI: Dashboard must stay responsive and close on q')
+  end
+
+  -- 7) Finding 8 full plugin flow: :NeoQuest arcade on fresh state -> qaQ -> q on Dashboard
+  do
+    reset_save(store)
+    fn.setreg('a', 'KEEP_PLUGIN')
+    vim.o.columns, vim.o.lines = 100, 30
+    vim.cmd('NeoQuest arcade')
+    feed('qaQ')
+    vim.wait(40, function() return false end, 10)
+    feed('q')
+    vim.wait(40, function() return not home.is_open() end, 10)
+    assert(fn.reg_recording() == '', 'F8 full flow: reg_recording leaked: ' .. fn.reg_recording())
+    assert(fn.getreg('a') == 'KEEP_PLUGIN', 'F8 full flow: reg a clobbered: ' .. tostring(fn.getreg('a')))
+
+    -- Direct macro recording on Dashboard -> q
+    home.open({ instant = true })
+    feed('qaq')
+    vim.wait(40, function() return not home.is_open() end, 10)
+    assert(fn.reg_recording() == '', 'F8 dashboard: reg_recording leaked: ' .. fn.reg_recording())
+    assert(fn.getreg('a') == 'KEEP_PLUGIN', 'F8 dashboard: reg a clobbered: ' .. tostring(fn.getreg('a')))
   end
 
   reset_save(store)

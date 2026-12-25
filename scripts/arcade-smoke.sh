@@ -113,7 +113,7 @@ run_size() {
     printf '%s\n' "$_sols" | while IFS= read -r _sol; do
       [ -n "$_sol" ] || continue
       send_solution "$_rs_sock" "$_sol"
-      sleep 0.14
+      sleep 0.17
     done
     if ! wait_for_text "$_rs_sock" "ROUND COMPLETE"; then
       tmux -L "$_rs_sock" kill-server 2>/dev/null || true
@@ -142,7 +142,7 @@ run_size() {
   printf '%s\n' "$_bsols" | while IFS= read -r _sol; do
     [ -n "$_sol" ] || continue
     send_solution "$_rs_sock" "$_sol"
-    sleep 0.12
+    sleep 0.17
   done
 
   if ! wait_for_text "$_rs_sock" "VICTORY! Null Wyrm defeated!"; then
