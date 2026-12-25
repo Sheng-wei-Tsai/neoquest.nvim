@@ -2,12 +2,44 @@
 
 [![Tests](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A Neovim plugin that turns your real editor into a progressive **12-chapter RPG learning game** with sub-millisecond keystroke tracking, anti-pattern detection, combo XP, badges, and optional local-first AI coaching.
+A Neovim plugin and standalone terminal game that turns real Neovim into a progressive Vim learning adventure — from complete beginner **Arcade** battles to **12-chapter RPG missions**, **Engineering**, and **The Forge**.
 
-Practice real Neovim skills inside real buffers, in your real environment, with your real plugins. Every mission is a real-world coding scenario. No sandboxing. No fake editor.
+Practice real Neovim skills inside real buffers, with zero editor emulation and without touching your editor config.
+
+## Quick Install (One Line — Arcade & Standalone CLI)
+
+> **Note:** The network one-line installer below works once this Arcade release is merged onto the public `master` branch. Until then, test locally from a checkout via `./scripts/neoquest` or `NEOQUEST_SOURCE_URL=file:///path/to/tarball.tar.gz sh install.sh`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh
+```
+
+- Requires **no `sudo`** and **never edits your shell profile or Neovim config**.
+- Reuses your system Neovim (`>= 0.9`) when present, or downloads a SHA-256-verified Neovim `v0.12.7` into NeoQuest's own data folder (`${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`).
+- Re-running the installer updates cleanly and preserves the previous version if a download fails.
+
+| Command | Action |
+| --- | --- |
+| `neoquest` | Start **Arcade** (first launch enters Lesson 1.1: `j` and `k`) |
+| `neoquest learn` | Open the **Engineering & Forge** curriculum |
+| `neoquest vim` | Open the **12-chapter Vim RPG** missions |
+| `neoquest uninstall` | Remove installed program files while keeping all saves |
+
+Plugin users can also run `:NeoQuest arcade` inside Neovim (`:NeoQuest` stays unchanged).
+
+### NeoQuest Arcade (Chapter 1)
+
+Learn real Vim through short 10-rep battles and a 3-phase Boss fight (`Null Wyrm`), with a live terminal Dashboard featuring braille rings, history curves, and weak-spot drills (`full`, `256`, and `ascii` graphics modes):
+
+- **1.1 First Steps** (`j` `k`) · **1.2 Side Step** (`h` `l`) · **1.3 Switch Modes** (`i` `<Esc>`) · **1.4 Word Hopper** (`w` `b`) · **1.5 Word Edges** (`e` `W` `B` `E`) · **Boss: Null Wyrm**
+- Progress is saved atomically to `stdpath('data')/neoquest_arcade.json`, separate from existing saves.
+
+![NeoQuest Arcade Dashboard (wide, full mode — invented sample practice data)](docs/proof/arcade/dashboard-wide.png)
+*Screenshot captured from real tmux terminal output using invented sample practice data. See [`docs/ARCADE_AUDIT.md`](docs/ARCADE_AUDIT.md) for all modes (`80x24`, `256`, `ascii`, battle CRIT, and Boss).*
 
 - **26-Second Live Neovim Terminal Demo**: [`docs/demo/neoquest-demo.mp4`](docs/demo/neoquest-demo.mp4)
 - **Engineering Case Study (Architecture + 5 Real Challenges Solved)**: [`docs/ENGINEERING_CASE_STUDY.md`](docs/ENGINEERING_CASE_STUDY.md)
+- **Arcade Verification Audit**: [`docs/ARCADE_AUDIT.md`](docs/ARCADE_AUDIT.md)
 - **User Guide**: [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)
 
 ![NeoQuest.nvim Live Dashboard in Neovim](docs/demo/neoquest-poster.png)
@@ -118,6 +150,8 @@ Opens the interactive RPG dashboard (`r` to resume, `c` for chapters, `s` for st
 | Command | Action |
 |---|---|
 | `:NeoQuest` | Open the RPG dashboard |
+| `:NeoQuest arcade` | Open **NeoQuest Arcade** (first run starts Lesson 1.1) |
+| `:NeoQuest learn` | Open the Engineering & Forge curriculum |
 | `:NeoQuest start` | Resume your current mission |
 | `:NeoQuest chapters` | Open the interactive 12-chapter selector |
 | `:NeoQuest chapter {1-12}` | Jump directly to a specific chapter |
@@ -174,8 +208,11 @@ Tests use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s busted runn
 
 ```bash
 make test               # all 151 specs
-make test FILE=ui       # floating-window & validator smoke tests
-make test FILE=ai       # AI coach & shell-escape tests
+make test-engineering   # Engineering campaign checks
+make test-forge         # Forge skill tree & interpreter checks
+make test-arcade        # Arcade store, battle, 200-seed drills, arena, canvas & dashboard
+make test-install       # Isolated installer & launcher tests (file:// sources, temp HOME)
+scripts/arcade-smoke.sh # Real-terminal tmux playthrough (80x24 and 120x35)
 ```
 
 If plenary isn't installed by lazy.nvim or packer, point to it: `PLENARY_PATH=/path/to/plenary.nvim make test`.

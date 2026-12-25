@@ -167,8 +167,8 @@ bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86
 
 ### Task 8: Proof
 
-- [ ] `scripts/arcade-smoke.sh`: in tmux with a temp HOME, send real keys through first launch, lessons 1.1-1.5, boss win and dashboard. Solutions come from `drills`, not hard-coded screens. Exit non-zero on failure. Run it at 80x24 and 120x35.
-- [ ] Save screenshots of real terminal output under `docs/proof/arcade/`: dashboard at 80x24 and wide, `256` and `ascii` modes, a crit in 1.1, and the boss. Use invented practice data and say so in the caption. Look at every image and fix misalignment.
-- [ ] Update README: put the one-line install first and note that it works only once this is on the public `master`. Add Arcade to the user guide.
-- [ ] Write `docs/ARCADE_AUDIT.md`: each completion condition in the spec with command, result and limits. List environments not tested.
-- [ ] Run every test target and `shellcheck` one last time. Commit. Report the SHA, results, screenshots and anything unfinished.
+- [x] `scripts/arcade-smoke.sh`: in tmux with a temp HOME, send real keys through first launch, lessons 1.1-1.5, boss win and dashboard. Solutions come from `drills`, not hard-coded screens. Exit non-zero on failure. Run it at 80x24 and 120x35.
+- [x] Save screenshots of real terminal output under `docs/proof/arcade/`: dashboard at 80x24 and wide, `256` and `ascii` modes, a crit in 1.1, and the boss. Use invented practice data and say so in the caption. Look at every image and fix misalignment.
+- [x] Update README: put the one-line install first and note that it works only once this is on the public `master`. Add Arcade to the user guide.
+- [x] Write `docs/ARCADE_AUDIT.md`: each completion condition in the spec with command, result and limits. List environments not tested.
+- [x] Run every test target and `shellcheck` one last time. Commit. Report the SHA, results, screenshots and anything unfinished.

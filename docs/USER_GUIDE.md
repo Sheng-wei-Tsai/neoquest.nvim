@@ -32,6 +32,7 @@ Everything you need to know to install, play, and master NeoQuest.
 24. [Tips and Strategy](#24-tips-and-strategy)
 25. [Frequently Asked Questions](#25-frequently-asked-questions)
 26. [Troubleshooting](#26-troubleshooting)
+27. [NeoQuest Arcade](#27-neoquest-arcade)
 
 ---
 
@@ -986,3 +987,55 @@ The session summary uses a `VimLeavePre` autocmd registered in `setup()`. Make s
 Check that the file was saved: `:!cat ~/.local/share/nvim/neoquest/custom_missions.json`
 
 If the file exists but missions don't show, run `:NeoQuest start` — custom missions appear as Chapter 13 and are only offered after Chapter 12 is complete (or if you have no unlocked regular missions remaining).
+
+---
+
+## 27. NeoQuest Arcade
+
+NeoQuest Arcade is a beginner-friendly, battle-driven Vim trainer powered by real Neovim buffers.
+
+### Launching Arcade
+
+- **Standalone CLI** (after installing via `install.sh` or running `./scripts/neoquest`):
+  - `neoquest` — Start Arcade (first launch drops straight into Lesson 1.1)
+  - `neoquest learn` — Open the Engineering & Forge curriculum
+  - `neoquest vim` — Open the 12-chapter Vim RPG campaign
+  - `neoquest uninstall` — Remove program files while keeping all save files
+- **Inside Neovim (plugin users)**: run `:NeoQuest arcade`. Your existing windows, buffers, and options are restored when you exit.
+
+### Chapter 1 Lessons & Boss
+
+| ID | Lesson | Keys |
+| --- | --- | --- |
+| `1.1` | First Steps | `j` `k` (reps 1–3 only need `j`; rep 1 has par 1) |
+| `1.2` | Side Step | `h` `l` |
+| `1.3` | Switch Modes | `i` `<Esc>` |
+| `1.4` | Word Hopper | `w` `b` |
+| `1.5` | Word Edges | `e` `W` `B` `E` |
+| `boss1` | **Null Wyrm** | 3-phase boss weak to `h j k l`, then `w b e`, then `i <Esc>` |
+
+Clearing each lesson once unlocks the next; clearing all five unlocks the Null Wyrm boss.
+
+### Combat Rules
+
+- Every rep is a real scratch Neovim buffer with a highlighted target (and a side-by-side/inline wanted result for text-edit reps).
+- Solving a rep deals **10 damage**, or **15 (CRIT)** when solved within `par` keystrokes.
+- Combo streaks add **+5** damage starting at 3 consecutive solves and **+10** starting at 6.
+- Lesson rounds have 10 reps, no countdown clock, and 30 HP enemies (overkill does not carry over). Going past `2 * par + 6` keys costs 1 shield and retries the rep; if shields reach 0 in a lesson, they refill with a tip — beginners can never fail a lesson.
+- In the **Null Wyrm** boss fight (200 HP, phases at 130 and 65 HP), boss charge ticks on your keystrokes: `par + 8` unsolved keys cost 1 shield. Changing phase heals 1 shield (up to 3). Losing costs 0 XP and can be retried immediately with `r` or `Enter`.
+- Arrow keys and mouse are disabled inside the arena and gently remind you of the corresponding Vim key without penalty. Press `?` anytime to see the full solution without penalty.
+- Leave anytime with `Q`, `:q`, `:q!`, `:wq`, `ZZ`, or `<C-c>` (mid-round exits save nothing).
+
+### Dashboard Controls & Graphics Modes
+
+- `j` / `k` — Move between Continue, Weak Spot, and Chapters
+- `Enter` — Start the highlighted item (defaults to **Continue**)
+- `h` / `l` — Switch which lesson's rings and last-20 history charts are displayed
+- `c` — Open the Chapter 1 lesson & boss list
+- `g` — Cycle graphics mode (`auto`, `full`, `256`, `ascii`) and save preference
+- `m` — Toggle animations on/off (`NO_COLOR` disables colour automatically)
+- `q` — Quit Dashboard
+
+### Save Isolation
+
+Arcade stores progress atomically in `stdpath('data')/neoquest_arcade.json` using a lock directory for concurrent sessions. Corrupt or newer-version files are never overwritten; the Dashboard warns you and stays playable. Existing `progress.json` and `neoquest_learn.json` saves are never touched.

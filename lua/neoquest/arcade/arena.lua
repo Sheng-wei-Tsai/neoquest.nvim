@@ -877,7 +877,7 @@ function M.play(id, opts)
     kind = kind,
     title = title,
     record_lesson = record_lesson,
-    seed = opts.seed or (uv.now() % 100000) + 1,
+    seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
     on_exit = opts.on_exit,
     ascii = use_ascii(st.settings),
     motion = st.settings.motion ~= false,
@@ -929,6 +929,7 @@ function M.play(id, opts)
     })
     vim.wo[s.bg_win].wrap = false
     vim.wo[s.bg_win].cursorline = false
+    vim.wo[s.bg_win].winhighlight = 'NormalFloat:Normal'
 
     local init_buf = api.nvim_create_buf(false, true)
     vim.bo[init_buf].buftype = 'nofile'
@@ -949,6 +950,7 @@ function M.play(id, opts)
     vim.wo[s.edit_win].relativenumber = false
     vim.wo[s.edit_win].wrap = false
     vim.wo[s.edit_win].signcolumn = 'no'
+    vim.wo[s.edit_win].winhighlight = 'NormalFloat:Normal,FloatBorder:NeoQuestArcadeBorder,FloatTitle:NeoQuestArcadeTitle'
 
     s.augroup = api.nvim_create_augroup('NeoQuestArcadeArena', { clear = true })
 
