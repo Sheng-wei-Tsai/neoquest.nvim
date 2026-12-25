@@ -94,7 +94,7 @@ Follow the safe-write approach in `learn.lua` (`load_state`, `write_state`): tem
 
 Rules: values in the spec's 戰鬥規則. The current rep counts toward the combo threshold. In a lesson, a miss fires when keys exceed `2 * par + 6`. In a boss fight only the charge rule (`par + 8`) costs shield.
 
-- [ ] Write failing tests:
+- [x] Write failing tests:
   - Ten crits in a row: damages are `15,15,20,20,20,25,25,25,25,25`; the enemy has 30 HP, overkill is not carried, giving 5 kills.
   - A miss resets combo and costs one shield. The third miss in a lesson emits `refill` and never `lose`.
   - Boss at 135 HP hit for 25 stops at 130 and emits `phase`.
@@ -103,7 +103,7 @@ Rules: values in the spec's 戰鬥規則. The current rep counts toward the comb
   - No shorter solution exists using keys taught so far. Breadth-first search over movement reps, up to `par - 1`.
   - Reps 1-3 of lesson 1.1 only need `j`. Rep 1 has par 1.
   - Boss phases need `hjkl`, then `w b e`, then `i <Esc>`, with the phase skill required to reach par.
-- [ ] See them fail, implement, see them pass, commit.
+- [x] See them fail, implement, see them pass, commit.
 
 ### Task 4: Arena
 
