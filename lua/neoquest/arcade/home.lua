@@ -617,6 +617,7 @@ function M.open(opts)
   })
   vim.wo[s.win].wrap = false
   vim.wo[s.win].cursorline = false
+  vim.wo[s.win].winhighlight = 'NormalFloat:Normal'
 
   s.augroup = api.nvim_create_augroup('NeoQuestArcadeHome', { clear = true })
   api.nvim_create_autocmd('VimResized', {

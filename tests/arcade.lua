@@ -522,6 +522,13 @@ do
       'boss1.3 solution must use i and <Esc>: ' .. p3.solution)
   end
 
+  -- Regression: verify every rep slot 1..10 of seed 42 (used by smoke test)
+  for _, src in ipairs({ '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1.1', 'boss1.2', 'boss1.3' }) do
+    for n = 1, 10 do
+      run_solution_in_nvim(drills.rep(src, n, 42))
+    end
+  end
+
   print('PASS Task 3: battle rules, 200-seed real Neovim solutions, BFS optimality & boss phases')
 end
 

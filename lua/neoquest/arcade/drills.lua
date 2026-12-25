@@ -212,7 +212,7 @@ local SCALE_LINES = {
 -- Every template has at least 2 chars after insert_col so cursor at insert_col+1 is valid in Normal mode.
 local EDIT_1_POOL = {
   { 'hllo world', 1, 'e', 'hello world', 'hello' },
-  { 'fire spak now', 7, 'r', 'fire spark now', 'spark' },
+  { 'fire spak now', 8, 'r', 'fire spark now', 'spark' },
   { 'open gte now', 6, 'a', 'open gate now', 'gate' },
   { 'gold con bag', 7, 'i', 'gold coin bag', 'coin' },
   { 'fast rn pace', 6, 'u', 'fast run pace', 'run' },
@@ -242,6 +242,15 @@ local BOSS_EDIT_POOL = {
   { 'blade_vow   = "tre"', 17, 'u', 'blade_vow   = "true"', 'true' },
   { 'hearth_id   = "wrm"', 16, 'a', 'hearth_id   = "warm"', 'warm' },
 }
+
+for _, pool in ipairs({ EDIT_1_POOL, EDIT_2_CLEAN, BOSS_EDIT_POOL }) do
+  for _, tpl in ipairs(pool) do
+    local before, col, ins, after = tpl[1], tpl[2], tpl[3], tpl[4]
+    assert(col >= 0 and col + 1 < #before, 'edit col out of safe Normal-mode range: ' .. before)
+    assert(before:sub(1, col) .. ins .. before:sub(col + 1) == after,
+      'edit template mismatch: ' .. before .. ' + ' .. ins .. ' != ' .. after)
+  end
+end
 
 local function copy_lines(t)
   local out = {}
