@@ -209,6 +209,8 @@ local function cleanup(s, result)
 
   stop_timer(s.fx_timer)
   s.fx_timer = nil
+  stop_timer(s.retry_timer)
+  s.retry_timer = nil
 
   pcall(vim.on_key, nil, KEY_NS)
   if s.augroup then
@@ -335,7 +337,12 @@ local function render_bg(s)
         set_row(mid + 3, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
         set_row(mid + 4, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
         if r.not_saved then
-          set_row(mid + 5, '    Warning          : not saved (save folder unavailable)', 'NeoQuestArcadeWarn')
+          local reason = (r.save_err == 'locked')
+            and 'save locked — queued in memory; [s] retry now'
+            or  'save folder unavailable; [s] retry'
+          set_row(mid + 5, '    Warning          : not saved (' .. reason .. ')', 'NeoQuestArcadeWarn')
+        elseif r.saved_retry then
+          set_row(mid + 5, '    Save status      : Saved!', 'NeoQuestArcadeGood')
         end
         set_row(mid + 7, '    [Enter / q] Return Home    [r] Rematch', 'NeoQuestArcadeKey')
       else
@@ -351,7 +358,12 @@ local function render_bg(s)
       set_row(mid + 4, string.format('    Crits            : %d / 10   Defeated: %d', r.crits or 0, r.kills or 0), 'NeoQuestArcadeAccent')
       set_row(mid + 5, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
       if r.not_saved then
-        set_row(mid + 6, '    Warning          : not saved (save folder unavailable)', 'NeoQuestArcadeWarn')
+        local reason = (r.save_err == 'locked')
+          and 'save locked — queued in memory; [s] retry now'
+          or  'save folder unavailable; [s] retry'
+        set_row(mid + 6, '    Warning          : not saved (' .. reason .. ')', 'NeoQuestArcadeWarn')
+      elseif r.saved_retry then
+        set_row(mid + 6, '    Save status      : Saved!', 'NeoQuestArcadeGood')
       end
       set_row(mid + 8, '    [Enter / q] Continue    [r] Replay Round', 'NeoQuestArcadeKey')
     end
@@ -697,39 +709,56 @@ show_result_card = function(s, result)
   s.result = result
   drain_typeahead(s)
 
-  -- Record finished round/boss to store exactly once
+  -- Record finished round/boss to store exactly once (with in-memory queue if locked)
   if not s.recorded then
     s.recorded = true
-    local xp_gain = 0
+    local ok, err, xp_gain
     if s.kind == 'boss' then
-      local _, ok = store.update(function(st)
-        xp_gain = store.record_boss(st, {
-          boss = 'boss1',
-          won = result.won == true,
-          shield = result.shield or 0,
-        })
-      end)
-      if not ok then
-        result.not_saved = true
-        xp_gain = result.won and 200 or 0
-      end
+      _, ok, err, xp_gain = store.save_boss({
+        boss = 'boss1',
+        won = result.won == true,
+        shield = result.shield or 0,
+      })
     else
-      local _, ok = store.update(function(st)
-        xp_gain = store.record_round(st, {
-          lesson = s.record_lesson,
-          ms = result.ms,
-          keys = result.keys,
-          crits = result.crits,
-          kills = result.kills,
-          reps = result.reps,
-        })
-      end)
-      if not ok then
-        result.not_saved = true
-        xp_gain = 50 + 5 * (result.crits or 0) + 5 * (result.kills or 0)
-      end
+      _, ok, err, xp_gain = store.save_round({
+        lesson = s.record_lesson,
+        ms = result.ms,
+        keys = result.keys,
+        crits = result.crits,
+        kills = result.kills,
+        reps = result.reps,
+      })
     end
-    result.xp_gain = xp_gain
+    result.xp_gain = xp_gain or 0
+    if not ok then
+      result.not_saved = true
+      result.save_err = err
+    end
+  end
+
+  local function retry_save()
+    if not result.not_saved then return end
+    local _, ok, err = store.flush_pending()
+    if ok then
+      result.not_saved = false
+      result.save_err = nil
+      result.saved_retry = true
+      stop_timer(s.retry_timer)
+      s.retry_timer = nil
+      render_bg(s)
+    else
+      result.save_err = err
+      render_bg(s)
+    end
+  end
+
+  if result.not_saved and result.save_err == 'locked' then
+    local rt = uv.new_timer()
+    s.retry_timer = rt
+    rt:start(500, 500, vim.schedule_wrap(function()
+      if s.closing or not s.showing_result or s.retry_timer ~= rt then return end
+      retry_save()
+    end))
   end
 
   local old_buf = s.edit_buf
@@ -766,6 +795,8 @@ show_result_card = function(s, result)
   local function map(lhs, rhs)
     vim.keymap.set('n', lhs, rhs, { buffer = rbuf, silent = true, nowait = true })
   end
+
+  map('s', retry_save)
 
   if s.kind == 'boss' and not result.won then
     map('<CR>', replay)

@@ -597,6 +597,9 @@ function M.open(opts)
     close_home(active, function() end)
   end
 
+  if store.pending_count() > 0 then
+    store.flush_pending()
+  end
   local st, save_err = store.load()
   session.enter()
   local s = {
