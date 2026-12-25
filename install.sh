@@ -1,7 +1,7 @@
 #!/bin/sh
 # NeoQuest one-line installer (POSIX sh, no sudo).
-# Installs versioned releases under ${XDG_DATA_HOME:-$HOME/.local/share}/neoquest
-# and atomically updates $HOME/.local/bin/neoquest without editing shell rc files.
+# Publishes unique releases under ${XDG_DATA_HOME:-$HOME/.local/share}/neoquest/releases
+# and atomically switches $HOME/.local/bin/neoquest without deleting user files or using locks.
 set -eu
 
 NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
@@ -10,60 +10,20 @@ NVIM_VERSION="v0.12.7"
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_DIR="$DATA_HOME/neoquest"
-LOCK_DIR="$DATA_HOME/.neoquest-install.lock"
+RELEASES_DIR="$INSTALL_DIR/releases"
 BIN_DIR="$HOME/.local/bin"
 BIN_PATH="$BIN_DIR/neoquest"
 
 TMP_ROOT=""
-TMP_LINK=""
-LOCK_TOKEN=""
-
-pid_start_time() {
-  if command -v ps >/dev/null 2>&1; then
-    ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
-  fi
-}
-
-owner_is_alive() {
-  _oa_pid="$1"
-  _oa_start="$2"
-  [ -n "$_oa_pid" ] || return 1
-  kill -0 "$_oa_pid" 2>/dev/null || return 1
-  if [ -n "$_oa_start" ] && command -v ps >/dev/null 2>&1; then
-    _oa_cur=$(pid_start_time "$_oa_pid")
-    [ -n "$_oa_cur" ] && [ "$_oa_cur" = "$_oa_start" ] || return 1
-  fi
-  return 0
-}
-
-remove_lock_dir_files() {
-  _rl_dir="$1"
-  for _rl_f in "$_rl_dir"/owner "$_rl_dir"/.owner.*; do
-    if [ -f "$_rl_f" ] || [ -L "$_rl_f" ]; then
-      rm -f "$_rl_f" 2>/dev/null || true
-    fi
-  done
-  rmdir "$_rl_dir" 2>/dev/null || true
-}
-
-release_install_lock() {
-  if [ -n "$LOCK_TOKEN" ] && [ -f "$LOCK_DIR/owner" ]; then
-    _cur_tok=$(cat "$LOCK_DIR/owner" 2>/dev/null || true)
-    if [ "$_cur_tok" = "$LOCK_TOKEN" ]; then
-      remove_lock_dir_files "$LOCK_DIR"
-    fi
-  fi
-  LOCK_TOKEN=""
-}
+TMP_LINK_DIR=""
 
 cleanup() {
-  if [ -n "$TMP_LINK" ] && [ -L "$TMP_LINK" ]; then
-    rm -f "$TMP_LINK" 2>/dev/null || true
+  if [ -n "$TMP_LINK_DIR" ] && [ -d "$TMP_LINK_DIR" ]; then
+    rm -rf "$TMP_LINK_DIR" 2>/dev/null || true
   fi
   if [ -n "$TMP_ROOT" ] && [ -d "$TMP_ROOT" ]; then
     rm -rf "$TMP_ROOT" 2>/dev/null || true
   fi
-  release_install_lock
 }
 trap cleanup EXIT INT TERM
 
@@ -72,59 +32,12 @@ die() {
   exit 1
 }
 
-acquire_install_lock() {
-  mkdir -p "$DATA_HOME"
-  _al_start=$(pid_start_time "$$")
-  _al_tok="$$|${_al_start}|$(date +%s)"
-  _al_tries=0
-
-  while [ "$_al_tries" -lt 300 ]; do
-    if mkdir "$LOCK_DIR" 2>/dev/null; then
-      _al_tmp="$LOCK_DIR/.owner.$$"
-      if printf '%s\n' "$_al_tok" > "$_al_tmp" 2>/dev/null && mv -f "$_al_tmp" "$LOCK_DIR/owner" 2>/dev/null; then
-        LOCK_TOKEN="$_al_tok"
-        return 0
-      fi
-      remove_lock_dir_files "$LOCK_DIR"
-      die "Failed to initialize install lock in $LOCK_DIR."
-    fi
-
-    # Lock exists: check if owner is alive (including PID reuse via start time)
-    if [ -f "$LOCK_DIR/owner" ]; then
-      _al_raw=$(cat "$LOCK_DIR/owner" 2>/dev/null || true)
-      _al_opid=$(printf '%s' "$_al_raw" | cut -d'|' -f1)
-      _al_ostart=$(printf '%s' "$_al_raw" | cut -d'|' -f2)
-      if ! owner_is_alive "$_al_opid" "$_al_ostart"; then
-        _al_recheck=$(cat "$LOCK_DIR/owner" 2>/dev/null || true)
-        if [ "$_al_recheck" = "$_al_raw" ]; then
-          remove_lock_dir_files "$LOCK_DIR"
-          continue
-        fi
-      fi
-    else
-      # Uninitialized lock (e.g. crash before owner rename): inspect .owner.<pid> or reclaim after brief wait
-      _al_stale=0
-      for _al_f in "$LOCK_DIR"/.owner.*; do
-        if [ -f "$_al_f" ]; then
-          _al_tpid=$(basename -- "$_al_f" | sed 's/^\.owner\.//')
-          if ! kill -0 "$_al_tpid" 2>/dev/null; then
-            _al_stale=1
-          fi
-        fi
-      done
-      if [ "$_al_stale" -eq 1 ] || [ "$_al_tries" -ge 20 ]; then
-        if [ ! -f "$LOCK_DIR/owner" ]; then
-          remove_lock_dir_files "$LOCK_DIR"
-          continue
-        fi
-      fi
-    fi
-
-    sleep 0.1
-    _al_tries=$((_al_tries + 1))
-  done
-
-  die "Another NeoQuest install/update/uninstall is in progress (lock: $LOCK_DIR)."
+rand_hex() {
+  if [ -r /dev/urandom ] && command -v od >/dev/null 2>&1; then
+    od -An -tx1 -N4 /dev/urandom 2>/dev/null | tr -d ' \t\n'
+  else
+    awk 'BEGIN{srand(); printf "%08x", int(rand() * 4294967295)}'
+  fi
 }
 
 nvim_version_ok() {
@@ -141,6 +54,29 @@ nvim_version_ok() {
   if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 9 ] 2>/dev/null; then
     return 0
   fi
+  return 1
+}
+
+nvim_is_pinned() {
+  _np_bin="$1"
+  [ -x "$_np_bin" ] || return 1
+  _np_line=$("$_np_bin" --version 2>/dev/null | head -n 1) || return 1
+  case "$_np_line" in
+    "NVIM $NVIM_VERSION"|"NVIM $NVIM_VERSION "*) return 0 ;;
+  esac
+  return 1
+}
+
+find_existing_bundled_nvim() {
+  [ ! -L "$RELEASES_DIR" ] && [ -d "$RELEASES_DIR" ] || return 1
+  for _cand in "$RELEASES_DIR/nvim-$NVIM_VERSION-"*; do
+    [ ! -L "$_cand" ] && [ -d "$_cand" ] || continue
+    [ ! -L "$_cand/bin" ] && [ ! -L "$_cand/bin/nvim" ] || continue
+    if nvim_is_pinned "$_cand/bin/nvim"; then
+      printf '%s\n' "$_cand"
+      return 0
+    fi
+  done
   return 1
 }
 
@@ -177,57 +113,33 @@ sha256_file() {
   fi
 }
 
-check_bin_ownership() {
-  if [ ! -e "$BIN_PATH" ] && [ ! -L "$BIN_PATH" ]; then
-    return 0
-  fi
-  if [ -L "$BIN_PATH" ]; then
-    _cb_target=$(readlink "$BIN_PATH" || true)
-    case "$_cb_target" in
-      "$INSTALL_DIR/"*)
-        return 0
-        ;;
-    esac
-  fi
-  if [ -f "$BIN_PATH" ] && grep -q 'neoquest-managed-launcher' "$BIN_PATH" 2>/dev/null; then
-    return 0
-  fi
-  die "Refusing to replace existing $BIN_PATH (not created by NeoQuest installer)."
-}
-
-check_managed_paths() {
-  if [ -L "$INSTALL_DIR" ]; then
-    die "Refusing to modify $INSTALL_DIR because it is a symlink."
-  fi
-  if [ ! -e "$INSTALL_DIR" ]; then
-    return 0
-  fi
-  if [ ! -d "$INSTALL_DIR" ] || [ -L "$INSTALL_DIR/.neoquest-installed" ] || [ ! -f "$INSTALL_DIR/.neoquest-installed" ]; then
-    die "Refusing to modify existing $INSTALL_DIR (missing NeoQuest installer marker .neoquest-installed)."
-  fi
-  if [ -L "$INSTALL_DIR/releases" ]; then
-    die "Refusing to follow symlink at $INSTALL_DIR/releases."
-  fi
-  if [ -e "$INSTALL_DIR/releases" ] && [ ! -d "$INSTALL_DIR/releases" ]; then
-    die "Refusing to modify non-directory $INSTALL_DIR/releases."
-  fi
-  for _mp in lua plugin scripts nvim; do
-    if [ -L "$INSTALL_DIR/$_mp" ]; then
-      die "Refusing to modify symlink at $INSTALL_DIR/$_mp."
-    fi
-  done
-}
-
-resolve_current_release_dir() {
-  if [ ! -L "$BIN_PATH" ]; then
-    return 0
-  fi
-  _rc_t=$(readlink "$BIN_PATH" 2>/dev/null || true)
-  case "$_rc_t" in
-    "$INSTALL_DIR/releases/rel-"*"/scripts/neoquest")
-      dirname -- "$(dirname -- "$_rc_t")"
-      ;;
+is_managed_bin_link() {
+  [ -L "$1" ] || return 1
+  _mb_target=$(readlink "$1" 2>/dev/null || true)
+  case "$_mb_target" in
+    *"/.."*|*"../"*) return 1 ;;
+    "$RELEASES_DIR/rel-"*"/scripts/neoquest") return 0 ;;
   esac
+  return 1
+}
+
+check_paths() {
+  if [ -e "$BIN_PATH" ] || [ -L "$BIN_PATH" ]; then
+    is_managed_bin_link "$BIN_PATH" \
+      || die "Refusing to replace existing $BIN_PATH (not a symlink into $RELEASES_DIR)."
+  fi
+  if [ -L "$INSTALL_DIR" ]; then
+    die "Refusing to follow symlink at $INSTALL_DIR."
+  fi
+  if [ -e "$INSTALL_DIR" ] && [ ! -d "$INSTALL_DIR" ]; then
+    die "Refusing to modify non-directory $INSTALL_DIR."
+  fi
+  if [ -L "$RELEASES_DIR" ]; then
+    die "Refusing to follow symlink at $RELEASES_DIR."
+  fi
+  if [ -e "$RELEASES_DIR" ] && [ ! -d "$RELEASES_DIR" ]; then
+    die "Refusing to modify non-directory $RELEASES_DIR."
+  fi
 }
 
 detect_nvim_asset() {
@@ -256,8 +168,6 @@ detect_nvim_asset() {
   esac
 }
 
-# Installer-owned launch verification: starts the staged launcher the way a player does
-# using disposable XDG/HOME dirs, verifies :NeoQuest exists and the Arcade screen opens, then quits.
 verify_staged_release() {
   _vs_stage="$1"
   _vs_nvim="$2"
@@ -288,32 +198,25 @@ exec "$_vs_nvim" --headless "\$@" -c 'lua
 EOF
   chmod +x "$_vs_shim/nvim"
 
-  if ! env HOME="$_vs_home" \
-      XDG_DATA_HOME="$_vs_home/data" \
-      XDG_CONFIG_HOME="$_vs_home/config" \
-      XDG_STATE_HOME="$_vs_home/state" \
-      TERM="xterm-256color" \
-      PATH="$_vs_shim:$PATH" \
-      "$_vs_stage/scripts/neoquest" >/dev/null 2>&1; then
-    return 1
-  fi
-  return 0
+  env HOME="$_vs_home" \
+    XDG_DATA_HOME="$_vs_home/data" \
+    XDG_CONFIG_HOME="$_vs_home/config" \
+    XDG_STATE_HOME="$_vs_home/state" \
+    TERM="xterm-256color" \
+    PATH="$_vs_shim:$PATH" \
+    "$_vs_stage/scripts/neoquest" >/dev/null 2>&1
 }
 
-# 1. Serialize install/update/uninstall before inspecting or changing anything
-acquire_install_lock
+# 1. Verify paths without touching any existing files
+check_paths
 
-# 2. Verify ownership and reject symlinks in any managed path component
-check_bin_ownership
-check_managed_paths
-
-# 3. Prepare staging directory on the same filesystem as INSTALL_DIR
+# 2. Prepare staging workspace on the same filesystem as DATA_HOME
 mkdir -p "$DATA_HOME" "$BIN_DIR"
 TMP_ROOT=$(mktemp -d "$DATA_HOME/.neoquest-stage.XXXXXX")
 STAGE_DIR="$TMP_ROOT/release"
 mkdir -p "$STAGE_DIR"
 
-# 4. Download and extract NeoQuest game files
+# 3. Download and extract NeoQuest game files
 SOURCE_URL="${NEOQUEST_SOURCE_URL:-https://github.com/$NEOQUEST_REPO/archive/refs/heads/$NEOQUEST_REF.tar.gz}"
 SRC_TAR="$TMP_ROOT/neoquest-src.tar.gz"
 printf 'Downloading NeoQuest...\n'
@@ -346,21 +249,20 @@ chmod +x "$STAGE_DIR/scripts/neoquest"
 if [ -f "$TOP_DIR/LICENSE" ]; then
   cp "$TOP_DIR/LICENSE" "$STAGE_DIR/LICENSE"
 fi
-printf 'neoquest-installed\n' > "$STAGE_DIR/.neoquest-installed"
 
-# 5. Check for system Neovim >= 0.9; bundle pinned v0.12.7 if absent
+# 4. Use system Neovim >= 0.9, reuse pinned bundled Neovim, or download pinned v0.12.7
 SYS_NVIM=$(command -v nvim 2>/dev/null || true)
 VERIFY_NVIM=""
-NEED_BUNDLE=1
-if [ -n "$SYS_NVIM" ] && [ "${NEOQUEST_FORCE_BUNDLED_NVIM:-0}" != "1" ]; then
-  if nvim_version_ok "$SYS_NVIM"; then
-    NEED_BUNDLE=0
-    VERIFY_NVIM="$SYS_NVIM"
-    printf 'Using system Neovim: %s\n' "$SYS_NVIM"
-  fi
-fi
+NEW_NVIM_DIR=""
 
-if [ "$NEED_BUNDLE" -eq 1 ]; then
+if [ -n "$SYS_NVIM" ] && [ "${NEOQUEST_FORCE_BUNDLED_NVIM:-0}" != "1" ] && nvim_version_ok "$SYS_NVIM"; then
+  VERIFY_NVIM="$SYS_NVIM"
+  printf 'Using system Neovim: %s\n' "$SYS_NVIM"
+elif REUSED_NVIM=$(find_existing_bundled_nvim); then
+  ln -s "$REUSED_NVIM" "$STAGE_DIR/nvim"
+  VERIFY_NVIM="$REUSED_NVIM/bin/nvim"
+  printf 'Reusing bundled Neovim %s: %s\n' "$NVIM_VERSION" "$REUSED_NVIM"
+else
   detect_nvim_asset
   NVIM_URL="${NEOQUEST_NVIM_URL:-https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/$NVIM_ASSET}"
   EXPECTED_SHA="${NEOQUEST_NVIM_SHA256:-$NVIM_SHA256}"
@@ -391,90 +293,47 @@ if [ "$NEED_BUNDLE" -eq 1 ]; then
   [ -n "$NVIM_TOP" ] || die "Extracted Neovim archive did not contain bin/nvim."
 
   mv "$NVIM_TOP" "$STAGE_DIR/nvim"
-
   if ! nvim_version_ok "$STAGE_DIR/nvim/bin/nvim"; then
     printf 'Error: Bundled Neovim could not run on this system (for example musl libc or an older glibc).\n' >&2
     printf 'Please install Neovim >= 0.9 via your system package manager (e.g. apt, apk, dnf, or brew) and re-run install.sh.\n' >&2
     exit 1
   fi
+  NEW_NVIM_DIR="$STAGE_DIR/nvim"
   VERIFY_NVIM="$STAGE_DIR/nvim/bin/nvim"
 fi
 
-# 6. Installer-owned launch verification (does not trust the downloaded package's --self-test)
+# 5. Installer-owned launch verification in disposable HOME/XDG dirs
 if ! verify_staged_release "$STAGE_DIR" "$VERIFY_NVIM"; then
   die "Staged NeoQuest failed launch verification; existing installation (if any) was not modified."
 fi
 
-# 7. Crash-safe activation:
-#    - First install prepares the complete marked tree inside TMP_ROOT/init_root and renames
-#      it atomically into INSTALL_DIR so an unmarked INSTALL_DIR can never exist.
-#    - Updates keep both the newly active release and the previous release, and never prune
-#      whatever release BIN_PATH currently points to or any foreign/unmarked entry.
-PREV_REL_DIR=$(resolve_current_release_dir || true)
-REL_ID="rel-$(date +%s)-$$"
-if [ -e "$INSTALL_DIR/releases/$REL_ID" ]; then
-  REL_ID="rel-$(date +%s)-$$-1"
+# 6. Publish unique release folder (and unique bundled Neovim folder if downloaded), never overwriting
+RUN_ID="$(date +%s)-$$-$(rand_hex)"
+REL_DIR="$RELEASES_DIR/rel-$RUN_ID"
+mkdir -p "$RELEASES_DIR"
+
+if [ -n "$NEW_NVIM_DIR" ]; then
+  PUB_NVIM_DIR="$RELEASES_DIR/nvim-$NVIM_VERSION-$RUN_ID"
+  [ ! -e "$PUB_NVIM_DIR" ] || die "Collision publishing $PUB_NVIM_DIR."
+  mv "$NEW_NVIM_DIR" "$PUB_NVIM_DIR" || die "Failed to publish bundled Neovim."
+  ln -s "$PUB_NVIM_DIR" "$STAGE_DIR/nvim" || die "Failed to link bundled Neovim into release."
 fi
 
-if [ ! -e "$INSTALL_DIR" ]; then
-  INIT_ROOT="$TMP_ROOT/init_root"
-  mkdir -p "$INIT_ROOT/releases"
-  printf 'neoquest-installed\n' > "$INIT_ROOT/.neoquest-installed"
-  mv "$STAGE_DIR" "$INIT_ROOT/releases/$REL_ID" || die "Failed to stage initial release."
-  mv "$INIT_ROOT" "$INSTALL_DIR" || die "Failed to activate initial NeoQuest directory."
-  REL_DIR="$INSTALL_DIR/releases/$REL_ID"
-else
-  if [ ! -d "$INSTALL_DIR/releases" ]; then
-    mkdir "$INSTALL_DIR/releases" || die "Failed to create $INSTALL_DIR/releases."
-  fi
-  REL_DIR="$INSTALL_DIR/releases/$REL_ID"
-  mv "$STAGE_DIR" "$REL_DIR" || die "Failed to publish staged NeoQuest release."
-fi
+[ ! -e "$REL_DIR" ] || die "Collision publishing $REL_DIR."
+mv "$STAGE_DIR" "$REL_DIR" || die "Failed to publish staged NeoQuest release."
 
-TMP_LINK="$BIN_DIR/.neoquest.link.$$"
-ln -s "$REL_DIR/scripts/neoquest" "$TMP_LINK" || die "Failed to create launcher symlink."
-mv -f "$TMP_LINK" "$BIN_PATH" || die "Failed to activate launcher symlink."
-TMP_LINK=""
+# 7. Atomically switch the command symlink (temp symlink lives inside our own mktemp dir)
+check_paths
+TMP_LINK_DIR=$(mktemp -d "$BIN_DIR/.neoquest-link.XXXXXX")
+ln -s "$REL_DIR/scripts/neoquest" "$TMP_LINK_DIR/neoquest" || die "Failed to create launcher symlink."
+mv -f "$TMP_LINK_DIR/neoquest" "$BIN_PATH" || die "Failed to activate launcher symlink."
 
-# 8. Safe pruning: keep active + previous release; delete ONLY real rel-* dirs with marker
-ACTIVE_REL_DIR=$(resolve_current_release_dir || true)
-for _old in "$INSTALL_DIR/releases"/*; do
-  [ -e "$_old" ] || [ -L "$_old" ] || continue
-  if [ "$_old" = "$REL_DIR" ] || [ "$_old" = "$PREV_REL_DIR" ] || [ "$_old" = "$ACTIVE_REL_DIR" ]; then
-    continue
-  fi
-  _old_base=$(basename -- "$_old")
-  case "$_old_base" in
-    rel-*)
-      if [ ! -L "$_old" ] && [ -d "$_old" ] && [ ! -L "$_old/.neoquest-installed" ] && [ -f "$_old/.neoquest-installed" ]; then
-        rm -rf "$_old" 2>/dev/null || true
-      else
-        printf 'Preserved unmanaged entry in releases: %s\n' "$_old"
-      fi
-      ;;
-    *)
-      printf 'Preserved unmanaged entry in releases: %s\n' "$_old"
-      ;;
-  esac
-done
-
-# Legacy flat-layout cleanup ONLY when the old flat layout is positively recognised
-if [ ! -L "$INSTALL_DIR/scripts" ] && [ -d "$INSTALL_DIR/scripts" ] \
-  && [ ! -L "$INSTALL_DIR/scripts/neoquest" ] && [ -f "$INSTALL_DIR/scripts/neoquest" ] \
-  && grep -q 'neoquest-managed-launcher' "$INSTALL_DIR/scripts/neoquest" 2>/dev/null; then
-  for _leg in lua plugin scripts nvim LICENSE; do
-    if [ ! -L "$INSTALL_DIR/$_leg" ] && [ -e "$INSTALL_DIR/$_leg" ]; then
-      rm -rf "${INSTALL_DIR:?}/$_leg" 2>/dev/null || true
-    fi
-  done
-fi
-
-# 9. Final verification that BIN_PATH resolves and runs before reporting success
+# 8. Confirm command resolves and runs before reporting success
 if [ ! -x "$BIN_PATH" ] || ! "$BIN_PATH" --version >/dev/null 2>&1; then
   die "Activation check failed: $BIN_PATH does not resolve to a runnable NeoQuest command."
 fi
 
-printf 'NeoQuest installed to %s\n' "$INSTALL_DIR"
+printf 'NeoQuest installed to %s\n' "$REL_DIR"
 printf 'Command ready at %s\n' "$BIN_PATH"
 
 case ":${PATH:-}:" in

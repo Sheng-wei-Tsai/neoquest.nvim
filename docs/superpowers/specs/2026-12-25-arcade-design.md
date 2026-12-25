@@ -46,7 +46,7 @@
 | `neoquest` | 開始 Arcade |
 | `neoquest learn` | 原本的程式課程與 Forge |
 | `neoquest vim` | 原本的 12 章 Vim 任務 |
-| `neoquest uninstall` | 移除程式，保留存檔 |
+| `neoquest uninstall` | 移除指令連結，列出程式資料夾、大小、存檔位置與手動刪除指令（不自行刪除資料夾） |
 
 外掛使用者用 `:NeoQuest arcade`。原本的 `:NeoQuest` 不變。
 
@@ -112,7 +112,7 @@
 
 ## 存檔
 
-獨立檔案 `stdpath('data')/neoquest_arcade.json`。寫入必須是原子操作；檔案損壞時不覆寫，並告訴使用者。中途離開的那一輪不記錄。
+獨立附寫日誌 `stdpath('data')/neoquest_arcade.jsonl`（無鎖，單次 append 寫入並 fsync），讀取時若存在舊版 `neoquest_arcade.json` 則以唯讀起點重播；損壞舊檔或不可讀行不覆寫並提示使用者。中途離開的那一輪不記錄。外掛模式若編輯文字會更新 Neovim 唯讀的最後輸入暫存器 `.`（accepted limitation）。
 
 ## 安裝
 

@@ -13,7 +13,7 @@ Usage:
   neoquest              Start Arcade (first launch opens Lesson 1.1)
   neoquest learn        Open Engineering & Forge curriculum
   neoquest vim          Open the 12-chapter Vim quest campaign
-  neoquest uninstall    Remove installed program files (keeps all saves)
+  neoquest uninstall    Remove the neoquest command symlink (keeps folders & saves)
   neoquest --version    Print version
   neoquest --help       Show this help
 EOF
@@ -64,144 +64,51 @@ find_nvim() {
   return 1
 }
 
-_ui_pid_start() {
-  if command -v ps >/dev/null 2>&1; then
-    ps -o lstart= -p "$1" 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
-  fi
-}
-
-_ui_rm_lock_files() {
-  for _lf in "$1"/owner "$1"/.owner.*; do
-    if [ -f "$_lf" ] || [ -L "$_lf" ]; then
-      rm -f "$_lf" 2>/dev/null || true
-    fi
-  done
-  rmdir "$1" 2>/dev/null || true
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 do_uninstall() {
   _ui_data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
   _ui_install_dir="$_ui_data_home/neoquest"
-  _ui_lock_dir="$_ui_data_home/.neoquest-install.lock"
+  _ui_releases_dir="$_ui_install_dir/releases"
   _ui_bin_link="$HOME/.local/bin/neoquest"
   _ui_saves_dir="$_ui_data_home/nvim"
-  _ui_removed=0
-  _ui_tok=""
-
-  # Coordinate with install.sh via the shared install lock
-  mkdir -p "$_ui_data_home"
-  _ui_start=$(_ui_pid_start "$$")
-  _ui_want="$$|${_ui_start}|$(date +%s)"
-  _ui_tries=0
-  while [ "$_ui_tries" -lt 100 ]; do
-    if mkdir "$_ui_lock_dir" 2>/dev/null; then
-      if printf '%s\n' "$_ui_want" > "$_ui_lock_dir/.owner.$$" 2>/dev/null \
-        && mv -f "$_ui_lock_dir/.owner.$$" "$_ui_lock_dir/owner" 2>/dev/null; then
-        _ui_tok="$_ui_want"
-        break
-      fi
-      _ui_rm_lock_files "$_ui_lock_dir"
-      printf 'Error: failed to initialize uninstall lock.\n' >&2
-      exit 1
-    fi
-    if [ -f "$_ui_lock_dir/owner" ]; then
-      _ui_raw=$(cat "$_ui_lock_dir/owner" 2>/dev/null || true)
-      _ui_opid=$(printf '%s' "$_ui_raw" | cut -d'|' -f1)
-      _ui_ostart=$(printf '%s' "$_ui_raw" | cut -d'|' -f2)
-      _ui_alive=0
-      if [ -n "$_ui_opid" ] && kill -0 "$_ui_opid" 2>/dev/null; then
-        _ui_cur=$(_ui_pid_start "$_ui_opid")
-        if [ -z "$_ui_ostart" ] || [ "$_ui_cur" = "$_ui_ostart" ]; then
-          _ui_alive=1
-        fi
-      fi
-      if [ "$_ui_alive" -eq 0 ] && [ "$(cat "$_ui_lock_dir/owner" 2>/dev/null || true)" = "$_ui_raw" ]; then
-        _ui_rm_lock_files "$_ui_lock_dir"
-        continue
-      fi
-    elif [ "$_ui_tries" -ge 20 ]; then
-      _ui_rm_lock_files "$_ui_lock_dir"
-      continue
-    fi
-    sleep 0.1
-    _ui_tries=$((_ui_tries + 1))
-  done
-
-  if [ -z "$_ui_tok" ]; then
-    printf 'Error: another NeoQuest install/update is currently running (lock: %s).\n' "$_ui_lock_dir" >&2
-    exit 1
-  fi
-  trap 'if [ -n "${_ui_tok:-}" ] && [ "$(cat "$_ui_lock_dir/owner" 2>/dev/null || true)" = "$_ui_tok" ]; then _ui_rm_lock_files "$_ui_lock_dir"; fi' EXIT INT TERM
 
   if [ -L "$_ui_bin_link" ]; then
-    _ui_link_target=$(readlink "$_ui_bin_link" || true)
-    case "$_ui_link_target" in
-      "$_ui_install_dir/"*)
+    _ui_target=$(readlink "$_ui_bin_link" 2>/dev/null || true)
+    case "$_ui_target" in
+      *"/.."*|*"../"*)
+        printf 'Skipped %s (symlink target is outside %s).\n' "$_ui_bin_link" "$_ui_releases_dir" >&2
+        ;;
+      "$_ui_releases_dir/rel-"*"/scripts/neoquest")
         rm -f "$_ui_bin_link"
-        printf 'Removed command: %s\n' "$_ui_bin_link"
-        _ui_removed=1
+        printf 'Removed command symlink: %s\n' "$_ui_bin_link"
+        ;;
+      *)
+        printf 'Skipped %s (not a symlink into %s).\n' "$_ui_bin_link" "$_ui_releases_dir" >&2
         ;;
     esac
-  elif [ -f "$_ui_bin_link" ] && grep -q 'neoquest-managed-launcher' "$_ui_bin_link" 2>/dev/null; then
-    rm -f "$_ui_bin_link"
-    printf 'Removed command: %s\n' "$_ui_bin_link"
-    _ui_removed=1
+  elif [ -e "$_ui_bin_link" ]; then
+    printf 'Skipped %s (not an installer-managed symlink).\n' "$_ui_bin_link" >&2
+  else
+    printf 'No NeoQuest command symlink found at %s\n' "$_ui_bin_link"
   fi
 
-  if [ -L "$_ui_install_dir" ]; then
-    printf 'Skipped %s (refusing to delete symlink).\n' "$_ui_install_dir" >&2
-  elif [ -d "$_ui_install_dir" ] && [ ! -L "$_ui_install_dir/.neoquest-installed" ] && [ -f "$_ui_install_dir/.neoquest-installed" ]; then
-    # Remove only real rel-* dirs containing our marker inside a real releases dir
-    if [ -L "$_ui_install_dir/releases" ]; then
-      printf 'Preserved symlink: %s/releases\n' "$_ui_install_dir"
-    elif [ -d "$_ui_install_dir/releases" ]; then
-      for _rel in "$_ui_install_dir/releases"/*; do
-        [ -e "$_rel" ] || [ -L "$_rel" ] || continue
-        _rb=$(basename -- "$_rel")
-        case "$_rb" in
-          rel-*)
-            if [ ! -L "$_rel" ] && [ -d "$_rel" ] && [ ! -L "$_rel/.neoquest-installed" ] && [ -f "$_rel/.neoquest-installed" ]; then
-              rm -rf "$_rel"
-              _ui_removed=1
-            else
-              printf 'Preserved unmanaged entry: %s\n' "$_rel"
-            fi
-            ;;
-          *)
-            printf 'Preserved unmanaged entry: %s\n' "$_rel"
-            ;;
-        esac
-      done
-      rmdir "$_ui_install_dir/releases" 2>/dev/null || true
+  if [ -d "$_ui_install_dir" ] && [ ! -L "$_ui_install_dir" ]; then
+    _ui_size="unknown"
+    if command -v du >/dev/null 2>&1; then
+      _ui_size=$(du -sh "$_ui_install_dir" 2>/dev/null | awk '{print $1}')
     fi
-
-    # Remove legacy flat layout ONLY if positively recognised
-    if [ ! -L "$_ui_install_dir/scripts" ] && [ -d "$_ui_install_dir/scripts" ] \
-      && [ ! -L "$_ui_install_dir/scripts/neoquest" ] && [ -f "$_ui_install_dir/scripts/neoquest" ] \
-      && grep -q 'neoquest-managed-launcher' "$_ui_install_dir/scripts/neoquest" 2>/dev/null; then
-      for _leg in lua plugin scripts nvim LICENSE; do
-        if [ ! -L "$_ui_install_dir/$_leg" ] && [ -e "$_ui_install_dir/$_leg" ]; then
-          rm -rf "${_ui_install_dir:?}/$_leg"
-          _ui_removed=1
-        fi
-      done
-    fi
-
-    rm -f "$_ui_install_dir/.neoquest-installed"
-    if rmdir "$_ui_install_dir" 2>/dev/null; then
-      printf 'Removed program directory: %s\n' "$_ui_install_dir"
-      _ui_removed=1
-    else
-      printf 'Preserved non-empty directory (contains unmanaged files): %s\n' "$_ui_install_dir"
-    fi
-  elif [ -d "$_ui_install_dir" ]; then
-    printf 'Skipped %s (not marked as installer-managed).\n' "$_ui_install_dir" >&2
+    printf '\nProgram folder kept: %s (size: %s)\n' "$_ui_install_dir" "$_ui_size"
+    printf 'To delete the program folder yourself, run:\n'
+    printf '  rm -rf %s\n' "$(shell_quote "$_ui_install_dir")"
+  else
+    printf '\nProgram folder: %s (not present)\n' "$_ui_install_dir"
   fi
 
-  if [ "$_ui_removed" -eq 0 ]; then
-    printf 'No installer-managed NeoQuest installation found.\n'
-  fi
-  printf 'Your saves were kept in: %s\n' "$_ui_saves_dir"
+  printf '\nYour saves were kept in: %s\n' "$_ui_saves_dir"
+  printf '  - %s/neoquest_arcade.jsonl\n' "$_ui_saves_dir"
   printf '  - %s/neoquest_arcade.json\n' "$_ui_saves_dir"
   printf '  - %s/neoquest_learn.json\n' "$_ui_saves_dir"
   printf '  - %s/progress.json\n' "$_ui_saves_dir"
