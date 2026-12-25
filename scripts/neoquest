@@ -140,6 +140,8 @@ case "$CMD" in
   --self-test)
     NVIM_BIN=$(find_nvim) || {
       printf 'Error: Neovim >= 0.9 not found (and bundled Neovim unavailable).\n' >&2
+      printf 'Run the installer again to bundle Neovim:\n' >&2
+      printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
       exit 1
     }
     exec "$NVIM_BIN" --headless -u NONE -i NONE -n --noplugin \
@@ -163,7 +165,8 @@ esac
 
 NVIM_BIN=$(find_nvim) || {
   printf 'Error: Neovim >= 0.9 is required but was not found.\n' >&2
-  printf 'Install Neovim via your system package manager or re-run install.sh.\n' >&2
+  printf 'Run the installer again to bundle Neovim:\n' >&2
+  printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
   exit 1
 }
 

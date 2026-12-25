@@ -452,21 +452,18 @@ local function append_event(ev)
     end
   end
 
-  local fd, _, open_err = uv.fs_open(p, 'a+', 420)
+  local fd, _, open_err = uv.fs_open(p, 'a', 420)
   if not fd then
     return false, open_err or 'open_failed'
   end
 
-  local need_nl = false
+  local payload = '\n' .. json_line .. '\n'
   local fstat = uv.fs_fstat(fd)
-  if fstat and fstat.size and fstat.size > 0 then
-    local last_byte = uv.fs_read(fd, 1, fstat.size - 1)
-    if last_byte ~= '\n' then
-      need_nl = true
-    end
+  if fstat and fstat.size and (fstat.size + #payload) > MAX_JOURNAL_SIZE then
+    pcall(uv.fs_close, fd)
+    return false, 'file_too_large'
   end
 
-  local payload = (need_nl and '\n' or '') .. json_line .. '\n'
   local write_fn = M._write_fn or uv.fs_write
   local written, _, werr = write_fn(fd, payload, -1)
   if type(written) ~= 'number' or written ~= #payload then

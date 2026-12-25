@@ -16,6 +16,61 @@ local SAVED_REGS = {
 local depth = 0
 local saved_opts = nil
 local saved_regs = nil
+local discard_armed = false
+local active_quit_handler = nil
+
+local QUIT_CMDS = {
+  q = 'q', ['q!'] = 'q!', quit = 'q', ['quit!'] = 'q!',
+  qa = 'qa', ['qa!'] = 'qa!', qall = 'qa', ['qall!'] = 'qa!',
+  wq = 'q', ['wq!'] = 'q!', wqa = 'qa', ['wqa!'] = 'qa!',
+  x = 'q', ['x!'] = 'q!', xa = 'qa', ['xa!'] = 'qa!',
+  clo = 'q', ['clo!'] = 'q!', close = 'q', ['close!'] = 'q!',
+  bd = 'q', ['bd!'] = 'q!', bw = 'q', ['bw!'] = 'q!',
+}
+
+function M.is_discard_armed()
+  return discard_armed
+end
+
+function M.arm_discard(v)
+  discard_armed = (v == true)
+end
+
+function M.clear_quit_handler(fn_ref)
+  if fn_ref == nil or active_quit_handler == fn_ref then
+    active_quit_handler = nil
+  end
+end
+
+function M.attach_quit_guard(buf, on_quit, opts)
+  opts = opts or {}
+  active_quit_handler = on_quit
+  pcall(api.nvim_create_user_command, 'NeoQuestArcadeQuit', function(cmd_opts)
+    local h = active_quit_handler
+    if h then
+      h(cmd_opts.args ~= '' and cmd_opts.args or 'q')
+    end
+  end, { bang = true, nargs = '?' })
+
+  vim.keymap.set('c', '<CR>', function()
+    if fn.getcmdtype() == ':' then
+      local line = (fn.getcmdline() or ''):match('^%s*(.-)%s*$')
+      local kind = QUIT_CMDS[line]
+      if kind then
+        return '<C-u>NeoQuestArcadeQuit ' .. kind .. '<CR>'
+      end
+    end
+    return '<CR>'
+  end, { buffer = buf, expr = true, silent = true })
+
+  local modes = opts.visual and { 'n', 'x' } or { 'n' }
+  local kopts = { buffer = buf, silent = true, nowait = true }
+  for _, lhs in ipairs({ 'ZZ', 'ZQ', '<C-w>c', '<C-w>q', '<C-w><C-c>', '<C-w><C-q>' }) do
+    vim.keymap.set(modes, lhs, function()
+      on_quit('q')
+    end, kopts)
+  end
+end
 
 -- Decline opening as a Neovim plugin if the player is actively recording a macro,
 -- leaving their in-progress recording untouched.

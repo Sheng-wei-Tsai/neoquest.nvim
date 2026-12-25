@@ -206,6 +206,7 @@ local function cleanup(s, result)
   if not s or s.closing then return end
   s.closing = true
   active = nil
+  session.clear_quit_handler(s.quit_handler)
 
   stop_timer(s.fx_timer)
   s.fx_timer = nil
@@ -272,7 +273,53 @@ local function is_goal_met(rep, buf, win)
   return true
 end
 
-local function render_bg(s)
+local render_bg
+local try_leave
+
+try_leave = function(s, result, cmd)
+  if not s or s.closing then return end
+  if store.pending_count() > 0 then
+    local _, ok = store.flush_pending()
+    if ok then
+      session.arm_discard(false)
+      s.confirm_discard = false
+      if s.result then
+        s.result.not_saved = false
+        s.result.save_err = nil
+      end
+    elseif not session.is_discard_armed() then
+      session.arm_discard(true)
+      s.confirm_discard = true
+      if not s.showing_result then
+        s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! Leave again to discard.'
+      end
+      render_bg(s)
+      return
+    else
+      session.arm_discard(false)
+      store.clear_pending()
+      local no_quit = s.no_standalone_quit
+      s.on_exit = nil
+      cleanup(s, nil)
+      if vim.g.neoquest_standalone and not no_quit then
+        vim.cmd('qa!')
+      end
+      return
+    end
+  end
+  if cmd == 'qa' or cmd == 'qa!' then
+    local no_quit = s.no_standalone_quit
+    s.on_exit = nil
+    cleanup(s, result)
+    if vim.g.neoquest_standalone and not no_quit then
+      vim.cmd('qa!')
+    end
+  else
+    cleanup(s, result)
+  end
+end
+
+render_bg = function(s)
   if not s or s.closing or not s.bg_buf or not api.nvim_buf_is_valid(s.bg_buf) then return end
   local cols = vim.o.columns
   local rows = math.max(1, vim.o.lines - vim.o.cmdheight)
@@ -496,11 +543,13 @@ local function ensure_pause_buf(s)
   vim.bo[pb].bufhidden = 'wipe'
   vim.bo[pb].swapfile = false
   vim.bo[pb].modifiable = false
-  local function quit_mid() cleanup(s, nil) end
+  local function quit_mid(cmd) try_leave(s, nil, cmd) end
   local opts = { buffer = pb, silent = true, nowait = true }
-  for _, qk in ipairs({ 'Q', 'ZZ', 'ZQ', '<C-c>' }) do
-    vim.keymap.set('n', qk, quit_mid, opts)
+  for _, qk in ipairs({ 'Q', '<C-c>' }) do
+    vim.keymap.set('n', qk, function() quit_mid('q') end, opts)
   end
+  s.quit_handler = quit_mid
+  session.attach_quit_guard(pb, quit_mid)
   -- Swallow editing keys silently on Neovim 0.9.5 (avoids E21 on modifiable=false)
   for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
     vim.keymap.set('n', ek, '<Nop>', opts)
@@ -637,29 +686,17 @@ local function attach_edit_keymaps(s, buf)
     vim.keymap.set(mode, lhs, rhs, o)
   end
 
-  local function quit_mid()
-    if s.on_exit == nil and store.pending_count() > 0 then
-      local _, ok = store.flush_pending()
-      if not ok then
-        if not s.confirm_discard then
-          s.confirm_discard = true
-          s.flash_msg = 'UNSAVED: ' .. store.pending_summary() .. ' will be lost! Press Q again to discard & leave.'
-          render_bg(s)
-          return
-        end
-        store.clear_pending()
-      end
-    end
-    cleanup(s, nil)
+  local function quit_mid(cmd)
+    try_leave(s, nil, cmd)
   end
 
   -- Quit commands in Normal and Visual modes (no E354 in Visual)
-  map('n', 'Q', quit_mid)
-  map('x', 'Q', quit_mid)
-  map('n', 'ZZ', quit_mid)
-  map('n', 'ZQ', quit_mid)
-  map('n', '<C-c>', quit_mid)
-  map('x', '<C-c>', quit_mid)
+  map('n', 'Q', function() quit_mid('q') end)
+  map('x', 'Q', function() quit_mid('q') end)
+  map('n', '<C-c>', function() quit_mid('q') end)
+  map('x', '<C-c>', function() quit_mid('q') end)
+  s.quit_handler = quit_mid
+  session.attach_quit_guard(buf, quit_mid, { visual = true })
 
   -- In Insert mode, <C-c> acts like <Esc> so ModeChanged & goal checks run cleanly
   map('i', '<C-c>', '<Esc>', { remap = false })
@@ -703,11 +740,7 @@ local function attach_edit_keymaps(s, buf)
     end)
   end
 
-  -- Allow :wq to leave cleanly without E382 on a nofile buffer
-  api.nvim_buf_call(buf, function()
-    vim.cmd([[cnoreabbrev <buffer> <expr> wq (getcmdtype() == ':' && getcmdline() ==# 'wq') ? 'q' : 'wq']])
-    vim.cmd([[cnoreabbrev <buffer> <expr> wq! (getcmdtype() == ':' && getcmdline() ==# 'wq!') ? 'q!' : 'wq!']])
-  end)
+  -- Leave Ex quit commands handled by session.attach_quit_guard(buf, ...)
 end
 
 local function mark_target(s, buf, rep)
@@ -778,6 +811,7 @@ show_result_card = function(s, result)
   end
 
   local function retry_save()
+    session.arm_discard(false)
     s.confirm_discard = false
     if not result.not_saved and store.pending_count() == 0 then return end
     local _, ok, err = store.flush_pending()
@@ -807,31 +841,26 @@ show_result_card = function(s, result)
   end
   delete_buf_safe(old_buf)
 
-  local function finish()
-    -- If leaving directly without returning to Dashboard and unsaved events exist,
-    -- require an explicit second key press so nothing is silently discarded.
-    if s.on_exit == nil and store.pending_count() > 0 then
-      local _, ok = store.flush_pending()
-      if ok then
-        result.not_saved = false
-        result.save_err = nil
-      elseif not s.confirm_discard then
-        s.confirm_discard = true
-        render_bg(s)
-        return
-      else
-        store.clear_pending()
-      end
+  local function go_home()
+    if s.on_exit then
+      cleanup(s, result)
+    else
+      try_leave(s, result, 'q')
     end
-    cleanup(s, result)
+  end
+
+  local function leave_result(cmd)
+    try_leave(s, result, cmd)
   end
 
   local function replay()
+    session.arm_discard(false)
     local id = s.id
     local opts = {
       seed = (s.seed or 1) + 17,
       on_exit = s.on_exit,
       record_lesson = s.record_lesson,
+      no_standalone_quit = s.no_standalone_quit,
     }
     s.on_exit = nil
     cleanup(s, nil)
@@ -842,21 +871,23 @@ show_result_card = function(s, result)
     vim.keymap.set('n', lhs, rhs, { buffer = rbuf, silent = true, nowait = true })
   end
 
+  s.quit_handler = leave_result
+  session.attach_quit_guard(rbuf, leave_result)
   map('s', retry_save)
 
   if s.kind == 'boss' and not result.won then
     map('<CR>', replay)
     map('r', replay)
-    map('q', finish)
-    map('Q', finish)
-    map('<Esc>', finish)
-    map('<C-c>', finish)
+    map('q', function() leave_result('q') end)
+    map('Q', function() leave_result('q') end)
+    map('<Esc>', function() leave_result('q') end)
+    map('<C-c>', function() leave_result('q') end)
   else
-    map('<CR>', finish)
-    map('q', finish)
-    map('Q', finish)
-    map('<Esc>', finish)
-    map('<C-c>', finish)
+    map('<CR>', go_home)
+    map('q', function() leave_result('q') end)
+    map('Q', function() leave_result('q') end)
+    map('<Esc>', function() leave_result('q') end)
+    map('<C-c>', function() leave_result('q') end)
     map('r', replay)
   end
 
@@ -964,7 +995,8 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   s.transitioning = true
   s.rep_index = idx
   s.rep_keys = 0
-  s.pending_keys = 0
+  s.pending_queue = {}
+  s.held_chain_keys = 0
   s.show_solution = false
   s.flash_msg = nil
   if not is_retry then
@@ -978,18 +1010,15 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     s.total_par = (s.total_par or 0) + s.rep.par
     battle.start_rep(s.battle, s.rep.par)
     s.held_chain_active = (s.prev_solve_key ~= nil)
-    s.held_chain_start_charge = s.battle.charge_keys
     s.last_key_at = s.prev_solve_at or 0
   elseif keep_held_chain then
-    -- Held-key overrun reset: preserve rep_no_crit, shield & combo, restore pre-chain boss charge
+    -- Held-key overrun reset: preserve rep_no_crit, shield & combo, keep boss charge untouched
     s.battle.rep_keys = 0
-    s.battle.charge_keys = s.held_chain_start_charge or 0
     s.held_chain_active = true
     s.last_key_at = now_ms()
   else
     battle.start_rep(s.battle, s.rep.par)
     s.held_chain_active = false
-    s.held_chain_start_charge = s.battle.charge_keys
   end
 
   -- Create a brand-new scratch buffer so undo history can NEVER cross reps
@@ -1036,7 +1065,8 @@ local function solve_current_rep(s)
   local solved_skill = s.rep.skill
   local had_miss = s.rep_had_miss
   local no_crit = s.rep_no_crit == true
-  s.pending_keys = 0
+  s.pending_queue = {}
+  s.held_chain_keys = 0
   s.transitioning = true
   -- Record solving key + timestamp for held-key overrun detection (never drops input)
   s.prev_solve_key = s.last_counted_key
@@ -1060,25 +1090,35 @@ local function check_progress(s)
   end
 
   local b = s.battle
-  while s.pending_keys > 0 and not s.closing and not s.showing_result and not s.transitioning do
-    local will_overrun = (b.kind == 'lesson' and (b.rep_keys + 1) > b.miss_limit)
-      or (b.kind == 'boss' and (b.charge_keys + 1) >= b.charge_limit)
-    if will_overrun and s.held_chain_active then
-      -- Continuously held solving key overran: keep all keys in total_keys,
-      -- disable crit for this rep, restore pre-chain boss charge, keep shield & combo.
+  while #s.pending_queue > 0 and not s.closing and not s.showing_result and not s.transitioning do
+    local is_held = table.remove(s.pending_queue, 1)
+    if b.kind == 'boss' and is_held then
+      -- Continuous hold carried over from previous solve NEVER charges the boss;
+      -- keys still count in total_keys and overrun resets the rep without crit.
+      s.held_chain_keys = s.held_chain_keys + 1
+      if s.held_chain_keys >= b.charge_limit then
+        s.rep_no_crit = true
+        s.rep_had_miss = true
+        s.pending_queue = {}
+        start_rep(s, s.rep_index, true, true)
+        s.flash_msg = 'Held key overrun — rep reset (shield & combo kept, no crit).'
+        render_bg(s)
+        return
+      end
+    elseif b.kind == 'lesson' and is_held and (b.rep_keys + 1) > b.miss_limit then
       s.rep_no_crit = true
       s.rep_had_miss = true
-      s.pending_keys = 0
+      s.pending_queue = {}
       start_rep(s, s.rep_index, true, true)
       s.flash_msg = 'Held key overrun — rep reset (shield & combo kept, no crit).'
       render_bg(s)
       return
-    end
-    s.pending_keys = s.pending_keys - 1
-    local fx = battle.apply(b, { type = 'key' })
-    if #fx > 0 then
-      local stopped = handle_effects(s, fx, nil, false)
-      if stopped then return end
+    else
+      local fx = battle.apply(b, { type = 'key' })
+      if #fx > 0 then
+        local stopped = handle_effects(s, fx, nil, false)
+        if stopped then return end
+      end
     end
   end
   render_bg(s)
@@ -1091,9 +1131,9 @@ local function is_countable_key(raw_key, mode)
   if b1 == 0x80 then return false end
   -- Ignore command-line mode keys
   if mode:sub(1, 1) == 'c' then return false end
-  -- In Normal mode, ignore meta/quit/help keys and redundant <Esc>
+  -- In Normal mode, ignore meta/quit/help/window-prefix keys and redundant <Esc>
   if mode == 'n' then
-    if raw_key == '?' or raw_key == 'Q' or raw_key == ':' or raw_key == '\3' or raw_key == '\27' then
+    if raw_key == '?' or raw_key == 'Q' or raw_key == 'Z' or raw_key == ':' or raw_key == '\3' or raw_key == '\23' or raw_key == '\27' then
       return false
     end
   end
@@ -1136,6 +1176,7 @@ function M.play(id, opts)
     record_lesson = record_lesson,
     seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
     on_exit = opts.on_exit,
+    no_standalone_quit = opts.no_standalone_quit == true,
     ascii = (gfx_mode == 'ascii'),
     colour = colour,
     motion = st.settings.motion ~= false,
@@ -1145,7 +1186,8 @@ function M.play(id, opts)
     start_ms = now_ms(),
     rep_index = 1,
     rep_keys = 0,
-    pending_keys = 0,
+    pending_queue = {},
+    held_chain_keys = 0,
     total_keys = 0,
     total_par = 0,
     rep_records = {},
@@ -1155,7 +1197,6 @@ function M.play(id, opts)
     prev_solve_key = nil,
     prev_solve_at = 0,
     held_chain_active = false,
-    held_chain_start_charge = 0,
     last_key_at = 0,
     too_small = false,
     showing_result = false,
@@ -1239,6 +1280,36 @@ function M.play(id, opts)
       callback = function(ev)
         if s.closing then return end
         if tostring(s.edit_win) == tostring(ev.match) or tostring(s.bg_win) == tostring(ev.match) then
+          if store.pending_count() > 0 then
+            local _, ok = store.flush_pending()
+            if ok then
+              session.arm_discard(false)
+              cleanup(s, s.showing_result and s.result or nil)
+              return
+            end
+            local no_quit = s.no_standalone_quit
+            if not session.is_discard_armed() then
+              session.arm_discard(true)
+              s.on_exit = nil
+              cleanup(s, nil)
+              vim.schedule(function()
+                require('neoquest.arcade.home').open({
+                  instant = true,
+                  warn_discard = true,
+                  no_standalone_quit = no_quit,
+                })
+              end)
+              return
+            end
+            session.arm_discard(false)
+            store.clear_pending()
+            s.on_exit = nil
+            cleanup(s, nil)
+            if vim.g.neoquest_standalone and not no_quit then
+              vim.cmd('qa!')
+            end
+            return
+          end
           cleanup(s, s.showing_result and s.result or nil)
         end
       end,
@@ -1251,18 +1322,29 @@ function M.play(id, opts)
       if api.nvim_get_current_win() ~= s.edit_win then
         return
       end
+      -- Ignore internal/special key codes (0x80..., including Lua keymap callbacks like ZZ/ZQ/<C-w>c)
+      if type(key) == 'string' and key:byte(1) == 0x80 then
+        return
+      end
       -- Neovim 0.9 has no `typed` argument; use `typed` when present and non-empty, else `key`.
       local raw = (type(typed) == 'string' and #typed > 0) and typed or key
       local mode = api.nvim_get_mode().mode
 
       -- If the preceding key in a fast typeahead burst already satisfied the rep goal
       -- before Neovim fired CursorMoved, advance synchronously without dropping this key.
-      if s.pending_keys > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
+      if #s.pending_queue > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
         solve_current_rep(s)
         if s.closing or s.showing_result then
           return
         end
         mode = api.nvim_get_mode().mode
+      end
+
+      -- Ignore the completion key of <C-w>c / <C-w>q window-quit chords
+      local prev_raw = s.prev_raw_key
+      s.prev_raw_key = raw
+      if mode == 'n' and prev_raw == '\23' and (raw == 'c' or raw == 'q' or raw == '\3' or raw == '\17') then
+        return
       end
 
       if not is_countable_key(raw, mode) then
@@ -1278,18 +1360,19 @@ function M.play(id, opts)
       s.last_key_at = t
 
       -- Clear temporary arrow/mouse/discard flash on real Vim input
+      session.arm_discard(false)
       s.confirm_discard = false
       if s.flash_msg then s.flash_msg = nil end
       s.last_counted_key = raw
       s.rep_keys = s.rep_keys + 1
       s.total_keys = s.total_keys + 1
-      s.pending_keys = s.pending_keys + 1
+      s.pending_queue[#s.pending_queue + 1] = s.held_chain_active
 
       if not s.flush_scheduled then
         s.flush_scheduled = true
         vim.schedule(function()
           s.flush_scheduled = false
-          if not s.closing and not s.transitioning and not s.showing_result and s.pending_keys > 0 then
+          if not s.closing and not s.transitioning and not s.showing_result and #s.pending_queue > 0 then
             check_progress(s)
           end
         end)

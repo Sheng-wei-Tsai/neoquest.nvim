@@ -93,6 +93,24 @@ The third independent QA review of `bbd95d5` traced the remaining blockers to tw
 | `SIGKILL` during writing | Loses at most the round being written; subsequent writes recover cleanly | `tests/arcade.lua` Task 2 SIGKILL (**PASS** on 0.13.0 & 0.9.5) |
 | 10,000-round load time `< 100 ms` | Measured **16.1 ms** on Neovim `0.13.0` and **15.3 ms** on Neovim `0.9.5` | `tests/arcade.lua` Task 2 10k benchmark (**PASS** on 0.13.0 & 0.9.5) |
 
+### Fifth Pass (Fourth QA Round on `35880bc`) — Final Targeted Fixes & Accepted Limitations
+
+The fourth independent QA review of `35880bc` confirmed the lock-free installer and JSONL journal redesign worked and reported 5 remaining items to fix plus 2 accepted known limitations:
+
+| Finding | Fix Summary | Verification Test & Result |
+| --- | --- | --- |
+| F3: Concurrent partial write joined onto intact event | `store.lua` always writes `"\n" .. json .. "\n"` in a single `O_APPEND` `write(2)` call without pre-checking the last byte; `load()` skips empty lines | `tests/arcade.lua` Task 2 Finding 3 (**PASS** on `0.13.0` & `0.9.5`) |
+| F4: `:q` / `:q!` / `:qa` / `:wq` / `ZZ` / `ZQ` / `<C-w>c` / window close bypassed unsaved confirmation | Shared `session.attach_quit_guard` + `discard_armed` guard wired into Dashboard, Result Card, Arena, and `pause_buf` plus `WinClosed` Dashboard reopen with warning; 2nd attempt leaves cleanly in both standalone and plugin modes | `tests/arcade.lua` Task 6 Finding 4a–4f (**PASS** on `0.13.0` & `0.9.5`) |
+| F5: Appending past `MAX_JOURNAL_SIZE` (64 MiB) reported success while `load()` skipped the file | `store.lua` checks `fstat.size + #payload > MAX_JOURNAL_SIZE` before appending, refuses with `'file_too_large'`, keeps event queued, and reports not saved | `tests/arcade.lua` Task 2 Finding 5 (**PASS** on `0.13.0` & `0.9.5`) |
+| F6: Updating with system `nvim` dropped link to existing bundled `nvim` | `install.sh` always links an existing runnable pinned bundled Neovim into new releases even when system `nvim` is used; `scripts/neoquest` error includes the exact `curl -fsSL ... install.sh \| sh` reinstall command | `tests/install.sh` Test 14 (**PASS** on `0.13.0` & `0.9.5`) |
+| F7: Partial boss hold charged the boss before overrun | `arena.lua` tracks held-chain keys in a FIFO `pending_queue`; continuous hold keys carried over from the previous solve never charge the boss (including partial holds ending before overrun) while still counting in `total_keys` | `tests/arcade.lua` Task 4 C5b Finding 7 (**PASS** on `0.13.0` & `0.9.5`) |
+
+#### Accepted Known Limitations
+
+- **Save path symlinks (4th QA Finding 1)**: The journal path follows a symlink because users legitimately symlink their XDG data folders; the game only appends.
+- **TOCTOU command replacement during final swap (4th QA Finding 2)**: A foreign file appearing at `$HOME/.local/bin/neoquest` in the instant between the ownership check and the atomic symlink rename is accepted as an unpreventable POSIX filesystem race.
+- **Read-only last-insert register `.` (3rd QA Finding 8)**: Neovim does not allow writing the read-only `.` register via `setreg` (`E354`), so edits made in plugin mode remain in `.`.
+
 ### Part 2 Visual Upgrades
 
 - **Solid 2×2 quadrant-block rings** with value & goal centered inside each ring and clearly visible unfilled track (`NO_COLOR` uses `░` track for non-color distinction).
@@ -129,9 +147,9 @@ The third independent QA review of `bbd95d5` traced the remaining blockers to tw
 - `make test` — **PASS** (151/151 specs)
 - `make test-engineering` — **PASS**
 - `make test-forge` — **PASS**
-- `make test-arcade` (Neovim `0.13.0`) — **PASS** (all 16,000 drill cases, 10k load in 16.1 ms, 8×50=400, SIGKILL, ef6d83e+new, F1/F3/F4/F5/F7)
-- `make NVIM=.../v0.9.5/bin/nvim test-arcade` (Neovim `0.9.5`) — **PASS** (all 16,000 drill cases, 10k load in 15.3 ms, 0 `E21`)
-- `make test-install` (Neovim `0.13.0` & `0.9.5`, Tests 1–13) — **PASS**
+- `make test-arcade` (Neovim `0.13.0`) — **PASS** (all 16,000 drill cases, 10k load in 17.7 ms, 8×50=400, SIGKILL, ef6d83e+new, 4th QA F3/F4/F5/F7)
+- `make NVIM=.../v0.9.5/bin/nvim test-arcade` (Neovim `0.9.5`) — **PASS** (all 16,000 drill cases, 10k load in 15.2 ms, 0 `E21`)
+- `make test-install` (Neovim `0.13.0` & `0.9.5`, Tests 1–14) — **PASS**
 - `scripts/arcade-smoke.sh` (`80x24` and `120x35`, `tmux -f /dev/null`) — **PASS**
 
 ## Environments Not Tested
