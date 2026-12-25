@@ -316,8 +316,6 @@ local function gen_1_1(n, rng, force_skill)
   local dist = slot.dist
   local lines = copy_lines(pick(rng, VERTICAL_BLOCKS))
   local num = #lines
-  local col = rng(2, 14)
-
   local start_r, target_r
   if dir == 'j' then
     start_r = rng(1, num - dist)
@@ -326,6 +324,16 @@ local function gen_1_1(n, rng, force_skill)
     start_r = rng(1 + dist, num)
     target_r = start_r - dist
   end
+
+  local valid_cols = {}
+  for c = 2, 16 do
+    local ch_t = lines[target_r]:sub(c + 1, c + 1)
+    local ch_s = lines[start_r]:sub(c + 1, c + 1)
+    if ch_t ~= '' and ch_t ~= ' ' and ch_s ~= '' and ch_s ~= ' ' then
+      valid_cols[#valid_cols + 1] = c
+    end
+  end
+  local col = #valid_cols > 0 and pick(rng, valid_cols) or rng(2, 10)
 
   local sol = string.rep(dir, dist)
   local word_dir = (dir == 'j') and 'down' or 'up'

@@ -524,3 +524,186 @@ do
 
   print('PASS Task 3: battle rules, 200-seed real Neovim solutions, BFS optimality & boss phases')
 end
+
+-- =========================================================================
+-- Task 4: Arena tests
+-- =========================================================================
+do
+  local api = vim.api
+  local store = require('neoquest.arcade.store')
+  local arena = require('neoquest.arcade.arena')
+
+  local function feed(seq)
+    api.nvim_feedkeys(api.nvim_replace_termcodes(seq, true, false, true), 'xt', false)
+  end
+
+  local function valid_buf_count()
+    local c = 0
+    for _, b in ipairs(api.nvim_list_bufs()) do
+      if api.nvim_buf_is_valid(b) and api.nvim_buf_is_loaded(b) then
+        c = c + 1
+      end
+    end
+    return c
+  end
+
+  vim.o.columns, vim.o.lines = 100, 30
+  reset_save(store)
+
+  -- 1) Full 1.1 round recorded once
+  do
+    local exited, exit_result = false, nil
+    arena.play('1.1', {
+      seed = 42,
+      on_exit = function(res)
+        exited = true
+        exit_result = res
+      end,
+    })
+    assert(arena.is_open(), 'arena should be open')
+    for i = 1, 10 do
+      local rep = arena.current_rep()
+      assert(rep ~= nil, 'missing rep ' .. i)
+      feed(rep.solution)
+      vim.wait(50, function() return false end, 10)
+    end
+    -- Round should be complete and recorded once in store
+    local st, err = store.load()
+    assert(err == nil and st.lessons['1.1'] and st.lessons['1.1'].clears == 1,
+      'expected 1.1 recorded exactly once, got ' .. vim.inspect(st.lessons['1.1']))
+    assert(st.lessons['1.1'].rounds[1].crits == 10,
+      'expected 10 crits, got ' .. tostring(st.lessons['1.1'].rounds[1].crits))
+    -- Exit result card
+    feed('<CR>')
+    assert(exited and not arena.is_open(), 'arena should close after result card <CR>')
+    assert(exit_result and exit_result.won == true, 'expected exit_result.won == true')
+    -- Still recorded exactly once
+    local st2 = store.load()
+    assert(st2.lessons['1.1'].clears == 1, 'round should not be double-recorded')
+  end
+
+  -- 2) Exit mid-round records nothing; test each quit command (Q, :q, :q!, :wq, ZZ, <C-c>)
+  do
+    reset_save(store)
+    local quit_cmds = { 'Q', ':q<CR>', ':q!<CR>', ':wq<CR>', 'ZZ', '<C-c>' }
+    for _, qcmd in ipairs(quit_cmds) do
+      local exited, res = false, 'sentinel'
+      arena.play('1.1', {
+        seed = 7,
+        on_exit = function(r)
+          exited = true
+          res = r
+        end,
+      })
+      -- Solve 2 reps first so we are truly mid-round
+      for _ = 1, 2 do
+        local rep = arena.current_rep()
+        feed(rep.solution)
+        vim.wait(20, function() return false end, 10)
+      end
+      feed(qcmd)
+      vim.wait(30, function() return exited end, 5)
+      assert(exited and not arena.is_open(), 'quit command failed to close arena: ' .. qcmd)
+      assert(res == nil, 'mid-round quit should pass nil result for ' .. qcmd)
+      local st = store.load()
+      assert(st.lessons['1.1'] == nil, 'mid-round quit must record nothing for ' .. qcmd)
+    end
+  end
+
+  -- 3) Leftover keys after a solve must not count against the next rep
+  do
+    reset_save(store)
+    arena.play('1.1', { seed = 11 })
+    local rep1 = arena.current_rep()
+    assert(rep1.solution == 'j')
+    -- Send solution PLUS 4 extra 'j's in one burst (simulating held j)
+    feed('jjjjj')
+    vim.wait(40, function() return false end, 10)
+    local rep2 = arena.current_rep()
+    assert(rep2 ~= nil, 'should have advanced to rep 2')
+    local st_info = arena.debug_state()
+    assert(st_info.rep_index == 2, 'expected rep_index=2, got ' .. tostring(st_info.rep_index))
+    assert(st_info.rep_keys == 0, 'leftover keys leaked into rep 2: ' .. tostring(st_info.rep_keys))
+    feed('Q')
+  end
+
+  -- 4) 'u' after a solve must not undo the previous rep (fresh scratch buffer per rep)
+  do
+    reset_save(store)
+    arena.play('1.3', { seed = 5 })
+    local rep1 = arena.current_rep()
+    local buf1 = api.nvim_get_current_buf()
+    feed(rep1.solution)
+    vim.wait(40, function() return false end, 10)
+    local buf2 = api.nvim_get_current_buf()
+    assert(buf2 ~= buf1, 'each rep must use a fresh scratch buffer')
+    local lines_before_u = api.nvim_buf_get_lines(buf2, 0, -1, false)
+    feed('u')
+    vim.wait(20, function() return false end, 10)
+    local lines_after_u = api.nvim_buf_get_lines(buf2, 0, -1, false)
+    assert(vim.deep_equal(lines_before_u, lines_after_u), 'u changed fresh rep buffer!')
+    feed('Q')
+  end
+
+  -- 5) Resize to 60x20 mid-round and back to 100x30: round survives
+  do
+    reset_save(store)
+    arena.play('1.1', { seed = 19 })
+    for _ = 1, 3 do
+      feed(arena.current_rep().solution)
+      vim.wait(20, function() return false end, 10)
+    end
+    assert(arena.debug_state().rep_index == 4)
+    vim.o.columns, vim.o.lines = 60, 20
+    api.nvim_exec_autocmds('VimResized', {})
+    vim.wait(20, function() return false end, 10)
+    assert(arena.is_open() and arena.debug_state().too_small == true, 'expected too_small notice at 60x20')
+    vim.o.columns, vim.o.lines = 100, 30
+    api.nvim_exec_autocmds('VimResized', {})
+    vim.wait(20, function() return false end, 10)
+    assert(arena.is_open() and arena.debug_state().too_small == false, 'should recover at 100x30')
+    assert(arena.debug_state().rep_index == 4, 'rep_index lost across resize')
+    -- Complete remaining 7 reps after resize
+    for _ = 4, 10 do
+      feed(arena.current_rep().solution)
+      vim.wait(20, function() return false end, 10)
+    end
+    local st = store.load()
+    assert(st.lessons['1.1'] and st.lessons['1.1'].clears == 1, 'round should complete after resize recovery')
+    feed('<CR>')
+  end
+
+  -- 6) Ten open/close cycles leave window, buffer, autocmd and option counts unchanged
+  do
+    reset_save(store)
+    local orig_win = api.nvim_get_current_win()
+    local orig_buf = api.nvim_get_current_buf()
+    local orig_wins = #api.nvim_list_wins()
+    local orig_bufs = valid_buf_count()
+    local orig_aus = #api.nvim_get_autocmds({})
+    local orig_mouse = vim.o.mouse
+    local orig_showmode = vim.o.showmode
+
+    for cycle = 1, 10 do
+      arena.play('1.1', { seed = cycle })
+      feed(arena.current_rep().solution)
+      vim.wait(10, function() return false end, 5)
+      feed('Q')
+      vim.wait(20, function() return not arena.is_open() end, 5)
+    end
+
+    assert(api.nvim_get_current_win() == orig_win, 'current window changed')
+    assert(api.nvim_get_current_buf() == orig_buf, 'current buffer changed')
+    assert(#api.nvim_list_wins() == orig_wins,
+      string.format('window count leaked: %d -> %d', orig_wins, #api.nvim_list_wins()))
+    assert(valid_buf_count() == orig_bufs,
+      string.format('buffer count leaked: %d -> %d', orig_bufs, valid_buf_count()))
+    assert(#api.nvim_get_autocmds({}) == orig_aus,
+      string.format('autocmd count leaked: %d -> %d', orig_aus, #api.nvim_get_autocmds({})))
+    assert(vim.o.mouse == orig_mouse, 'mouse option not restored')
+    assert(vim.o.showmode == orig_showmode, 'showmode option not restored')
+  end
+
+  reset_save(store)
+  print('PASS Task 4: arena (full round, mid-round quits, leftover keys, undo isolation, resize, 10x leak check)')
+end
