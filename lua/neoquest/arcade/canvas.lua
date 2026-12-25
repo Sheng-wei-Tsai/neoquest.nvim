@@ -275,7 +275,7 @@ function M.ring(pct, cols, rows, stops, mode, center_lines)
   local max_rx = (cols - 0.5) / 2
   local max_ry = (rows - 0.25)
   local r_out = math.min(max_rx, max_ry)
-  local r_in = r_out * 0.68
+  local r_in = r_out * ((rows <= 6) and 0.74 or 0.68)
   local fill_frac = p / 100
 
   -- Build cell arrays first so center_lines can be stamped cleanly inside the hollow middle
@@ -330,11 +330,10 @@ function M.ring(pct, cols, rows, stops, mode, center_lines)
     end
   end
 
-  -- Overlay optional centered labels INSIDE the hollow ring interior
+  -- Overlay optional centered labels INSIDE the hollow ring interior with a clear 1-cell margin
   if type(center_lines) == 'table' and #center_lines > 0 then
-    -- Compute safe hollow interior width (approx 2 * r_in - 1 cols)
-    local hole_w = math.max(0, math.floor(r_in * 2 - 1.2))
-    local hole_h = math.max(0, math.floor(r_in - 0.6))
+    local hole_w = math.max(0, math.floor(r_in * 2 - 2.2))
+    local hole_h = math.max(0, math.floor(r_in - 0.5))
     local show_n = math.min(#center_lines, hole_h)
     if hole_w >= 4 and show_n >= 1 then
       local start_row = math.floor((rows - show_n) / 2) + 1
@@ -344,14 +343,21 @@ function M.ring(pct, cols, rows, stops, mode, center_lines)
         local row_i = start_row + idx - 1
         local start_col = math.floor((cols - #txt) / 2) + 1
         local lbl_hl = (idx == 1) and M.STOPS.center or M.STOPS.sub
-        for k = 1, #txt do
-          local col_i = start_col + k - 1
-          if row_i >= 1 and row_i <= rows and col_i >= 1 and col_i <= cols then
-            -- Only overwrite empty interior cells (never erase ring walls)
-            if cell_grid[row_i][col_i] == ' ' then
-              cell_grid[row_i][col_i] = txt:sub(k, k)
-              hl_grid[row_i][col_i] = lbl_hl
+        -- Verify the entire text span AND its immediate left/right neighbors are empty space
+        local fits_with_gap = (row_i >= 1 and row_i <= rows and start_col >= 2 and (start_col + #txt) <= cols)
+        if fits_with_gap then
+          for k = -1, #txt do
+            if cell_grid[row_i][start_col + k] ~= ' ' then
+              fits_with_gap = false
+              break
             end
+          end
+        end
+        if fits_with_gap then
+          for k = 1, #txt do
+            local col_i = start_col + k - 1
+            cell_grid[row_i][col_i] = txt:sub(k, k)
+            hl_grid[row_i][col_i] = lbl_hl
           end
         end
       end

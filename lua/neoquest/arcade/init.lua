@@ -3,9 +3,13 @@ local M = {}
 local store = require('neoquest.arcade.store')
 local arena = require('neoquest.arcade.arena')
 local home = require('neoquest.arcade.home')
+local session = require('neoquest.arcade.session')
 
 function M.open(opts)
   opts = opts or {}
+  if not session.can_open() then
+    return false
+  end
   local st, err = store.load()
   local has_clears = false
   for _, rec in pairs(st.lessons or {}) do
