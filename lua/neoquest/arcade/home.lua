@@ -8,6 +8,7 @@ local store = require('neoquest.arcade.store')
 local drills = require('neoquest.arcade.drills')
 local canvas = require('neoquest.arcade.canvas')
 local arena = require('neoquest.arcade.arena')
+local session = require('neoquest.arcade.session')
 
 local NS = api.nvim_create_namespace('neoquest_arcade_home')
 local TIME_GOAL_SECONDS = 600
@@ -212,9 +213,14 @@ local function close_home(s, launch_cb)
   end
 
   if launch_cb then
+    session.stop_recording()
     launch_cb()
-  elseif vim.g.neoquest_standalone and not s.no_standalone_quit then
-    vim.cmd('qa!')
+    session.leave()
+  else
+    session.leave()
+    if vim.g.neoquest_standalone and not s.no_standalone_quit then
+      vim.cmd('qa!')
+    end
   end
 end
 
@@ -572,6 +578,7 @@ function M.open(opts)
   end
 
   local st, save_err = store.load()
+  session.enter()
   local s = {
     state = st,
     save_err = save_err,

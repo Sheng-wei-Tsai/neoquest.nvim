@@ -47,13 +47,21 @@ local function center_ascii(s, cols)
   return string.rep(' ', left) .. clean .. string.rep(' ', right)
 end
 
+local function env_nonempty(tbl, key)
+  local v = tbl[key]
+  if type(v) == 'string' and v ~= '' then
+    return v
+  end
+  return nil
+end
+
 function M.mode(settings, env)
   local e = env or vim.env
-  local no_color = e.NO_COLOR
-  local colour = not (no_color ~= nil and no_color ~= '')
+  local no_color = env_nonempty(e, 'NO_COLOR')
+  local colour = (no_color == nil)
 
-  local override = e.NEOQUEST_GRAPHICS
-  if VALID_MODES[override] then
+  local override = env_nonempty(e, 'NEOQUEST_GRAPHICS')
+  if override and VALID_MODES[override] then
     return override, colour
   end
 
@@ -62,24 +70,21 @@ function M.mode(settings, env)
     return pref, colour
   end
 
-  local term = (e.TERM or ''):lower()
+  local term = (env_nonempty(e, 'TERM') or ''):lower()
   if term == 'linux' or term == 'dumb' then
     return 'ascii', colour
   end
 
-  local locale = (e.LC_ALL or e.LC_CTYPE or e.LANG or ''):lower()
-  local is_utf8
-  if env ~= nil then
-    is_utf8 = locale:find('utf%-?8') ~= nil
-  else
-    is_utf8 = locale:find('utf%-?8') ~= nil or (vim.o.encoding or ''):lower() == 'utf-8'
-  end
+  -- Detect UTF-8 strictly from environment locale (LC_ALL > LC_CTYPE > LANG),
+  -- NEVER from Neovim's internal vim.o.encoding (which is always 'utf-8').
+  local locale = (env_nonempty(e, 'LC_ALL') or env_nonempty(e, 'LC_CTYPE') or env_nonempty(e, 'LANG') or ''):lower()
+  local is_utf8 = locale:find('utf%-?8') ~= nil
   if not is_utf8 then
     return 'ascii', colour
   end
 
-  local colorterm = (e.COLORTERM or ''):lower()
-  local term_prog = (e.TERM_PROGRAM or ''):lower()
+  local colorterm = (env_nonempty(e, 'COLORTERM') or ''):lower()
+  local term_prog = (env_nonempty(e, 'TERM_PROGRAM') or ''):lower()
   local truecolor = colorterm:find('truecolor', 1, true) ~= nil
     or colorterm:find('24bit', 1, true) ~= nil
     or term:find('truecolor', 1, true) ~= nil
