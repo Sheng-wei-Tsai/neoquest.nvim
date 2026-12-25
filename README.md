@@ -23,7 +23,7 @@ curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master
 | `neoquest` | Start **Arcade** (first launch enters Lesson 1.1: `j` and `k`) |
 | `neoquest learn` | Open the **Engineering & Forge** curriculum |
 | `neoquest vim` | Open the **12-chapter Vim RPG** missions |
-| `neoquest uninstall` | Remove installed program files while keeping all saves |
+| `neoquest uninstall` | Remove the `neoquest` command symlink and print the program folder, size, save paths, and exact removal command (deletes no folders itself) |
 
 Plugin users can also run `:NeoQuest arcade` inside Neovim (`:NeoQuest` stays unchanged).
 
@@ -32,7 +32,7 @@ Plugin users can also run `:NeoQuest arcade` inside Neovim (`:NeoQuest` stays un
 Learn real Vim through short 10-rep battles and a 3-phase Boss fight (`Null Wyrm`), with a live terminal Dashboard featuring braille rings, history curves, and weak-spot drills (`full`, `256`, and `ascii` graphics modes):
 
 - **1.1 First Steps** (`j` `k`) · **1.2 Side Step** (`h` `l`) · **1.3 Switch Modes** (`i` `<Esc>`) · **1.4 Word Hopper** (`w` `b`) · **1.5 Word Edges** (`e` `W` `B` `E`) · **Boss: Null Wyrm**
-- Progress is saved atomically to `stdpath('data')/neoquest_arcade.json`, separate from existing saves.
+- Progress is appended cleanly to `stdpath('data')/neoquest_arcade.jsonl` (lock-free, single append write + fsync; legacy `neoquest_arcade.json` is read read-only if present), separate from existing saves.
 
 ![NeoQuest Arcade Dashboard (wide, full mode — invented sample practice data)](docs/proof/arcade/dashboard-wide.png)
 *Screenshot captured from real tmux terminal output using invented sample practice data. See [`docs/ARCADE_AUDIT.md`](docs/ARCADE_AUDIT.md) for all modes (`80x24`, `256`, `ascii`, battle CRIT, and Boss).*

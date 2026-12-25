@@ -1000,8 +1000,8 @@ NeoQuest Arcade is a beginner-friendly, battle-driven Vim trainer powered by rea
   - `neoquest` — Start Arcade (first launch drops straight into Lesson 1.1)
   - `neoquest learn` — Open the Engineering & Forge curriculum
   - `neoquest vim` — Open the 12-chapter Vim RPG campaign
-  - `neoquest uninstall` — Remove program files while keeping all save files
-- **Inside Neovim (plugin users)**: run `:NeoQuest arcade`. Your existing windows, buffers, and options are restored when you exit.
+  - `neoquest uninstall` — Remove only the `neoquest` command symlink (never deletes folders itself), then print the program folder, its size, save locations, and the exact `rm -rf` command if you want to remove the program folder
+- **Inside Neovim (plugin users)**: run `:NeoQuest arcade`. Your existing windows, buffers, options, and writable registers are restored when you exit (note: Neovim's read-only last-insert register `.` cannot be restored via `setreg` and reflects edits made during play).
 
 ### Chapter 1 Lessons & Boss
 
@@ -1038,4 +1038,4 @@ Clearing each lesson once unlocks the next; clearing all five unlocks the Null W
 
 ### Save Isolation
 
-Arcade stores progress atomically in `stdpath('data')/neoquest_arcade.json` using a lock directory for concurrent sessions. Corrupt or newer-version files are never overwritten; the Dashboard warns you and stays playable. Existing `progress.json` and `neoquest_learn.json` saves are never touched.
+Arcade stores progress in an append-only journal at `stdpath('data')/neoquest_arcade.jsonl` (lock-free single `O_APPEND` write + `fsync`), reading legacy `neoquest_arcade.json` read-only if present so older copies never conflict. Corrupt legacy files or unreadable journal lines are never overwritten; the Dashboard warns you and stays playable. Unsaved queued events stay visible in the Dashboard marked as not saved and require a second confirmation before discarding on quit. Existing `progress.json` and `neoquest_learn.json` saves are never touched.
