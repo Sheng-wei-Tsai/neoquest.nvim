@@ -12,35 +12,31 @@ local VALID_GRAPHICS = {
   ascii = true,
 }
 
-local ALLOWED_TOP_KEYS = {
-  version = true,
-  xp = true,
-  streak = true,
-  best_streak = true,
-  last_day = true,
-  onboarded = true,
-  settings = true,
-  lessons = true,
-  skills = true,
-  bosses = true,
+local ALLOWED_OLD_KEYS = {
+  version = true, xp = true, streak = true, best_streak = true, last_day = true,
+  onboarded = true, settings = true, lessons = true, skills = true, bosses = true,
 }
+local ALLOWED_SETTINGS_KEYS = { graphics = true, motion = true }
+local ALLOWED_LESSON_KEYS = { clears = true, sum_ms = true, sum_keys = true, best_ms = true, fewest_keys = true, rounds = true }
+local ALLOWED_ROUND_KEYS = { ms = true, keys = true, crits = true, kills = true, day = true }
+local ALLOWED_BOSS_KEYS = { wins = true, best_shield = true }
 
-local MAX_FILE_SIZE = 1048576
+local function only_keys(t, allowed)
+  for k in pairs(t) do
+    if not allowed[k] then return false end
+  end
+  return true
+end
+
+local MAX_OLD_SIZE = 1048576
+local MAX_JOURNAL_SIZE = 67108864
 local MAX_ROUNDS = 50
 local MAX_SKILL_SAMPLES = 30
 local MIN_WEAK_SAMPLES = 5
-local LOCK_WAIT_MS = 900
-local ORPHAN_LOCK_SEC = 2
 
-local lock_seq = 0
-local in_update = false
-local cached_self_start = nil
+local event_seq = 0
 local pending_ops = {}
-local flushing_pending = false
-
-local function now_ms()
-  return uv.hrtime() / 1e6
-end
+local rand_seeded = false
 
 local function is_nonneg_int(v)
   return type(v) == 'number' and v == v and v >= 0 and math.floor(v) == v and v < math.huge
@@ -66,26 +62,46 @@ local function today_str()
   return os.date('%Y-%m-%d')
 end
 
+local function day_serial(s)
+  if type(s) ~= 'string' or #s ~= 10 then return nil end
+  local y, m, d = s:match('^(%d%d%d%d)%-(%d%d)%-(%d%d)$')
+  if not y then return nil end
+  y, m, d = tonumber(y), tonumber(m), tonumber(d)
+  if m < 1 or m > 12 or d < 1 or d > 31 then return nil end
+  if m <= 2 then y = y - 1 end
+  local era = math.floor(y / 400)
+  local yoe = y - era * 400
+  local doy = math.floor((153 * (m + (m > 2 and -3 or 9)) + 2) / 5) + d - 1
+  local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+  return era * 146097 + doe - 719468
+end
+
 local function valid_day_str(s)
   if type(s) ~= 'string' then return false end
   if s == '' then return true end
-  return s:match('^%d%d%d%d%-%d%d%-%d%d$') ~= nil
-end
-
-local function date_ts(s)
-  if type(s) ~= 'string' then return nil end
-  local y, m, d = s:match('^(%d%d%d%d)%-(%d%d)%-(%d%d)$')
-  if not y then return nil end
-  return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+  return day_serial(s) ~= nil
 end
 
 local function day_diff(a, b)
-  local ta, tb = date_ts(a), date_ts(b)
-  if not ta or not tb then return 999 end
-  return math.floor((tb - ta) / 86400 + 0.5)
+  local sa, sb = day_serial(a), day_serial(b)
+  if not sa or not sb then return 999 end
+  return sb - sa
+end
+
+local function new_event_id()
+  if not rand_seeded then
+    rand_seeded = true
+    math.randomseed((uv.hrtime() % 2147483647) + uv.os_getpid())
+  end
+  event_seq = event_seq + 1
+  return string.format('%d-%s-%d-%06x', uv.os_getpid(), tostring(uv.hrtime()), event_seq, math.random(0, 0xffffff))
 end
 
 function M.path()
+  return fn.stdpath('data') .. '/neoquest_arcade.jsonl'
+end
+
+function M.legacy_path()
   return fn.stdpath('data') .. '/neoquest_arcade.json'
 end
 
@@ -107,482 +123,6 @@ function M.default_state()
   }
 end
 
-local function validate_and_copy(data)
-  if type(data) ~= 'table' then return nil, 'corrupt' end
-  if type(data.version) ~= 'number' or data.version ~= math.floor(data.version) or data.version < 1 then
-    return nil, 'corrupt'
-  end
-  if data.version > 1 then
-    return nil, 'newer'
-  end
-
-  for k in pairs(data) do
-    if not ALLOWED_TOP_KEYS[k] then
-      return nil, 'corrupt'
-    end
-  end
-
-  if not is_nonneg_int(data.xp) then return nil, 'corrupt' end
-  if not is_nonneg_int(data.streak) then return nil, 'corrupt' end
-  if not is_nonneg_int(data.best_streak) then return nil, 'corrupt' end
-  if not valid_day_str(data.last_day) then return nil, 'corrupt' end
-  if type(data.onboarded) ~= 'boolean' then return nil, 'corrupt' end
-
-  if type(data.settings) ~= 'table' then return nil, 'corrupt' end
-  for k in pairs(data.settings) do
-    if k ~= 'graphics' and k ~= 'motion' then return nil, 'corrupt' end
-  end
-  if not VALID_GRAPHICS[data.settings.graphics] then return nil, 'corrupt' end
-  if type(data.settings.motion) ~= 'boolean' then return nil, 'corrupt' end
-
-  if type(data.lessons) ~= 'table' then return nil, 'corrupt' end
-  if type(data.skills) ~= 'table' then return nil, 'corrupt' end
-  if type(data.bosses) ~= 'table' then return nil, 'corrupt' end
-
-  local st = M.default_state()
-  st.xp = data.xp
-  st.streak = data.streak
-  st.best_streak = data.best_streak
-  st.last_day = data.last_day
-  st.onboarded = data.onboarded
-  st.settings.graphics = data.settings.graphics
-  st.settings.motion = data.settings.motion
-
-  for id, rec in pairs(data.lessons) do
-    if type(id) ~= 'string' or type(rec) ~= 'table' then return nil, 'corrupt' end
-    for k in pairs(rec) do
-      if k ~= 'clears' and k ~= 'sum_ms' and k ~= 'sum_keys'
-        and k ~= 'best_ms' and k ~= 'fewest_keys' and k ~= 'rounds' then
-        return nil, 'corrupt'
-      end
-    end
-    if not is_nonneg_int(rec.clears) or not is_nonneg_num(rec.sum_ms) or not is_nonneg_int(rec.sum_keys) then
-      return nil, 'corrupt'
-    end
-    if rec.best_ms ~= nil and not is_nonneg_num(rec.best_ms) then return nil, 'corrupt' end
-    if rec.fewest_keys ~= nil and not is_nonneg_int(rec.fewest_keys) then return nil, 'corrupt' end
-    if not is_dense_array(rec.rounds) then return nil, 'corrupt' end
-
-    local rounds = {}
-    for i = 1, #rec.rounds do
-      local r = rec.rounds[i]
-      if type(r) ~= 'table' then return nil, 'corrupt' end
-      for k in pairs(r) do
-        if k ~= 'ms' and k ~= 'keys' and k ~= 'crits' and k ~= 'kills' and k ~= 'day' then
-          return nil, 'corrupt'
-        end
-      end
-      if not is_nonneg_num(r.ms) or not is_nonneg_int(r.keys) then
-        return nil, 'corrupt'
-      end
-      if not is_nonneg_int(r.crits) or not is_nonneg_int(r.kills) or not valid_day_str(r.day) then
-        return nil, 'corrupt'
-      end
-      rounds[i] = {
-        ms = r.ms,
-        keys = r.keys,
-        crits = r.crits,
-        kills = r.kills,
-        day = r.day,
-      }
-    end
-    st.lessons[id] = {
-      clears = rec.clears,
-      sum_ms = rec.sum_ms,
-      sum_keys = rec.sum_keys,
-      best_ms = rec.best_ms,
-      fewest_keys = rec.fewest_keys,
-      rounds = rounds,
-    }
-  end
-
-  for skill, list in pairs(data.skills) do
-    if type(skill) ~= 'string' or not is_dense_array(list) then return nil, 'corrupt' end
-    local copy = {}
-    for i = 1, #list do
-      if type(list[i]) ~= 'boolean' then return nil, 'corrupt' end
-      copy[i] = list[i]
-    end
-    st.skills[skill] = copy
-  end
-
-  for id, b in pairs(data.bosses) do
-    if type(id) ~= 'string' or type(b) ~= 'table' then return nil, 'corrupt' end
-    for k in pairs(b) do
-      if k ~= 'wins' and k ~= 'best_shield' then return nil, 'corrupt' end
-    end
-    if not is_nonneg_int(b.wins) or not is_nonneg_int(b.best_shield) then
-      return nil, 'corrupt'
-    end
-    st.bosses[id] = {
-      wins = b.wins,
-      best_shield = b.best_shield,
-    }
-  end
-
-  return st, nil
-end
-
-function M.load()
-  local p = M.path()
-  local stat = uv.fs_stat(p)
-  if not stat then
-    return M.default_state(), nil
-  end
-  if stat.type ~= 'file' or stat.size == 0 or stat.size > MAX_FILE_SIZE then
-    return M.default_state(), 'corrupt'
-  end
-  local fd = uv.fs_open(p, 'r', 420)
-  if not fd then
-    return M.default_state(), 'corrupt'
-  end
-  local raw = uv.fs_read(fd, stat.size, 0)
-  uv.fs_close(fd)
-  if type(raw) ~= 'string' or raw == '' then
-    return M.default_state(), 'corrupt'
-  end
-  local ok, data = pcall(vim.json.decode, raw)
-  if not ok then
-    return M.default_state(), 'corrupt'
-  end
-  local st, err = validate_and_copy(data)
-  if err then
-    return M.default_state(), err
-  end
-  return st, nil
-end
-
-local function encode_state(st)
-  local lessons = next(st.lessons) and st.lessons or vim.empty_dict()
-  local skills = next(st.skills) and st.skills or vim.empty_dict()
-  local bosses = next(st.bosses) and st.bosses or vim.empty_dict()
-  return vim.json.encode({
-    version = 1,
-    xp = st.xp,
-    streak = st.streak,
-    best_streak = st.best_streak,
-    last_day = st.last_day,
-    onboarded = st.onboarded == true,
-    settings = {
-      graphics = st.settings.graphics,
-      motion = st.settings.motion == true,
-    },
-    lessons = lessons,
-    skills = skills,
-    bosses = bosses,
-  })
-end
-
-local function read_small_file(path)
-  local fd = uv.fs_open(path, 'r', 420)
-  if not fd then return nil end
-  local st = uv.fs_fstat(fd)
-  local data = (st and st.size > 0 and st.size < 4096) and uv.fs_read(fd, st.size, 0) or nil
-  uv.fs_close(fd)
-  return data
-end
-
-local function write_owner_file(lock_dir, token)
-  local owner_path = lock_dir .. '/owner'
-  local tmp_path = lock_dir .. '/.owner.' .. tostring(uv.os_getpid()) .. '.' .. tostring(lock_seq)
-  local fd = uv.fs_open(tmp_path, 'w', 384)
-  if not fd then return false end
-  local wok = uv.fs_write(fd, token, 0)
-  uv.fs_close(fd)
-  if wok ~= #token then
-    pcall(uv.fs_unlink, tmp_path)
-    return false
-  end
-  local rok = uv.fs_rename(tmp_path, owner_path)
-  if not rok then
-    pcall(uv.fs_unlink, tmp_path)
-    return false
-  end
-  return true
-end
-
-local function pid_start_time(pid)
-  if not pid or pid <= 0 then return nil end
-  local out = fn.system({ 'ps', '-o', 'lstart=', '-p', tostring(pid) })
-  if vim.v.shell_error ~= 0 or type(out) ~= 'string' then return nil end
-  local trimmed = out:gsub('^%s+', ''):gsub('%s+$', '')
-  if trimmed == '' then return nil end
-  return trimmed
-end
-
-local function self_start_time()
-  if cached_self_start == nil then
-    cached_self_start = pid_start_time(uv.os_getpid()) or 'unknown'
-  end
-  return cached_self_start
-end
-
-local function is_pid_alive(pid)
-  if not pid or pid <= 0 then return false end
-  local res, _, err_name = uv.kill(pid, 0)
-  if res == 0 or err_name == 'EPERM' then
-    return true
-  end
-  if err_name == 'ESRCH' then
-    return false
-  end
-  return true
-end
-
-local function is_owner_alive(owner_raw)
-  if type(owner_raw) ~= 'string' or owner_raw == '' then return false end
-  local pid_s, start_s = owner_raw:match('^(%d+)|([^|]+)|')
-  local pid = tonumber(pid_s)
-  if not pid or not start_s or start_s == '' then
-    -- Malformed or legacy owner format without start time cannot prove identity
-    return false
-  end
-  if not is_pid_alive(pid) then
-    return false
-  end
-  if start_s ~= 'unknown' then
-    local cur_start = pid_start_time(pid)
-    if not cur_start or cur_start ~= start_s then
-      -- PID died or was reused by another process with a different start time
-      return false
-    end
-  end
-  return true
-end
-
-local function remove_lock_dir(lock_dir)
-  local sc = uv.fs_scandir(lock_dir)
-  if sc then
-    while true do
-      local name, ftype = uv.fs_scandir_next(sc)
-      if not name then break end
-      if (name == 'owner' or name:sub(1, 7) == '.owner.') and (ftype == 'file' or ftype == nil) then
-        pcall(uv.fs_unlink, lock_dir .. '/' .. name)
-      end
-    end
-  end
-  pcall(uv.fs_rmdir, lock_dir)
-end
-
-local function has_dead_temp_owner(lock_dir)
-  local sc = uv.fs_scandir(lock_dir)
-  if not sc then return false end
-  local found_temp = false
-  local any_alive = false
-  while true do
-    local name = uv.fs_scandir_next(sc)
-    if not name then break end
-    local tpid_s = name:match('^%.owner%.(%d+)%.')
-    if tpid_s then
-      found_temp = true
-      local raw = read_small_file(lock_dir .. '/' .. name)
-      if raw and raw ~= '' then
-        if is_owner_alive(raw) then any_alive = true end
-      else
-        if is_pid_alive(tonumber(tpid_s)) then any_alive = true end
-      end
-    end
-  end
-  return found_temp and not any_alive
-end
-
-local function acquire_lock(lock_dir)
-  local deadline = now_ms() + LOCK_WAIT_MS
-  local pid = uv.os_getpid()
-  local start_s = self_start_time()
-  lock_seq = lock_seq + 1
-  local my_token = string.format('%d|%s|%s:%d', pid, start_s, tostring(uv.hrtime()), lock_seq)
-
-  while true do
-    local ok, err_msg, err_name = uv.fs_mkdir(lock_dir, 448)
-    if ok then
-      if write_owner_file(lock_dir, my_token) then
-        return true, my_token, nil
-      end
-      remove_lock_dir(lock_dir)
-      return false, nil, 'io'
-    end
-
-    -- Fail immediately on any non-EEXIST error (EACCES, EPERM, EROFS, ENOENT, etc.)
-    if err_name ~= 'EEXIST' then
-      return false, nil, err_name or err_msg or 'mkdir_failed'
-    end
-
-    -- Lock exists: inspect owner file; NEVER evict a live owner with matching start time
-    local owner_path = lock_dir .. '/owner'
-    local owner_raw = read_small_file(owner_path)
-    if owner_raw then
-      if not is_owner_alive(owner_raw) then
-        -- Owner is confirmed dead or PID was reused. Re-verify token before reclaiming.
-        if read_small_file(owner_path) == owner_raw then
-          remove_lock_dir(lock_dir)
-        end
-      end
-    else
-      -- Crash before owner rename: check .owner.<pid>.<seq> or reclaim aged orphan dir
-      if has_dead_temp_owner(lock_dir) and not read_small_file(owner_path) then
-        remove_lock_dir(lock_dir)
-      else
-        local stat = uv.fs_stat(lock_dir)
-        if stat and stat.mtime and stat.mtime.sec then
-          if (os.time() - stat.mtime.sec) >= ORPHAN_LOCK_SEC and not read_small_file(owner_path) then
-            remove_lock_dir(lock_dir)
-          end
-        end
-      end
-    end
-
-    if now_ms() >= deadline then
-      return false, nil, 'locked'
-    end
-    uv.sleep(10)
-  end
-end
-
-local function release_lock(lock_dir, my_token)
-  if not my_token then return end
-  local owner_path = lock_dir .. '/owner'
-  -- Only release our own lock token
-  if read_small_file(owner_path) == my_token then
-    remove_lock_dir(lock_dir)
-  end
-end
-
-local function atomic_write(p, payload)
-  local fd, tmp, err_name = uv.fs_mkstemp(p .. '.XXXXXX')
-  if not fd then return false, err_name or 'mkstemp_failed' end
-  local wok = uv.fs_write(fd, payload, 0)
-  local synced = uv.fs_fsync(fd)
-  uv.fs_close(fd)
-  if wok ~= #payload or not synced then
-    pcall(uv.fs_unlink, tmp)
-    return false, 'write_failed'
-  end
-  local rok, _, rerr = uv.fs_rename(tmp, p)
-  if not rok then
-    pcall(uv.fs_unlink, tmp)
-    return false, rerr or 'rename_failed'
-  end
-  return true, nil
-end
-
-function M.update(mutator)
-  if in_update then
-    local st = M.load()
-    return st, false, 'reentrant'
-  end
-
-  local p = M.path()
-  local dir = fn.fnamemodify(p, ':h')
-  if fn.isdirectory(dir) == 0 then
-    local ok_mk = pcall(fn.mkdir, dir, 'p')
-    if not ok_mk or fn.isdirectory(dir) == 0 then
-      local st = M.load()
-      return st, false, 'mkdir_failed'
-    end
-  end
-
-  local lock_dir = p .. '.lock'
-  local locked, my_token, lock_err = acquire_lock(lock_dir)
-  if not locked then
-    local st = M.load()
-    return st, false, lock_err or 'locked'
-  end
-
-  in_update = true
-  local st, err = M.load()
-  if err ~= nil then
-    in_update = false
-    release_lock(lock_dir, my_token)
-    return st, false, err
-  end
-
-  local pending_applied = 0
-  if not flushing_pending and #pending_ops > 0 then
-    for _, op in ipairs(pending_ops) do
-      if op.kind == 'round' then
-        M.record_round(st, op.data)
-      elseif op.kind == 'boss' then
-        M.record_boss(st, op.data)
-      end
-      pending_applied = pending_applied + 1
-    end
-  end
-
-  local ok_mut, mut_err = pcall(mutator, st)
-  if not ok_mut then
-    in_update = false
-    release_lock(lock_dir, my_token)
-    error(mut_err)
-  end
-
-  local ok_enc, payload = pcall(encode_state, st)
-  local ok_write, write_err = false, 'encode_failed'
-  if ok_enc and type(payload) == 'string' then
-    ok_write, write_err = atomic_write(p, payload)
-  end
-
-  if ok_write and pending_applied > 0 then
-    for _ = 1, pending_applied do
-      table.remove(pending_ops, 1)
-    end
-  end
-
-  in_update = false
-  release_lock(lock_dir, my_token)
-  return st, ok_write, write_err
-end
-
-function M.pending_count()
-  return #pending_ops
-end
-
-function M.clear_pending()
-  pending_ops = {}
-end
-
-function M.flush_pending()
-  if #pending_ops == 0 then
-    local st, err = M.load()
-    return st, err == nil, err, 0
-  end
-  local xp_total = 0
-  flushing_pending = true
-  local st, ok, err = M.update(function(s)
-    xp_total = 0
-    for _, op in ipairs(pending_ops) do
-      if op.kind == 'round' then
-        xp_total = xp_total + M.record_round(s, op.data)
-      elseif op.kind == 'boss' then
-        xp_total = xp_total + M.record_boss(s, op.data)
-      end
-    end
-  end)
-  flushing_pending = false
-  if ok then
-    pending_ops = {}
-  end
-  return st, ok, err, xp_total
-end
-
-function M.save_round(r)
-  pending_ops[#pending_ops + 1] = { kind = 'round', data = r }
-  local st, ok, err, xp_total = M.flush_pending()
-  if not ok then
-    xp_total = 50 + 5 * (r.crits or 0) + 5 * (r.kills or 0)
-  end
-  return st, ok, err, xp_total
-end
-
-function M.save_boss(r)
-  pending_ops[#pending_ops + 1] = { kind = 'boss', data = r }
-  local st, ok, err, xp_total = M.flush_pending()
-  if not ok then
-    xp_total = r.won and 200 or 0
-  end
-  return st, ok, err, xp_total
-end
-
 local function touch_streak(st, day)
   local d = (type(day) == 'string' and day ~= '') and day or today_str()
   if st.last_day == d then
@@ -601,7 +141,90 @@ local function touch_streak(st, day)
   end
 end
 
-function M.record_round(st, r)
+local function validate_old_save(data)
+  if type(data) ~= 'table' or not is_nonneg_int(data.version) or data.version < 1 then
+    return nil, 'corrupt'
+  end
+  if data.version > 1 then return nil, 'newer' end
+  if not only_keys(data, ALLOWED_OLD_KEYS)
+    or not is_nonneg_int(data.xp) or not is_nonneg_int(data.streak) or not is_nonneg_int(data.best_streak)
+    or not valid_day_str(data.last_day) or type(data.onboarded) ~= 'boolean'
+    or type(data.settings) ~= 'table' or not only_keys(data.settings, ALLOWED_SETTINGS_KEYS)
+    or not VALID_GRAPHICS[data.settings.graphics] or type(data.settings.motion) ~= 'boolean'
+    or type(data.lessons) ~= 'table' or type(data.skills) ~= 'table' or type(data.bosses) ~= 'table' then
+    return nil, 'corrupt'
+  end
+
+  local st = M.default_state()
+  st.xp, st.streak, st.best_streak, st.last_day, st.onboarded =
+    data.xp, data.streak, data.best_streak, data.last_day, data.onboarded
+  st.settings.graphics, st.settings.motion = data.settings.graphics, data.settings.motion
+
+  for id, rec in pairs(data.lessons) do
+    if type(id) ~= 'string' or type(rec) ~= 'table' or not only_keys(rec, ALLOWED_LESSON_KEYS)
+      or not is_nonneg_int(rec.clears) or not is_nonneg_num(rec.sum_ms) or not is_nonneg_int(rec.sum_keys)
+      or (rec.best_ms ~= nil and not is_nonneg_num(rec.best_ms))
+      or (rec.fewest_keys ~= nil and not is_nonneg_int(rec.fewest_keys))
+      or not is_dense_array(rec.rounds) then
+      return nil, 'corrupt'
+    end
+    local rounds = {}
+    for i = 1, #rec.rounds do
+      local r = rec.rounds[i]
+      if type(r) ~= 'table' or not only_keys(r, ALLOWED_ROUND_KEYS)
+        or not is_nonneg_num(r.ms) or not is_nonneg_int(r.keys)
+        or not is_nonneg_int(r.crits) or not is_nonneg_int(r.kills) or not valid_day_str(r.day) then
+        return nil, 'corrupt'
+      end
+      rounds[i] = { ms = r.ms, keys = r.keys, crits = r.crits, kills = r.kills, day = r.day }
+    end
+    st.lessons[id] = {
+      clears = rec.clears, sum_ms = rec.sum_ms, sum_keys = rec.sum_keys,
+      best_ms = rec.best_ms, fewest_keys = rec.fewest_keys, rounds = rounds,
+    }
+  end
+
+  for skill, list in pairs(data.skills) do
+    if type(skill) ~= 'string' or not is_dense_array(list) then return nil, 'corrupt' end
+    local copy = {}
+    for i = 1, #list do
+      if type(list[i]) ~= 'boolean' then return nil, 'corrupt' end
+      copy[i] = list[i]
+    end
+    st.skills[skill] = copy
+  end
+
+  for id, b in pairs(data.bosses) do
+    if type(id) ~= 'string' or type(b) ~= 'table' or not only_keys(b, ALLOWED_BOSS_KEYS)
+      or not is_nonneg_int(b.wins) or not is_nonneg_int(b.best_shield) then
+      return nil, 'corrupt'
+    end
+    st.bosses[id] = { wins = b.wins, best_shield = b.best_shield }
+  end
+
+  return st, nil
+end
+
+local function load_legacy_readonly()
+  local p = M.legacy_path()
+  local stat = uv.fs_stat(p)
+  if not stat then return M.default_state(), nil end
+  if stat.type ~= 'file' or stat.size == 0 or stat.size > MAX_OLD_SIZE then
+    return M.default_state(), 'corrupt'
+  end
+  local fd = uv.fs_open(p, 'r', 420)
+  if not fd then return M.default_state(), 'corrupt' end
+  local raw = uv.fs_read(fd, stat.size, 0)
+  uv.fs_close(fd)
+  if type(raw) ~= 'string' or raw == '' then return M.default_state(), 'corrupt' end
+  local ok, data = pcall(vim.json.decode, raw)
+  if not ok then return M.default_state(), 'corrupt' end
+  local st, err = validate_old_save(data)
+  if err then return M.default_state(), err end
+  return st, nil
+end
+
+local function apply_round_fast(st, r, defer_streak)
   local id = tostring(r.lesson)
   local ms = math.max(0, math.floor(r.ms or 0))
   local keys = math.max(0, math.floor(r.keys or 0))
@@ -612,18 +235,15 @@ function M.record_round(st, r)
   local xp_gain = 50 + 5 * crits + 5 * kills
   st.xp = st.xp + xp_gain
   st.onboarded = true
-  touch_streak(st, day)
+  if defer_streak then
+    defer_streak[day] = true
+  else
+    touch_streak(st, day)
+  end
 
   local rec = st.lessons[id]
   if not rec then
-    rec = {
-      clears = 0,
-      sum_ms = 0,
-      sum_keys = 0,
-      best_ms = nil,
-      fewest_keys = nil,
-      rounds = {},
-    }
+    rec = { clears = 0, sum_ms = 0, sum_keys = 0, best_ms = nil, fewest_keys = nil, rounds = {} }
     st.lessons[id] = rec
   end
 
@@ -632,27 +252,27 @@ function M.record_round(st, r)
   rec.sum_keys = rec.sum_keys + keys
   rec.best_ms = rec.best_ms and math.min(rec.best_ms, ms) or ms
   rec.fewest_keys = rec.fewest_keys and math.min(rec.fewest_keys, keys) or keys
-  rec.rounds[#rec.rounds + 1] = {
-    ms = ms,
-    keys = keys,
-    crits = crits,
-    kills = kills,
-    day = day,
-  }
-  while #rec.rounds > MAX_ROUNDS do
-    table.remove(rec.rounds, 1)
+  local rounds = rec.rounds
+  rounds[#rounds + 1] = { ms = ms, keys = keys, crits = crits, kills = kills, day = day }
+  if not defer_streak then
+    while #rounds > MAX_ROUNDS do table.remove(rounds, 1) end
   end
 
-  for _, rep in ipairs(r.reps or {}) do
-    if type(rep.skill) == 'string' and rep.skill ~= '' then
-      local list = st.skills[rep.skill]
-      if not list then
-        list = {}
-        st.skills[rep.skill] = list
-      end
-      list[#list + 1] = rep.ok == true
-      while #list > MAX_SKILL_SAMPLES do
-        table.remove(list, 1)
+  local reps = r.reps
+  if reps then
+    for i = 1, #reps do
+      local rep = reps[i]
+      local sk = rep.skill
+      if type(sk) == 'string' and sk ~= '' then
+        local list = st.skills[sk]
+        if not list then
+          list = {}
+          st.skills[sk] = list
+        end
+        list[#list + 1] = rep.ok == true
+        if not defer_streak then
+          while #list > MAX_SKILL_SAMPLES do table.remove(list, 1) end
+        end
       end
     end
   end
@@ -660,7 +280,7 @@ function M.record_round(st, r)
   return xp_gain
 end
 
-function M.record_boss(st, r)
+local function apply_boss_fast(st, r, defer_streak)
   local id = tostring(r.boss or 'boss1')
   local won = r.won == true
   local shield = math.max(0, math.floor(r.shield or 0))
@@ -671,20 +291,325 @@ function M.record_boss(st, r)
     b = { wins = 0, best_shield = 0 }
     st.bosses[id] = b
   end
-
-  if not won then
-    return 0
-  end
+  if not won then return 0 end
 
   local xp_gain = (b.wins == 0) and 200 or 50
   b.wins = b.wins + 1
-  if shield > b.best_shield then
-    b.best_shield = shield
-  end
+  if shield > b.best_shield then b.best_shield = shield end
   st.xp = st.xp + xp_gain
   st.onboarded = true
-  touch_streak(st, day)
+  if defer_streak then
+    defer_streak[day] = true
+  else
+    touch_streak(st, day)
+  end
   return xp_gain
+end
+
+local function apply_event(st, ev, seen_ids, streak_days)
+  if type(ev) ~= 'table' or type(ev.id) ~= 'string' or ev.id == '' or type(ev.type) ~= 'string' then
+    return false
+  end
+  if seen_ids[ev.id] then return true end
+
+  if ev.type == 'round' then
+    if type(ev.lesson) ~= 'string' or ev.lesson == ''
+      or not is_nonneg_num(ev.ms) or not is_nonneg_int(ev.keys)
+      or not is_nonneg_int(ev.crits) or not is_nonneg_int(ev.kills)
+      or not valid_day_str(ev.day) or ev.day == '' then
+      return false
+    end
+    if ev.reps ~= nil then
+      if not is_dense_array(ev.reps) then return false end
+      for i = 1, #ev.reps do
+        local rep = ev.reps[i]
+        if type(rep) ~= 'table' or type(rep.skill) ~= 'string' or type(rep.ok) ~= 'boolean' then
+          return false
+        end
+      end
+    end
+    seen_ids[ev.id] = true
+    apply_round_fast(st, ev, streak_days)
+    return true
+  elseif ev.type == 'boss' then
+    if type(ev.boss) ~= 'string' or ev.boss == ''
+      or type(ev.won) ~= 'boolean' or not is_nonneg_int(ev.shield)
+      or not valid_day_str(ev.day) or ev.day == '' then
+      return false
+    end
+    seen_ids[ev.id] = true
+    apply_boss_fast(st, ev, streak_days)
+    return true
+  elseif ev.type == 'settings' then
+    if ev.graphics ~= nil and not VALID_GRAPHICS[ev.graphics] then return false end
+    if ev.motion ~= nil and type(ev.motion) ~= 'boolean' then return false end
+    seen_ids[ev.id] = true
+    if ev.graphics ~= nil then st.settings.graphics = ev.graphics end
+    if ev.motion ~= nil then st.settings.motion = ev.motion end
+    return true
+  end
+
+  -- Unknown event type: skip silently and preserve bytes
+  seen_ids[ev.id] = true
+  return true
+end
+
+local function trim_tail(list, max_n)
+  local n = #list
+  if n <= max_n then return list end
+  local out = {}
+  local offset = n - max_n
+  for i = 1, max_n do
+    out[i] = list[offset + i]
+  end
+  return out
+end
+
+function M.load(opts)
+  local st, old_err = load_legacy_readonly()
+  local seen_ids = {}
+  local streak_days = {}
+  local bad_lines = 0
+
+  local jp = M.path()
+  local stat = uv.fs_stat(jp)
+  if stat then
+    if stat.type ~= 'file' or stat.size > MAX_JOURNAL_SIZE then
+      bad_lines = 1
+    elseif stat.size > 0 then
+      local fd = uv.fs_open(jp, 'r', 420)
+      if not fd then
+        bad_lines = 1
+      else
+        local raw = uv.fs_read(fd, stat.size, 0)
+        uv.fs_close(fd)
+        if type(raw) ~= 'string' then
+          bad_lines = 1
+        else
+          for line in raw:gmatch('[^\r\n]+') do
+            if line:match('%S') then
+              local ok, ev = pcall(vim.json.decode, line)
+              if not ok or not apply_event(st, ev, seen_ids, streak_days) then
+                bad_lines = bad_lines + 1
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+
+  if not (opts and opts.disk_only) then
+    for i = 1, #pending_ops do
+      apply_event(st, pending_ops[i].event, seen_ids, streak_days)
+    end
+  end
+
+  -- Order streak events by local day
+  local days = {}
+  for d in pairs(streak_days) do
+    days[#days + 1] = d
+  end
+  if #days > 0 then
+    table.sort(days)
+    for i = 1, #days do
+      touch_streak(st, days[i])
+    end
+  end
+
+  for _, rec in pairs(st.lessons) do
+    if #rec.rounds > MAX_ROUNDS then
+      rec.rounds = trim_tail(rec.rounds, MAX_ROUNDS)
+    end
+  end
+  for sk, list in pairs(st.skills) do
+    if #list > MAX_SKILL_SAMPLES then
+      st.skills[sk] = trim_tail(list, MAX_SKILL_SAMPLES)
+    end
+  end
+
+  local meta = {
+    old_err = old_err,
+    bad_lines = bad_lines,
+    pending = #pending_ops,
+  }
+  local primary_err = old_err or (bad_lines > 0 and 'journal_warn' or nil)
+  return st, primary_err, meta
+end
+
+local function append_event(ev)
+  local ok_enc, json_line = pcall(vim.json.encode, ev)
+  if not ok_enc or type(json_line) ~= 'string' or json_line:find('\n', 1, true) then
+    return false, 'encode_failed'
+  end
+
+  local p = M.path()
+  local dir = fn.fnamemodify(p, ':h')
+  if fn.isdirectory(dir) == 0 then
+    local ok_mk = pcall(fn.mkdir, dir, 'p')
+    if not ok_mk or fn.isdirectory(dir) == 0 then
+      return false, 'mkdir_failed'
+    end
+  end
+
+  local fd, _, open_err = uv.fs_open(p, 'a+', 420)
+  if not fd then
+    return false, open_err or 'open_failed'
+  end
+
+  local need_nl = false
+  local fstat = uv.fs_fstat(fd)
+  if fstat and fstat.size and fstat.size > 0 then
+    local last_byte = uv.fs_read(fd, 1, fstat.size - 1)
+    if last_byte ~= '\n' then
+      need_nl = true
+    end
+  end
+
+  local payload = (need_nl and '\n' or '') .. json_line .. '\n'
+  local write_fn = M._write_fn or uv.fs_write
+  local written, _, werr = write_fn(fd, payload, -1)
+  if type(written) ~= 'number' or written ~= #payload then
+    pcall(uv.fs_close, fd)
+    return false, werr or 'short_write'
+  end
+
+  local synced, _, serr = uv.fs_fsync(fd)
+  pcall(uv.fs_close, fd)
+  if not synced then
+    return false, serr or 'fsync_failed'
+  end
+  return true, nil
+end
+
+function M.pending_count()
+  return #pending_ops
+end
+
+function M.clear_pending()
+  pending_ops = {}
+end
+
+function M.pending_summary()
+  local rounds, bosses, settings, xp = 0, 0, 0, 0
+  for i = 1, #pending_ops do
+    local op = pending_ops[i]
+    local ev = op.event
+    if ev.type == 'round' then
+      rounds = rounds + 1
+      xp = xp + (op.xp_gain or 0)
+    elseif ev.type == 'boss' then
+      if ev.won then
+        bosses = bosses + 1
+        xp = xp + (op.xp_gain or 0)
+      end
+    elseif ev.type == 'settings' then
+      settings = settings + 1
+    end
+  end
+  local parts = {}
+  if rounds > 0 then
+    parts[#parts + 1] = string.format('%d %s', rounds, rounds == 1 and 'round' or 'rounds')
+  end
+  if bosses > 0 then
+    parts[#parts + 1] = string.format('%d boss %s', bosses, bosses == 1 and 'win' or 'wins')
+  end
+  if settings > 0 then
+    parts[#parts + 1] = string.format('%d %s', settings, settings == 1 and 'setting' or 'settings')
+  end
+  if #parts == 0 then return 'unsaved progress' end
+  local desc = table.concat(parts, ', ')
+  if xp > 0 then
+    desc = desc .. string.format(' (%d XP)', xp)
+  end
+  return desc
+end
+
+function M.flush_pending()
+  local last_err = nil
+  while #pending_ops > 0 do
+    local ok, err = append_event(pending_ops[1].event)
+    if ok then
+      table.remove(pending_ops, 1)
+    else
+      last_err = err
+      break
+    end
+  end
+  local st = M.load()
+  return st, (#pending_ops == 0), last_err
+end
+
+function M.save_round(r)
+  local crits = math.max(0, math.floor(r.crits or 0))
+  local kills = math.max(0, math.floor(r.kills or 0))
+  local this_xp = 50 + 5 * crits + 5 * kills
+  local reps = {}
+  for _, rep in ipairs(r.reps or {}) do
+    if type(rep.skill) == 'string' and rep.skill ~= '' then
+      reps[#reps + 1] = { skill = rep.skill, ok = rep.ok == true }
+    end
+  end
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'round',
+    lesson = tostring(r.lesson),
+    ms = math.max(0, math.floor(r.ms or 0)),
+    keys = math.max(0, math.floor(r.keys or 0)),
+    crits = crits,
+    kills = kills,
+    day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str(),
+  }
+  if #reps > 0 then ev.reps = reps end
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
+  local st, ok, err = M.flush_pending()
+  return st, ok, err, this_xp
+end
+
+function M.save_boss(r)
+  local id = tostring(r.boss or 'boss1')
+  local won = r.won == true
+  local cur = M.load()
+  local prev_wins = (cur.bosses[id] and cur.bosses[id].wins) or 0
+  local this_xp = won and ((prev_wins == 0) and 200 or 50) or 0
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'boss',
+    boss = id,
+    won = won,
+    shield = math.max(0, math.floor(r.shield or 0)),
+    day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str(),
+  }
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
+  local st, ok, err = M.flush_pending()
+  return st, ok, err, this_xp
+end
+
+function M.save_settings(patch)
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'settings',
+  }
+  if patch.graphics ~= nil and VALID_GRAPHICS[patch.graphics] then
+    ev.graphics = patch.graphics
+  end
+  if patch.motion ~= nil then
+    ev.motion = patch.motion == true
+  end
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = 0 }
+  local st, ok, err = M.flush_pending()
+  return st, ok, err
+end
+
+function M.record_round(st, r)
+  return apply_round_fast(st, r, nil)
+end
+
+function M.record_boss(st, r)
+  return apply_boss_fast(st, r, nil)
 end
 
 function M.unlocked(st, lesson_id)

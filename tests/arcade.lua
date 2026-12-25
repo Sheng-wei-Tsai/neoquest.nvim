@@ -26,18 +26,24 @@ end
 
 local function reset_save(store)
   store.clear_pending()
-  local p = store.path()
-  pcall(uv.fs_unlink, p)
-  local ldir = p .. '.lock'
-  local sc = uv.fs_scandir(ldir)
-  if sc then
-    while true do
-      local name = uv.fs_scandir_next(sc)
-      if not name then break end
-      pcall(uv.fs_unlink, ldir .. '/' .. name)
+  store._write_fn = nil
+  pcall(uv.fs_unlink, store.path())
+  pcall(uv.fs_unlink, store.legacy_path())
+  local ldir = store.legacy_path() .. '.lock'
+  local st = uv.fs_lstat(ldir)
+  if st and st.type == 'link' then
+    pcall(uv.fs_unlink, ldir)
+  elseif st and st.type == 'directory' then
+    local sc = uv.fs_scandir(ldir)
+    if sc then
+      while true do
+        local name = uv.fs_scandir_next(sc)
+        if not name then break end
+        pcall(uv.fs_unlink, ldir .. '/' .. name)
+      end
     end
+    pcall(uv.fs_rmdir, ldir)
   end
-  pcall(uv.fs_rmdir, ldir)
 end
 
 -- =========================================================================
@@ -179,254 +185,246 @@ do
   assert(l1.best_ms == 1010, 'best_ms mismatch')
   assert(l1.fewest_keys == 11, 'fewest_keys mismatch')
 
-  -- Corrupt and newer files must remain byte-for-byte unchanged
+  -- Corrupt and newer legacy neoquest_arcade.json files must stay byte-identical,
+  -- emit a warning, AND still allow the append-only journal to work!
   local bad_cases = {
     { label = 'truncated JSON', raw = '{"version":1,"xp":', err = 'corrupt' },
     { label = 'empty file', raw = '', err = 'corrupt' },
     { label = 'wrong field types', raw = '{"version":1,"xp":"lots","streak":0,"best_streak":0,"last_day":"","onboarded":false,"settings":{"graphics":"auto","motion":true},"lessons":{},"skills":{},"bosses":{}}', err = 'corrupt' },
+    { label = 'nested string crits', raw = '{"version":1,"xp":125,"streak":1,"best_streak":1,"last_day":"2026-02-10","onboarded":true,"settings":{"graphics":"auto","motion":true},"lessons":{"1.1":{"clears":1,"sum_ms":10000,"sum_keys":25,"best_ms":10000,"fewest_keys":25,"rounds":[{"ms":10000,"keys":25,"crits":"bad","kills":5,"day":"2026-02-10"}]}},"skills":{},"bosses":{}}', err = 'corrupt' },
+    { label = 'nested string kills', raw = '{"version":1,"xp":125,"streak":1,"best_streak":1,"last_day":"2026-02-10","onboarded":true,"settings":{"graphics":"auto","motion":true},"lessons":{"1.1":{"clears":1,"sum_ms":10000,"sum_keys":25,"best_ms":10000,"fewest_keys":25,"rounds":[{"ms":10000,"keys":25,"crits":10,"kills":"bad","day":"2026-02-10"}]}},"skills":{},"bosses":{}}', err = 'corrupt' },
+    { label = 'nested numeric day', raw = '{"version":1,"xp":125,"streak":1,"best_streak":1,"last_day":"2026-02-10","onboarded":true,"settings":{"graphics":"auto","motion":true},"lessons":{"1.1":{"clears":1,"sum_ms":10000,"sum_keys":25,"best_ms":10000,"fewest_keys":25,"rounds":[{"ms":10000,"keys":25,"crits":10,"kills":5,"day":12345}]}},"skills":{},"bosses":{}}', err = 'corrupt' },
+    { label = 'nested non-bool skill', raw = '{"version":1,"xp":125,"streak":1,"best_streak":1,"last_day":"2026-02-10","onboarded":true,"settings":{"graphics":"auto","motion":true},"lessons":{},"skills":{"j":["yes"]},"bosses":{}}', err = 'corrupt' },
     { label = 'newer version', raw = '{"version":2,"xp":100}', err = 'newer' },
   }
   for _, tc in ipairs(bad_cases) do
     reset_save(store)
-    write_bytes(store.path(), tc.raw)
-    local loaded, lerr = store.load()
-    assert(lerr == tc.err, tc.label .. ': expected err=' .. tc.err .. ', got ' .. tostring(lerr))
+    write_bytes(store.legacy_path(), tc.raw)
+    local loaded, lerr, meta = store.load()
+    assert(lerr == tc.err and meta.old_err == tc.err, tc.label .. ': expected err=' .. tc.err .. ', got ' .. tostring(lerr))
     assert(loaded.version == 1 and loaded.xp == 0, tc.label .. ': state should still be usable')
-    local _, ok = store.update(function(s)
-      store.record_round(s, { lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, reps = {}, day = '2026-02-01' })
-    end)
-    assert(ok == false, tc.label .. ': update must return ok=false')
-    assert(read_bytes(store.path()) == tc.raw, tc.label .. ': file was modified!')
+    local st_after, ok = store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, reps = {}, day = '2026-02-01' })
+    assert(ok == true, tc.label .. ': journal must still work alongside corrupt/newer old save')
+    assert(st_after.xp == 50 and st_after.lessons['1.1'].clears == 1, tc.label .. ': journal round missing')
+    assert(read_bytes(store.legacy_path()) == tc.raw, tc.label .. ': legacy file bytes were modified!')
   end
 
-  -- Two separate nvim processes recording at once keep both rounds
+  -- Unknown event types skipped silently; unreadable lines skipped with warning; bytes kept;
+  -- streak events ordered by local day; leading newline added when file lacks trailing newline.
   reset_save(store)
-  local worker_lua = [[
+  local messy = table.concat({
+    '{"v":1,"id":"d3","type":"round","lesson":"1.1","ms":4000,"keys":10,"crits":0,"kills":0,"day":"2026-02-03"}',
+    '{"v":1,"id":"unk1","type":"future_badge","foo":"bar"}',
+    'not-valid-json-line',
+    '{"v":1,"id":"d1","type":"round","lesson":"1.1","ms":4000,"keys":10,"crits":0,"kills":0,"day":"2026-02-01"}',
+    '{"v":1,"id":"d2","type":"round","lesson":"1.1","ms":4000,"keys":10,"crits":0,"kills":0,"day":"2026-02-02"}',
+  }, '\n') -- intentionally NO trailing newline!
+  write_bytes(store.path(), messy)
+  local st_m, err_m, meta_m = store.load()
+  assert(err_m == 'journal_warn' and meta_m.bad_lines == 1, 'expected 1 unreadable line warning, got ' .. tostring(meta_m.bad_lines))
+  assert(st_m.lessons['1.1'].clears == 3 and st_m.xp == 150, 'expected 3 valid rounds applied')
+  assert(st_m.streak == 3 and st_m.best_streak == 3 and st_m.last_day == '2026-02-03',
+    string.format('expected ordered streak=3 last=2026-02-03, got %d %s', st_m.streak, st_m.last_day))
+  assert(read_bytes(store.path()) == messy, 'load must keep unreadable & unknown bytes intact')
+
+  -- Appending to file without trailing newline starts with \n so previous line is not corrupted
+  local st_m2, ok_m2 = store.save_round({ lesson = '1.2', ms = 3000, keys = 8, crits = 0, kills = 0, day = '2026-02-04' })
+  assert(ok_m2 == true and st_m2.lessons['1.2'].clears == 1 and st_m2.streak == 4,
+    'append after non-newline-terminated file failed: streak=' .. tostring(st_m2.streak))
+  assert(read_bytes(store.path()):find('not-valid-json-line', 1, true), 'unreadable line bytes disappeared')
+  assert(read_bytes(store.path()):find('future_badge', 1, true), 'unknown event bytes disappeared')
+
+  -- Short write detection + same-id retry (nothing counts twice!)
+  reset_save(store)
+  store._write_fn = function(fd, payload, offset)
+    local half = math.max(1, math.floor(#payload / 2))
+    uv.fs_write(fd, payload:sub(1, half), offset)
+    return half, nil, nil
+  end
+  local _, ok_sw, err_sw, xp_sw = store.save_round({ lesson = '1.1', ms = 5000, keys = 12, crits = 2, kills = 1, day = '2026-02-10' })
+  assert(ok_sw == false and err_sw == 'short_write' and xp_sw == 65,
+    'short write must fail with short_write and own xp=65, got ' .. tostring(ok_sw) .. '/' .. tostring(err_sw) .. '/' .. tostring(xp_sw))
+  assert(store.pending_count() == 1, 'short-written event must remain queued')
+  store._write_fn = nil
+  local st_fl, ok_fl = store.flush_pending()
+  assert(ok_fl == true and store.pending_count() == 0, 'retry after short write must succeed')
+  assert(st_fl.lessons['1.1'].clears == 1 and st_fl.xp == 65, 'retry must count round once, got clears=' .. tostring(st_fl.lessons['1.1'].clears))
+  -- Writing the same event id twice into the file must still apply only once
+  local raw_once = read_bytes(store.path())
+  local valid_line = raw_once:match('([^\n]+)\n$')
+  write_bytes(store.path(), raw_once .. valid_line .. '\n')
+  local st_dedup = store.load()
+  assert(st_dedup.lessons['1.1'].clears == 1 and st_dedup.xp == 65, 'duplicate id must be ignored')
+
+  -- Finding 1 (store): symlinked neoquest_arcade.json.lock never touched or deleted
+  reset_save(store)
+  local victim_dir = vim.env.NQ_TEST_HOME .. '/victim_lock_target'
+  fn.mkdir(victim_dir, 'p')
+  write_bytes(victim_dir .. '/owner', '999999|past|1\n')
+  write_bytes(victim_dir .. '/.owner.mine', 'foreign-owner-data\n')
+  local lock_sym = store.legacy_path() .. '.lock'
+  local save_dir = fn.fnamemodify(store.path(), ':h')
+  if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
+  assert(uv.fs_symlink(victim_dir, lock_sym), 'symlink setup failed')
+  local _, ok_sym = store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok_sym == true, 'Finding 1: save_round should succeed unaffected by .lock symlink')
+  assert(read_bytes(victim_dir .. '/owner') == '999999|past|1\n', 'Finding 1: victim owner file was touched!')
+  assert(read_bytes(victim_dir .. '/.owner.mine') == 'foreign-owner-data\n', 'Finding 1: victim .owner.mine was touched!')
+  pcall(uv.fs_unlink, lock_sym)
+
+  -- Finding 4 (fast fail on read-only dir) & Finding 7 (retry reports own XP, not queued sum)
+  reset_save(store)
+  if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
+  assert(uv.fs_chmod(save_dir, tonumber('555', 8)), 'chmod 555 failed')
+  local t0 = uv.hrtime()
+  local _, ro1, ro_err1, xp1 = store.save_round({ lesson = '1.1', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  local ro_ms = (uv.hrtime() - t0) / 1e6
+  local _, ro2, _, xp2 = store.save_round({ lesson = '1.1', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  uv.fs_chmod(save_dir, tonumber('755', 8))
+  assert(ro1 == false and ro2 == false and ro_err1 ~= nil, 'F4/F7: read-only saves must fail')
+  assert(ro_ms < 500, string.format('F4: permission failure took %.1f ms', ro_ms))
+  assert(xp1 == 50 and xp2 == 50, 'F7: queued rounds must report own 50 XP')
+  assert(store.pending_count() == 2, 'F7: expected 2 queued rounds')
+  -- Restore permissions and save a 3rd 50 XP round: MUST return 50 (NOT 150!), total persisted = 150!
+  local st7, ok7, _, xp3 = store.save_round({ lesson = '1.1', ms = 4000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok7 == true and store.pending_count() == 0, 'F7: 3rd round should flush all 3')
+  assert(xp3 == 50, 'Finding 7: 3rd round reported ' .. tostring(xp3) .. ' XP instead of its own 50 XP!')
+  assert(st7.lessons['1.1'].clears == 3 and st7.xp == 150, 'F7: persisted state should have 3 clears & 150 XP')
+  local st7b, ok7b = store.flush_pending()
+  local st7c, ok7c = store.flush_pending()
+  assert(ok7b and ok7c and st7b.xp == 150 and st7c.xp == 150, 'F7: subsequent flushes must add zero')
+
+  -- Load performance: 10,000 rounds MUST load in < 100 ms
+  reset_save(store)
+  local big_lines = {}
+  for i = 1, 10000 do
+    big_lines[i] = string.format(
+      '{"v":1,"id":"perf-%d","type":"round","lesson":"1.1","ms":%d,"keys":%d,"crits":2,"kills":1,"day":"2026-02-%02d"}',
+      i, 2000 + (i % 500), 10 + (i % 15), ((i - 1) % 28) + 1
+    )
+  end
+  write_bytes(store.path(), table.concat(big_lines, '\n') .. '\n')
+  local pt0 = uv.hrtime()
+  local st10k, err10k = store.load()
+  local load10k_ms = (uv.hrtime() - pt0) / 1e6
+  assert(err10k == nil, '10k load err: ' .. tostring(err10k))
+  assert(st10k.lessons['1.1'].clears == 10000 and #st10k.lessons['1.1'].rounds == 50,
+    '10k load mismatch: clears=' .. tostring(st10k.lessons['1.1'].clears))
+  assert(load10k_ms < 100, string.format('10,000-round load took %.1f ms (>= 100 ms limit)', load10k_ms))
+
+  -- Part D: 8 processes writing 50 rounds each = exactly 400 rounds
+  reset_save(store)
+  local worker8_lua = [[
     vim.opt.runtimepath:prepend(vim.fn.getcwd())
     local store = require('neoquest.arcade.store')
-    local id = vim.env.WORKER_ID
-    for i = 1, 5 do
-      local _, ok = store.update(function(s)
-        store.record_round(s, {
-          lesson = id,
-          ms = 1000 + i,
-          keys = 10 + i,
-          crits = 1,
-          kills = 1,
-          reps = { { skill = 'j', ok = true } },
-          day = '2026-02-10',
-        })
-      end)
-      assert(ok, 'concurrent update failed for ' .. id)
+    local wid = vim.env.WORKER_ID
+    for i = 1, 50 do
+      local _, ok, err = store.save_round({
+        lesson = '1.1',
+        ms = 1000 + i,
+        keys = 10 + (i % 5),
+        crits = 1,
+        kills = 1,
+        day = '2026-02-10',
+      })
+      assert(ok, 'worker ' .. tostring(wid) .. ' round ' .. i .. ' failed: ' .. tostring(err))
     end
   ]]
-  local script_path = vim.env.NQ_TEST_HOME .. '/worker.lua'
-  write_bytes(script_path, worker_lua)
-
-  local done_count = 0
-  local exit_codes = {}
-  local function spawn_worker(wid)
-    return fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', script_path }, {
-      env = {
-        NQ_TEST_HOME = vim.env.NQ_TEST_HOME,
-        XDG_DATA_HOME = vim.env.XDG_DATA_HOME,
-        WORKER_ID = wid,
-      },
+  local w8_path = vim.env.NQ_TEST_HOME .. '/worker8.lua'
+  write_bytes(w8_path, worker8_lua)
+  local done8, bad8 = 0, {}
+  for w = 1, 8 do
+    fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', w8_path }, {
+      env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME, WORKER_ID = tostring(w) },
       on_exit = function(_, code)
-        exit_codes[wid] = code
-        done_count = done_count + 1
+        if code ~= 0 then bad8[#bad8 + 1] = string.format('w%d=%d', w, code) end
+        done8 = done8 + 1
       end,
     })
   end
-  spawn_worker('1.1')
-  spawn_worker('1.2')
-  local waited = vim.wait(10000, function() return done_count == 2 end, 20)
-  assert(waited, 'concurrent nvim workers timed out')
-  assert(exit_codes['1.1'] == 0 and exit_codes['1.2'] == 0,
-    'worker exit codes: ' .. vim.inspect(exit_codes))
+  assert(vim.wait(15000, function() return done8 == 8 end, 20), '8 concurrent writers timed out')
+  assert(#bad8 == 0, '8 concurrent writers errors: ' .. table.concat(bad8, ', '))
+  local st400, err400, meta400 = store.load()
+  assert(err400 == nil and meta400.bad_lines == 0, '400-round journal had errors: ' .. tostring(err400))
+  assert(st400.lessons['1.1'].clears == 400 and st400.xp == 400 * 60,
+    string.format('expected 400 clears / 24000 XP, got %s / %s', tostring(st400.lessons['1.1'].clears), tostring(st400.xp)))
 
-  local final_st, final_err = store.load()
-  assert(final_err == nil, 'corrupt save after concurrent writes')
-  assert(final_st.lessons['1.1'] and final_st.lessons['1.1'].clears == 5,
-    'expected 5 clears for 1.1, got ' .. tostring(final_st.lessons['1.1'] and final_st.lessons['1.1'].clears))
-  assert(final_st.lessons['1.2'] and final_st.lessons['1.2'].clears == 5,
-    'expected 5 clears for 1.2, got ' .. tostring(final_st.lessons['1.2'] and final_st.lessons['1.2'].clears))
-  assert(final_st.xp == 10 * 60, 'expected 600 XP across 10 rounds, got ' .. tostring(final_st.xp))
+  -- Part D: SIGKILL during writing loses at most the round being written
+  reset_save(store)
+  local count_file = vim.env.NQ_TEST_HOME .. '/kill_written.txt'
+  local kill_writer_lua = [[
+    vim.opt.runtimepath:prepend(vim.fn.getcwd())
+    local store = require('neoquest.arcade.store')
+    local uv = vim.uv or vim.loop
+    local cf = vim.env.COUNT_FILE
+    for i = 1, 200 do
+      local _, ok = store.save_round({ lesson = '1.1', ms = 1000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+      if ok then
+        local fd = uv.fs_open(cf, 'w', 420)
+        if fd then uv.fs_write(fd, tostring(i), 0); uv.fs_close(fd) end
+      end
+      uv.sleep(3)
+    end
+  ]]
+  local kw_path = vim.env.NQ_TEST_HOME .. '/kill_writer.lua'
+  write_bytes(kw_path, kill_writer_lua)
+  local kw_done = false
+  local kw_job = fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', kw_path }, {
+    env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME, COUNT_FILE = count_file },
+    on_exit = function() kw_done = true end,
+  })
+  -- Wait until at least 5 rounds have been written, then SIGKILL mid-writing
+  assert(vim.wait(4000, function()
+    local c = tonumber(read_bytes(count_file) or '0') or 0
+    return c >= 5 or kw_done
+  end, 5), 'kill_writer never started writing')
+  local kw_pid = fn.jobpid(kw_job)
+  if kw_pid and kw_pid > 0 then pcall(uv.kill, kw_pid, 'sigkill') end
+  assert(vim.wait(3000, function() return kw_done end, 10), 'kill_writer did not exit after SIGKILL')
+  local reported = tonumber(read_bytes(count_file) or '0') or 0
+  local st_k = store.load()
+  local got_clears = (st_k.lessons['1.1'] and st_k.lessons['1.1'].clears) or 0
+  assert(got_clears >= reported and got_clears <= reported + 1,
+    string.format('SIGKILL writer: expected %d..%d clears, got %d', reported, reported + 1, got_clears))
+  -- Subsequent write after SIGKILL must succeed cleanly
+  local st_k2, ok_k2 = store.save_round({ lesson = '1.2', ms = 2000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok_k2 == true and st_k2.lessons['1.2'].clears == 1, 'write after SIGKILL failed')
+
+  -- Finding 4 / Part D: ef6d83e process + new process writing together lose nothing
+  reset_save(store)
+  local ef_dir = vim.env.NQ_TEST_HOME .. '/ef6d83e_copy'
+  fn.mkdir(ef_dir, 'p')
+  fn.system(string.format('git archive ef6d83e | tar -x -C %s', fn.shellescape(ef_dir)))
+  assert(vim.v.shell_error == 0, 'failed to extract ef6d83e for concurrency test')
+  local ef_lua = [[
+    vim.opt.runtimepath:prepend(vim.env.EF_DIR)
+    local store = require('neoquest.arcade.store')
+    local uv = vim.uv or vim.loop
+    local _, ok = store.update(function(s)
+      uv.sleep(300)
+      store.record_round(s, { lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, reps = {}, day = '2026-02-10' })
+    end)
+    assert(ok, 'ef6d83e write failed')
+  ]]
+  local ef_script = vim.env.NQ_TEST_HOME .. '/ef_writer.lua'
+  write_bytes(ef_script, ef_lua)
+  local ef_done, ef_rc = false, -1
+  fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', ef_script }, {
+    env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME, EF_DIR = ef_dir },
+    on_exit = function(_, rc) ef_done, ef_rc = true, rc end,
+  })
+  vim.wait(100, function() return false end, 10)
+  local _, ok_new = store.save_round({ lesson = '1.2', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
+  assert(ok_new == true, 'Finding 4: new process write failed while ef6d83e was running')
+  assert(vim.wait(4000, function() return ef_done end, 20) and ef_rc == 0, 'Finding 4: ef6d83e writer failed')
+  local st_both, err_both = store.load()
+  assert(err_both == nil, 'Finding 4: load error after concurrent ef6d83e + new writes: ' .. tostring(err_both))
+  assert(st_both.lessons['1.1'] and st_both.lessons['1.1'].clears == 1, 'Finding 4: ef6d83e 1.1 round lost!')
+  assert(st_both.lessons['1.2'] and st_both.lessons['1.2'].clears == 1, 'Finding 4: new 1.2 round lost!')
+  assert(st_both.xp == 100, 'Finding 4: expected 100 XP total, got ' .. tostring(st_both.xp))
 
   reset_save(store)
-  print('PASS Task 2: store (XP, streak, locks, 60-round cap, weak_spot, corrupt/newer, concurrent writes)')
-
-  -- =========================================================================
-  -- Regression tests for QA Findings 4, 5, 6 (store safety, timeouts, locking)
-  -- =========================================================================
-  do
-    -- Finding 5: nested invalid fields (crits="bad", kills="bad", day=123, etc.) -> corrupt & untouched
-    reset_save(store)
-    local _, ok_seed = store.update(function(s)
-      store.record_round(s, {
-        lesson = '1.1', ms = 10000, keys = 25, crits = 10, kills = 5,
-        reps = { { skill = 'j', ok = true } }, day = '2026-02-10',
-      })
-    end)
-    assert(ok_seed, 'F5 seed write failed')
-    local valid_raw = read_bytes(store.path())
-    local nested_bad = {
-      { label = 'nested string crits', raw = valid_raw:gsub('"crits":10', '"crits":"bad"') },
-      { label = 'nested string kills', raw = valid_raw:gsub('"kills":5', '"kills":"bad"') },
-      { label = 'nested numeric day', raw = valid_raw:gsub('"day":"2026%-02%-10"', '"day":12345') },
-      { label = 'nested non-bool skill', raw = valid_raw:gsub('%[true%]', '["yes"]') },
-    }
-    for _, tc in ipairs(nested_bad) do
-      assert(tc.raw ~= valid_raw, 'F5 mutation did not apply for ' .. tc.label)
-      write_bytes(store.path(), tc.raw)
-      local _, lerr = store.load()
-      assert(lerr == 'corrupt', 'F5 ' .. tc.label .. ': expected corrupt, got ' .. tostring(lerr))
-      local _, uok = store.update(function(s)
-        store.record_round(s, { lesson = '1.1', ms = 5000, keys = 20, crits = 1, kills = 1, reps = {}, day = '2026-02-10' })
-      end)
-      assert(uok == false, 'F5 ' .. tc.label .. ': update must return false')
-      assert(read_bytes(store.path()) == tc.raw, 'F5 ' .. tc.label .. ': bytes were modified!')
-    end
-    reset_save(store)
-
-    -- Finding 4: read-only save dir fails immediately (< 1s) without hanging
-    local save_dir = fn.fnamemodify(store.path(), ':h')
-    if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
-    assert(uv.fs_chmod(save_dir, tonumber('555', 8)), 'chmod 555 failed')
-    local t0 = uv.hrtime()
-    local _, ro_ok, ro_err = store.update(function(s)
-      s.settings.motion = false
-    end)
-    local elapsed_ms = (uv.hrtime() - t0) / 1e6
-    uv.fs_chmod(save_dir, tonumber('755', 8))
-    assert(ro_ok == false, 'F4: read-only dir must return ok=false')
-    assert(elapsed_ms < 500, string.format('F4: permission failure took %.1f ms (expected immediate < 500ms)', elapsed_ms))
-    assert(ro_err ~= nil, 'F4: expected error reason on permission failure')
-
-    -- Finding 6: live lock owner is NEVER evicted; dead owner is immediately reclaimed
-    reset_save(store)
-    local holder_lua = [[
-      vim.opt.runtimepath:prepend(vim.fn.getcwd())
-      local store = require('neoquest.arcade.store')
-      local uv = vim.uv or vim.loop
-      local _, ok = store.update(function(s)
-        uv.sleep(1500)
-        store.record_round(s, {
-          lesson = '1.1', ms = 9000, keys = 25, crits = 5, kills = 2,
-          reps = {}, day = '2026-02-11',
-        })
-      end)
-      assert(ok, 'holder update failed')
-    ]]
-    local holder_path = vim.env.NQ_TEST_HOME .. '/holder.lua'
-    write_bytes(holder_path, holder_lua)
-    local holder_done, holder_rc = false, -1
-    fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
-      env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
-      on_exit = function(_, rc) holder_done, holder_rc = true, rc end,
-    })
-    -- Wait for holder to acquire the lock directory
-    local lock_seen = vim.wait(2000, function() return uv.fs_stat(store.path() .. '.lock') ~= nil end, 10)
-    assert(lock_seen, 'F6: holder did not create lock')
-
-    -- Contender arrives while holder (alive PID) is sleeping inside lock:
-    -- Must NOT evict holder, and must give up within <= 1.2s returning ok=false
-    local ct0 = uv.hrtime()
-    local _, cont_ok = store.update(function(s)
-      store.record_round(s, {
-        lesson = '1.2', ms = 8000, keys = 20, crits = 0, kills = 0,
-        reps = {}, day = '2026-02-11',
-      })
-    end)
-    local cont_ms = (uv.hrtime() - ct0) / 1e6
-    assert(cont_ok == false, 'F6: contender must NOT evict live lock owner')
-    assert(cont_ms <= 1200, string.format('F4/F6: contender waited %.1f ms (> 1.2s bound)', cont_ms))
-
-    assert(vim.wait(4000, function() return holder_done end, 20), 'F6: holder did not finish')
-    assert(holder_rc == 0, 'F6: holder exited ' .. tostring(holder_rc))
-    local after_holder = store.load()
-    assert(after_holder.lessons['1.1'] and after_holder.lessons['1.1'].clears == 1,
-      'F6: holder write must survive intact')
-    assert(after_holder.lessons['1.2'] == nil, 'F6: timed-out contender must not have written')
-
-    -- Dead PID lock is reclaimed promptly
-    local lock_dir = store.path() .. '.lock'
-    assert(uv.fs_mkdir(lock_dir, 448))
-    write_bytes(lock_dir .. '/owner', '999999:dead-token')
-    local dt0 = uv.hrtime()
-    local _, dead_ok = store.update(function(s)
-      store.record_round(s, {
-        lesson = '1.2', ms = 8000, keys = 20, crits = 1, kills = 1,
-        reps = {}, day = '2026-02-11',
-      })
-    end)
-    local dead_ms = (uv.hrtime() - dt0) / 1e6
-    assert(dead_ok == true, 'F6: dead PID lock must be reclaimed')
-    assert(dead_ms < 500, string.format('F6: dead lock recovery took %.1f ms', dead_ms))
-
-    reset_save(store)
-    print('PASS F4-F6: read-only fast fail, strict nested validation, live-owner PID locking')
-
-    -- =======================================================================
-    -- Item 5: Crash before owner rename, PID reuse via start_time, pending-save retry
-    -- =======================================================================
-    do
-      -- 5a: Crash right before renaming .owner.<pid>.<seq> -> owner (non-empty lock_dir)
-      reset_save(store)
-      local ldir = store.path() .. '.lock'
-      assert(uv.fs_mkdir(ldir, 448))
-      write_bytes(ldir .. '/.owner.999999.1', '999999|Mon Jan  1 00:00:00 1990|crashed')
-      local t0 = uv.hrtime()
-      local _, ok5a = store.update(function(s)
-        store.record_round(s, { lesson = '1.1', ms = 5000, keys = 25, crits = 5, kills = 2, reps = {}, day = '2026-02-12' })
-      end)
-      local ms5a = (uv.hrtime() - t0) / 1e6
-      assert(ok5a == true, 'Item 5a: failed to recover lock with unrenamed .owner.<dead_pid>')
-      assert(ms5a < 500, string.format('Item 5a: recovery too slow (%.1f ms)', ms5a))
-
-      -- 5b: PID reuse — live PID in owner file with mismatched or missing start_time
-      for _, fake_owner in ipairs({
-        tostring(uv.os_getpid()) .. '|Mon Jan  1 00:00:00 1990|reused',
-        tostring(uv.os_getpid()) .. ':1234:1',
-      }) do
-        assert(uv.fs_mkdir(ldir, 448))
-        write_bytes(ldir .. '/owner', fake_owner)
-        local t1 = uv.hrtime()
-        local _, ok5b = store.update(function(s)
-          store.record_round(s, { lesson = '1.2', ms = 6000, keys = 22, crits = 3, kills = 1, reps = {}, day = '2026-02-12' })
-        end)
-        local ms5b = (uv.hrtime() - t1) / 1e6
-        assert(ok5b == true, 'Item 5b: failed to reclaim reused-PID lock: ' .. fake_owner)
-        assert(ms5b < 500, string.format('Item 5b: reused-PID recovery too slow (%.1f ms)', ms5b))
-      end
-
-      -- 5c: Pending-save queue keeps overlapping rounds when locked and flushes both once free
-      reset_save(store)
-      local h2_done, h2_rc = false, -1
-      fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', holder_path }, {
-        env = { NQ_TEST_HOME = vim.env.NQ_TEST_HOME, XDG_DATA_HOME = vim.env.XDG_DATA_HOME },
-        on_exit = function(_, rc) h2_done, h2_rc = true, rc end,
-      })
-      assert(vim.wait(2000, function() return uv.fs_stat(ldir) ~= nil end, 10), 'Item 5c: holder did not lock')
-
-      -- Contender uses store.save_round while holder sleeps -> returns locked, queues in memory
-      local _, ok_q, err_q = store.save_round({
-        lesson = '1.2', ms = 7000, keys = 22, crits = 4, kills = 2, reps = {}, day = '2026-02-12',
-      })
-      assert(ok_q == false and err_q == 'locked', 'Item 5c: expected locked, got ' .. tostring(ok_q) .. '/' .. tostring(err_q))
-      assert(store.pending_count() == 1, 'Item 5c: round should be queued in memory')
-
-      assert(vim.wait(4000, function() return h2_done end, 20) and h2_rc == 0, 'Item 5c: holder failed')
-      local _, ok_fl = store.flush_pending()
-      assert(ok_fl == true and store.pending_count() == 0, 'Item 5c: flush_pending should persist queued round')
-      local both = store.load()
-      assert(both.lessons['1.1'] and both.lessons['1.1'].clears == 1, 'Item 5c: holder 1.1 round lost')
-      assert(both.lessons['1.2'] and both.lessons['1.2'].clears == 1, 'Item 5c: queued 1.2 round lost')
-
-      reset_save(store)
-      print('PASS Item 5: pre-rename crash recovery, PID-reuse start_time check, pending-save queue')
-    end
-  end
+  print(string.format('PASS Task 2 & Part B/D: JSONL journal, short-write retry, lock-symlink safe, 10k load (%.1f ms), 8x50=400, SIGKILL, ef6d83e+new, F1/F4/F7', load10k_ms))
 end
 
 -- =========================================================================
@@ -894,20 +892,17 @@ do
     end
   end
 
-  -- 3) Leftover keys after a solve must not count against the next rep
+  -- 3) Burst input (jjjjj) is NEVER drained or dropped: advances across reps and counts all 5 keys
   do
     reset_save(store)
     arena.play('1.1', { seed = 11 })
     local rep1 = arena.current_rep()
     assert(rep1.solution == 'j')
-    -- Send solution PLUS 4 extra 'j's in one burst (simulating held j)
     feed('jjjjj')
     vim.wait(40, function() return false end, 10)
-    local rep2 = arena.current_rep()
-    assert(rep2 ~= nil, 'should have advanced to rep 2')
     local st_info = arena.debug_state()
-    assert(st_info.rep_index == 2, 'expected rep_index=2, got ' .. tostring(st_info.rep_index))
-    assert(st_info.rep_keys == 0, 'leftover keys leaked into rep 2: ' .. tostring(st_info.rep_keys))
+    assert(st_info.rep_index >= 2 and st_info.total_keys == 5 and st_info.shield == 3,
+      'burst keys must not be drained: ' .. vim.inspect(st_info))
     feed('Q')
   end
 
@@ -1076,35 +1071,53 @@ do
       assert(fn.getreg('a') == 'KEEP_ME', 'F8: register a clobbered after ' .. seq .. ': ' .. tostring(fn.getreg('a')))
     end
 
-    -- Finding 9 / Item 6: NEVER drop input.
-    -- 6a) Deliberate fast taps 80ms apart MUST work (reach rep 3!)
+    -- Finding 5 / Part C: NEVER drain or drop input; held-key overrun keeps total keys,
+    -- disqualifies crit for that rep, and refunds boss charge ONLY for continuous held chains.
+    -- C1) Deliberate fast taps 80ms apart MUST work (reach rep 3!)
     reset_save(store)
     vim.o.columns, vim.o.lines = 100, 30
     arena.play('1.1', { seed = 42 })
     assert(arena.current_rep().solution == 'j')
     feed('j') -- solves rep 1
     vim.wait(80, function() return false end, 10)
-    assert(arena.debug_state().rep_index == 2, 'Item 6a: expected rep 2 after first j')
+    assert(arena.debug_state().rep_index == 2, 'C1: expected rep 2 after first j')
     feed('j') -- 1st j of rep 2 (par=2)
     vim.wait(80, function() return false end, 10)
     feed('j') -- 2nd j of rep 2 -> MUST solve rep 2 and advance to rep 3!
     vim.wait(40, function() return false end, 10)
     local fast_st = arena.debug_state()
-    assert(fast_st.rep_index == 3, 'Item 6a: deliberate 80ms taps were dropped! stuck at rep ' .. tostring(fast_st.rep_index))
-    assert(fast_st.combo == 2 and fast_st.shield == 3, 'Item 6a: unexpected combo/shield: ' .. vim.inspect(fast_st))
+    assert(fast_st.rep_index == 3, 'C1: deliberate 80ms taps were dropped! stuck at rep ' .. tostring(fast_st.rep_index))
+    assert(fast_st.combo == 2 and fast_st.shield == 3, 'C1: unexpected combo/shield: ' .. vim.inspect(fast_st))
     feed('Q')
 
-    -- 6b) Burst (jjjjjjjjjjjjjjjjjj) must never drop shield or combo on overrun
+    -- C2) Finding 5 burst: single 8-j burst must advance through reps 1-3 and count ALL 8 keys!
     reset_save(store)
     arena.play('1.1', { seed = 42 })
-    feed(string.rep('j', 18))
+    feed('jjjjjjjj')
     vim.wait(40, function() return false end, 10)
-    local burst_st = arena.debug_state()
-    assert(burst_st.shield == 3 and burst_st.combo >= 1,
-      'Item 6b: burst lost shield or combo: ' .. vim.inspect(burst_st))
+    local b8 = arena.debug_state()
+    assert(b8.rep_index == 4 and b8.rep_keys == 2 and b8.total_keys == 8 and b8.combo == 3 and b8.crits == 3 and b8.shield == 3,
+      'Finding 5 (8-j burst): buffered input was dropped or miscounted: ' .. vim.inspect(b8))
     feed('Q')
 
-    -- 6c) Held key repeats at 30ms, 60ms, and 90ms intervals must reset overrun without losing shield or combo
+    -- C3) Finding 5 lesson overrun: 15 j at 35ms keeps total_keys=15, disables crit on rep 4, then k gives 16 keys & 3 crits (NOT 4!)
+    reset_save(store)
+    arena.play('1.1', { seed = 42 })
+    for _ = 1, 15 do
+      feed('j')
+      vim.wait(35, function() return false end, 5)
+    end
+    local h15 = arena.debug_state()
+    assert(h15.rep_index == 4 and h15.total_keys == 15 and h15.shield == 3 and h15.combo == 3 and h15.rep_no_crit == true,
+      'Finding 5 (15-j overrun): unexpected state: ' .. vim.inspect(h15))
+    feed('k')
+    vim.wait(30, function() return false end, 5)
+    local h16 = arena.debug_state()
+    assert(h16.rep_index == 5 and h16.total_keys == 16 and h16.crits == 3 and h16.combo == 4 and h16.shield == 3,
+      'Finding 5 (15-j + k): rep 4 must not grant crit and must count all 16 keys: ' .. vim.inspect(h16))
+    feed('Q')
+
+    -- C4) Held key repeats at 30ms, 60ms, and 90ms intervals keep shield & combo, count all keys, disable crit
     for _, gap_ms in ipairs({ 30, 60, 90 }) do
       reset_save(store)
       arena.play('1.1', { seed = 42 })
@@ -1113,24 +1126,75 @@ do
         vim.wait(gap_ms, function() return false end, 10)
       end
       local hst = arena.debug_state()
-      assert(hst.shield == 3 and hst.combo >= 1,
-        string.format('Item 6c (%dms repeat): lost shield or combo: %s', gap_ms, vim.inspect(hst)))
+      assert(hst.shield == 3 and hst.combo == 3 and hst.total_keys == 20 and hst.rep_no_crit == true,
+        string.format('C4 (%dms repeat): unexpected state: %s', gap_ms, vim.inspect(hst)))
       feed('Q')
     end
 
-    -- 6d) Normal deliberate wrong-key overrun MUST still cost 1 shield and reset combo
+    -- C5) Finding 5 boss overrun (Case 1 — continuous held chain refunded, total keys kept, no crit):
+    -- Boss phase 1: kll (3 keys, HP 200->185), then 11 l at 35ms (resets rep 2, charge 0, total 14, no crit),
+    -- then jjh -> HP 175 (normal hit 10, NOT crit 15), crits=1, combo=2, shield=3, total_keys=17!
+    reset_save(store)
+    arena.play('boss1', { seed = 42 })
+    feed('kll')
+    vim.wait(35, function() return false end, 5)
+    for _ = 1, 11 do
+      feed('l')
+      vim.wait(35, function() return false end, 5)
+    end
+    local bp1 = arena.debug_state()
+    assert(bp1.rep_index == 2 and bp1.shield == 3 and bp1.combo == 1 and bp1.charge_keys == 0
+      and bp1.total_keys == 14 and bp1.rep_no_crit == true,
+      'Finding 5 (boss 11-l): unexpected state: ' .. vim.inspect(bp1))
+    feed('jjh')
+    vim.wait(30, function() return false end, 5)
+    local bp2 = arena.debug_state()
+    assert(bp2.rep_index == 3 and bp2.enemy_hp == 175 and bp2.crits == 1 and bp2.combo == 2
+      and bp2.shield == 3 and bp2.total_keys == 17,
+      'Finding 5 (boss 11-l + jjh): expected HP=175, crits=1, combo=2, shield=3, total=17: ' .. vim.inspect(bp2))
+    feed('Q')
+
+    -- C6) Boss held-chain broken by (a) different key OR (b) gap > 120ms -> charges boss normally & blasts!
+    reset_save(store)
+    arena.play('boss1', { seed = 42 })
+    feed('kll')
+    vim.wait(35, function() return false end, 5)
+    feed('h') -- different key breaks held chain (charge_keys=1)
+    vim.wait(30, function() return false end, 5)
+    for _ = 1, 10 do
+      feed('l')
+      vim.wait(30, function() return false end, 5)
+    end
+    local bb_diff = arena.debug_state()
+    assert(bb_diff.shield == 2 and bb_diff.combo == 0,
+      'C6a (boss different key breaks chain): expected Wyrm Blast shield=2 combo=0: ' .. vim.inspect(bb_diff))
+    feed('Q')
+
+    reset_save(store)
+    arena.play('boss1', { seed = 42 })
+    feed('kll')
+    vim.wait(150, function() return false end, 10) -- gap > 120ms breaks held chain
+    for _ = 1, 11 do
+      feed('l')
+      vim.wait(30, function() return false end, 5)
+    end
+    local bb_gap = arena.debug_state()
+    assert(bb_gap.shield == 2 and bb_gap.combo == 0,
+      'C6b (boss gap > 120ms breaks chain): expected Wyrm Blast shield=2 combo=0: ' .. vim.inspect(bb_gap))
+    feed('Q')
+
+    -- C7) Normal deliberate wrong-key overrun in lesson still costs 1 shield and resets combo
     reset_save(store)
     arena.play('1.1', { seed = 42 })
     feed('j') -- solve rep 1 (combo=1)
     vim.wait(150, function() return false end, 10)
-    -- Rep 2 par=2 -> miss_limit = 10 -> 11 wrong 'l' keys must trigger real miss!
     for _ = 1, 11 do
       feed('l')
       vim.wait(10, function() return false end, 5)
     end
     local miss_st = arena.debug_state()
     assert(miss_st.shield == 2 and miss_st.combo == 0,
-      'Item 6d: deliberate wrong-key overrun should cost 1 shield & reset combo: ' .. vim.inspect(miss_st))
+      'C7: deliberate wrong-key overrun should cost 1 shield & reset combo: ' .. vim.inspect(miss_st))
     feed('Q')
 
     -- Finding 10: no edits permitted while resize message is showing (60x20)
@@ -1365,23 +1429,21 @@ do
   -- 2) 82 s best with a 20 s goal draws 24%; test 80x24, 100x30, 200x50 & 79x23
   do
     reset_save(store)
-    store.update(function(st)
-      store.record_round(st, {
-        lesson = '1.1',
-        ms = 82000,
-        keys = 30,
-        crits = 2,
-        kills = 1,
-        reps = {
-          { skill = 'j', ok = true },
-          { skill = 'j', ok = false },
-          { skill = 'j', ok = true },
-          { skill = 'j', ok = false },
-          { skill = 'j', ok = true },
-        },
-        day = '2026-02-10',
-      })
-    end)
+    store.save_round({
+      lesson = '1.1',
+      ms = 82000,
+      keys = 30,
+      crits = 2,
+      kills = 1,
+      reps = {
+        { skill = 'j', ok = true },
+        { skill = 'j', ok = false },
+        { skill = 'j', ok = true },
+        { skill = 'j', ok = false },
+        { skill = 'j', ok = true },
+      },
+      day = '2026-02-10',
+    })
 
     -- 80x24: fits without scrolling, shows Continue, all metrics, 24%, weak spot and footer
     vim.o.columns, vim.o.lines = 80, 24
@@ -1416,11 +1478,11 @@ do
     feed('q')
   end
 
-  -- 3) Corrupt save shows a warning and stays playable
+  -- 3) Corrupt old save & unreadable journal line show a warning and stay playable
   do
     reset_save(store)
     local bad = '{"version":1,"xp":'
-    write_bytes(store.path(), bad)
+    write_bytes(store.legacy_path(), bad)
     vim.o.columns, vim.o.lines = 100, 30
     home.open({ instant = true })
     local txt = buf_text()
@@ -1428,7 +1490,16 @@ do
       'corrupt save must show warning on dashboard')
     assert(txt:find('CONTINUE', 1, true), 'dashboard must stay playable with corrupt save')
     feed('q')
-    assert(read_bytes(store.path()) == bad, 'dashboard must not overwrite corrupt save')
+    assert(read_bytes(store.legacy_path()) == bad, 'dashboard must not overwrite corrupt save')
+
+    reset_save(store)
+    local bad_j = 'corrupt-journal-line\n'
+    write_bytes(store.path(), bad_j)
+    home.open({ instant = true })
+    local txt_j = buf_text()
+    assert(txt_j:lower():find('unreadable', 1, true), 'unreadable journal line must show warning:\n' .. txt_j)
+    feed('q')
+    assert(read_bytes(store.path()) == bad_j, 'dashboard must keep unreadable journal bytes')
     reset_save(store)
   end
 
@@ -1462,7 +1533,7 @@ do
   -- 5) :NeoQuest arcade command and completion
   do
     reset_save(store)
-    store.update(function(st) st.onboarded = true end)
+    store.save_round({ lesson = '1.1', ms = 5000, keys = 10, crits = 0, kills = 0, day = '2026-02-10' })
     vim.o.columns, vim.o.lines = 100, 30
     vim.cmd('NeoQuest arcade')
     assert(home.is_open(), ':NeoQuest arcade should open home when onboarded')
@@ -1477,23 +1548,61 @@ do
     assert(has_arcade, ':NeoQuest completion must include arcade')
   end
 
-  -- 6) Finding 4 UI check: read-only save dir on Dashboard shows "not saved" and quits immediately
+  -- 6) Finding 3 & Finding 4 UI checks:
+  -- Unwritable save dir -> queued round appears in Dashboard numbers marked NOT SAVED,
+  -- first q warns what will be lost and stays open, [s] saves once writable, second q discards & quits.
   do
     reset_save(store)
     local save_dir = fn.fnamemodify(store.path(), ':h')
     if fn.isdirectory(save_dir) == 0 then fn.mkdir(save_dir, 'p') end
     assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
+
+    -- Queue a 125 XP round (10 crits, 5 kills) while dir is read-only
+    local _, ok_ro, _, xp_ro = store.save_round({
+      lesson = '1.1', ms = 8000, keys = 25, crits = 10, kills = 5, day = '2026-02-10',
+    })
+    assert(ok_ro == false and xp_ro == 125 and store.pending_count() == 1)
+
     vim.o.columns, vim.o.lines = 100, 30
+    home.open({ instant = true })
+    local txt_ns = buf_text()
+    assert(txt_ns:find('125 XP', 1, true), 'Finding 3: Dashboard must include queued round XP:\n' .. txt_ns)
+    assert(txt_ns:upper():find('NOT SAVED', 1, true), 'Finding 3: Dashboard must mark queued data as NOT SAVED:\n' .. txt_ns)
+
+    -- First q must NOT close Dashboard; must show what will be lost!
+    feed('q')
+    assert(home.is_open(), 'Finding 3: first q with unsaved round must NOT silently exit!')
+    local txt_warn = buf_text()
+    assert(txt_warn:find('1 round (125 XP)', 1, true), 'Finding 3: quit gate must show what will be lost:\n' .. txt_warn)
+
+    -- Restore permissions and press s to save, then q exits cleanly with round persisted
+    uv.fs_chmod(save_dir, tonumber('755', 8))
+    feed('s')
+    assert(store.pending_count() == 0, 'Finding 3: [s] on Dashboard should flush queued round')
+    feed('q')
+    assert(not home.is_open(), 'Finding 3: q after saving should close cleanly')
+    local persisted = store.load({ disk_only = true })
+    assert(persisted.lessons['1.1'] and persisted.lessons['1.1'].clears == 1 and persisted.xp == 125,
+      'Finding 3: saved round missing on disk!')
+
+    -- Second test: pressing m on read-only dir stays fast (< 500ms), first q warns, second q discards & exits!
+    reset_save(store)
+    assert(uv.fs_chmod(save_dir, tonumber('555', 8)))
     home.open({ instant = true })
     local t0 = uv.hrtime()
     feed('m')
     local dt = (uv.hrtime() - t0) / 1e6
-    local txt = buf_text()
-    feed('q')
+    local txt_m = buf_text()
+    feed('q') -- 1st q: warn
+    local stayed_open = home.is_open()
+    feed('q') -- 2nd q: confirmed discard & quit
+    local closed_after = not home.is_open()
     uv.fs_chmod(save_dir, tonumber('755', 8))
     assert(dt < 500, string.format('F4 UI: m on read-only dir took %.1f ms', dt))
-    assert(txt:lower():find('not saved', 1, true), 'F4 UI: Dashboard must show "not saved" on read-only dir:\n' .. txt)
-    assert(not home.is_open(), 'F4 UI: Dashboard must stay responsive and close on q')
+    assert(txt_m:lower():find('not saved', 1, true), 'F4 UI: Dashboard must show "not saved":\n' .. txt_m)
+    assert(stayed_open, 'Finding 3: first q after unsaved setting must stay open')
+    assert(closed_after, 'Finding 3: explicit second q must discard and close')
+    assert(store.pending_count() == 0, 'Finding 3: pending queue should be cleared after confirmed discard')
   end
 
   -- 7) Finding 8 full plugin flow: :NeoQuest arcade on fresh state -> qaQ -> q on Dashboard
@@ -1538,9 +1647,7 @@ do
 
     -- Item 8: small 80x24 rings have a clear space gap around centered numbers
     reset_save(store)
-    store.update(function(st)
-      store.record_round(st, { lesson = '1.1', ms = 82000, keys = 30, crits = 2, kills = 1, reps = {}, day = '2026-02-10' })
-    end)
+    store.save_round({ lesson = '1.1', ms = 82000, keys = 30, crits = 2, kills = 1, reps = {}, day = '2026-02-10' })
     vim.o.columns, vim.o.lines = 80, 24
     home.open({ instant = true })
     local txt_ring80 = buf_text()
