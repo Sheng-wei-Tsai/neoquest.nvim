@@ -6,6 +6,20 @@ set -eu
 
 REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 SEED=42
+ACTIVE_SOCK=""
+ACTIVE_TMP=""
+
+cleanup_smoke() {
+  if [ -n "$ACTIVE_SOCK" ]; then
+    tmux -L "$ACTIVE_SOCK" kill-server 2>/dev/null || true
+    ACTIVE_SOCK=""
+  fi
+  if [ -n "$ACTIVE_TMP" ] && [ -d "$ACTIVE_TMP" ]; then
+    rm -rf "$ACTIVE_TMP" 2>/dev/null || true
+    ACTIVE_TMP=""
+  fi
+}
+trap cleanup_smoke EXIT INT TERM
 
 command -v tmux >/dev/null 2>&1 || { printf 'Error: tmux is required\n' >&2; exit 1; }
 command -v nvim >/dev/null 2>&1 || { printf 'Error: nvim is required\n' >&2; exit 1; }
@@ -81,9 +95,12 @@ run_size() {
   _rs_h="$2"
   _rs_tmp=$(mktemp -d)
   _rs_sock="nq_smoke_${_rs_w}x${_rs_h}_$$"
+  ACTIVE_TMP="$_rs_tmp"
+  ACTIVE_SOCK="$_rs_sock"
   mkdir -p "$_rs_tmp/data" "$_rs_tmp/config" "$_rs_tmp/state"
 
-  tmux -L "$_rs_sock" new-session -d -s smoke -x "$_rs_w" -y "$_rs_h" \
+  # Always isolate tmux with -f /dev/null so user tmux.conf / continuum never loads
+  tmux -f /dev/null -L "$_rs_sock" new-session -d -s smoke -x "$_rs_w" -y "$_rs_h" \
     env HOME="$_rs_tmp" \
         XDG_DATA_HOME="$_rs_tmp/data" \
         XDG_CONFIG_HOME="$_rs_tmp/config" \
@@ -168,8 +185,7 @@ run_size() {
     return 1
   fi
 
-  tmux -L "$_rs_sock" kill-server 2>/dev/null || true
-  rm -rf "$_rs_tmp"
+  cleanup_smoke
   printf 'PASS arcade smoke (%sx%s): first launch -> 1.1..1.5 -> Null Wyrm victory -> Dashboard\n' "$_rs_w" "$_rs_h"
 }
 
