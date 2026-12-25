@@ -118,9 +118,9 @@ Layout: status row on top (lesson, rep n/10, combo, shield), enemy with HP bar, 
 - `Q`, `:q`, `:q!`, `:wq` and `ZZ` leave the arena. `<C-c>` acts like Esc or leaves cleanly. The coach line always shows how to leave.
 - Restore every option, mapping, autocmd, `on_key` handler and timer on exit, including after an error. In plugin use, the player's windows and buffers must be exactly as before.
 
-- [ ] Write failing headless tests for: a full 1.1 round recorded once; exit mid-round records nothing; each quit command; leftover keys after a solve; `u` after a solve; resize to 60x20 and back; ten open/close cycles leaving the window, buffer, autocmd and option counts unchanged.
-- [ ] See them fail, implement, see them pass, commit.
-- [ ] Play 1.1 and the boss by hand in tmux. Fix anything confusing before going on.
+- [x] Write failing headless tests for: a full 1.1 round recorded once; exit mid-round records nothing; each quit command; leftover keys after a solve; `u` after a solve; resize to 60x20 and back; ten open/close cycles leaving the window, buffer, autocmd and option counts unchanged.
+- [x] See them fail, implement, see them pass, commit.
+- [x] Play 1.1 and the boss by hand in tmux. Fix anything confusing before going on.
 
 ### Task 5: Canvas
 
