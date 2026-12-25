@@ -54,9 +54,9 @@ Neon implements a restricted expression interpreter, 15 labs and the terminal ga
 
 ### Task 1: Baseline
 
-- [ ] Merge local `master` into this branch. `lua/neoquest/learn.lua` conflicts on one home-screen subtitle: keep master's "New to Vim? Press v" line and keep all Forge behaviour. Check that no key is bound twice on that screen.
-- [ ] Run `make test && make test-engineering && make test-forge`. All must pass before continuing. Report any failure that already exists on `master`.
-- [ ] Add `make test-arcade`, isolated like `test-forge`, and add it to `.github/workflows/test.yml`. Commit.
+- [x] Merge local `master` into this branch. `lua/neoquest/learn.lua` conflicts on one home-screen subtitle: keep master's "New to Vim? Press v" line and keep all Forge behaviour. Check that no key is bound twice on that screen.
+- [x] Run `make test && make test-engineering && make test-forge`. All must pass before continuing. Report any failure that already exists on `master`.
+- [x] Add `make test-arcade`, isolated like `test-forge`, and add it to `.github/workflows/test.yml`. Commit.
 
 ### Task 2: Store
 
