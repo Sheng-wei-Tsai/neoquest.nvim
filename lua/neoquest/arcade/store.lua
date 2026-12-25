@@ -12,12 +12,32 @@ local VALID_GRAPHICS = {
   ascii = true,
 }
 
+local ALLOWED_TOP_KEYS = {
+  version = true,
+  xp = true,
+  streak = true,
+  best_streak = true,
+  last_day = true,
+  onboarded = true,
+  settings = true,
+  lessons = true,
+  skills = true,
+  bosses = true,
+}
+
 local MAX_FILE_SIZE = 1048576
 local MAX_ROUNDS = 50
 local MAX_SKILL_SAMPLES = 30
 local MIN_WEAK_SAMPLES = 5
-local LOCK_STALE_SEC = 5
-local LOCK_WAIT_MS = 5000
+local LOCK_WAIT_MS = 900
+local ORPHAN_LOCK_SEC = 2
+
+local lock_seq = 0
+local in_update = false
+
+local function now_ms()
+  return uv.hrtime() / 1e6
+end
 
 local function is_nonneg_int(v)
   return type(v) == 'number' and v == v and v >= 0 and math.floor(v) == v and v < math.huge
@@ -27,8 +47,26 @@ local function is_nonneg_num(v)
   return type(v) == 'number' and v == v and v >= 0 and v < math.huge
 end
 
+local function is_dense_array(t)
+  if type(t) ~= 'table' then return false end
+  local count = 0
+  for k in pairs(t) do
+    if type(k) ~= 'number' or k < 1 or math.floor(k) ~= k then
+      return false
+    end
+    count = count + 1
+  end
+  return count == #t
+end
+
 local function today_str()
   return os.date('%Y-%m-%d')
+end
+
+local function valid_day_str(s)
+  if type(s) ~= 'string' then return false end
+  if s == '' then return true end
+  return s:match('^%d%d%d%d%-%d%d%-%d%d$') ~= nil
 end
 
 local function date_ts(s)
@@ -75,13 +113,22 @@ local function validate_and_copy(data)
     return nil, 'newer'
   end
 
+  for k in pairs(data) do
+    if not ALLOWED_TOP_KEYS[k] then
+      return nil, 'corrupt'
+    end
+  end
+
   if not is_nonneg_int(data.xp) then return nil, 'corrupt' end
   if not is_nonneg_int(data.streak) then return nil, 'corrupt' end
   if not is_nonneg_int(data.best_streak) then return nil, 'corrupt' end
-  if type(data.last_day) ~= 'string' then return nil, 'corrupt' end
+  if not valid_day_str(data.last_day) then return nil, 'corrupt' end
   if type(data.onboarded) ~= 'boolean' then return nil, 'corrupt' end
 
   if type(data.settings) ~= 'table' then return nil, 'corrupt' end
+  for k in pairs(data.settings) do
+    if k ~= 'graphics' and k ~= 'motion' then return nil, 'corrupt' end
+  end
   if not VALID_GRAPHICS[data.settings.graphics] then return nil, 'corrupt' end
   if type(data.settings.motion) ~= 'boolean' then return nil, 'corrupt' end
 
@@ -92,7 +139,7 @@ local function validate_and_copy(data)
   local st = M.default_state()
   st.xp = data.xp
   st.streak = data.streak
-  st.best_streak = math.max(data.streak, data.best_streak)
+  st.best_streak = data.best_streak
   st.last_day = data.last_day
   st.onboarded = data.onboarded
   st.settings.graphics = data.settings.graphics
@@ -100,24 +147,40 @@ local function validate_and_copy(data)
 
   for id, rec in pairs(data.lessons) do
     if type(id) ~= 'string' or type(rec) ~= 'table' then return nil, 'corrupt' end
+    for k in pairs(rec) do
+      if k ~= 'clears' and k ~= 'sum_ms' and k ~= 'sum_keys'
+        and k ~= 'best_ms' and k ~= 'fewest_keys' and k ~= 'rounds' then
+        return nil, 'corrupt'
+      end
+    end
     if not is_nonneg_int(rec.clears) or not is_nonneg_num(rec.sum_ms) or not is_nonneg_int(rec.sum_keys) then
       return nil, 'corrupt'
     end
     if rec.best_ms ~= nil and not is_nonneg_num(rec.best_ms) then return nil, 'corrupt' end
     if rec.fewest_keys ~= nil and not is_nonneg_int(rec.fewest_keys) then return nil, 'corrupt' end
-    if type(rec.rounds) ~= 'table' then return nil, 'corrupt' end
+    if not is_dense_array(rec.rounds) then return nil, 'corrupt' end
+
     local rounds = {}
     for i = 1, #rec.rounds do
       local r = rec.rounds[i]
-      if type(r) ~= 'table' or not is_nonneg_num(r.ms) or not is_nonneg_int(r.keys) then
+      if type(r) ~= 'table' then return nil, 'corrupt' end
+      for k in pairs(r) do
+        if k ~= 'ms' and k ~= 'keys' and k ~= 'crits' and k ~= 'kills' and k ~= 'day' then
+          return nil, 'corrupt'
+        end
+      end
+      if not is_nonneg_num(r.ms) or not is_nonneg_int(r.keys) then
+        return nil, 'corrupt'
+      end
+      if not is_nonneg_int(r.crits) or not is_nonneg_int(r.kills) or not valid_day_str(r.day) then
         return nil, 'corrupt'
       end
       rounds[i] = {
         ms = r.ms,
         keys = r.keys,
-        crits = is_nonneg_int(r.crits) and r.crits or 0,
-        kills = is_nonneg_int(r.kills) and r.kills or 0,
-        day = type(r.day) == 'string' and r.day or '',
+        crits = r.crits,
+        kills = r.kills,
+        day = r.day,
       }
     end
     st.lessons[id] = {
@@ -131,7 +194,7 @@ local function validate_and_copy(data)
   end
 
   for skill, list in pairs(data.skills) do
-    if type(skill) ~= 'string' or type(list) ~= 'table' then return nil, 'corrupt' end
+    if type(skill) ~= 'string' or not is_dense_array(list) then return nil, 'corrupt' end
     local copy = {}
     for i = 1, #list do
       if type(list[i]) ~= 'boolean' then return nil, 'corrupt' end
@@ -142,6 +205,9 @@ local function validate_and_copy(data)
 
   for id, b in pairs(data.bosses) do
     if type(id) ~= 'string' or type(b) ~= 'table' then return nil, 'corrupt' end
+    for k in pairs(b) do
+      if k ~= 'wins' and k ~= 'best_shield' then return nil, 'corrupt' end
+    end
     if not is_nonneg_int(b.wins) or not is_nonneg_int(b.best_shield) then
       return nil, 'corrupt'
     end
@@ -204,84 +270,174 @@ local function encode_state(st)
   })
 end
 
-local function sleep_ms(ms)
-  if uv.sleep then
-    uv.sleep(ms)
-  else
-    vim.wait(ms, function() return false end, ms)
-  end
-end
-
-local function acquire_lock(lock_dir)
-  local deadline = uv.now() + LOCK_WAIT_MS
-  while true do
-    local ok = uv.fs_mkdir(lock_dir, 448)
-    if ok then
-      return true
-    end
-    local stat = uv.fs_stat(lock_dir)
-    if stat and stat.mtime and stat.mtime.sec then
-      local age = os.time() - stat.mtime.sec
-      if age >= LOCK_STALE_SEC then
-        pcall(uv.fs_rmdir, lock_dir)
-      end
-    end
-    if uv.now() >= deadline then
-      return false
-    end
-    sleep_ms(5)
-  end
-end
-
-local function atomic_write(p, payload)
-  local fd, tmp = uv.fs_mkstemp(p .. '.XXXXXX')
-  if not fd then return false end
-  local wok = uv.fs_write(fd, payload, 0)
-  local synced = uv.fs_fsync(fd)
+local function read_small_file(path)
+  local fd = uv.fs_open(path, 'r', 420)
+  if not fd then return nil end
+  local st = uv.fs_fstat(fd)
+  local data = (st and st.size > 0 and st.size < 4096) and uv.fs_read(fd, st.size, 0) or nil
   uv.fs_close(fd)
-  if wok ~= #payload or not synced then
-    pcall(uv.fs_unlink, tmp)
+  return data
+end
+
+local function write_owner_file(lock_dir, token)
+  local owner_path = lock_dir .. '/owner'
+  local tmp_path = lock_dir .. '/.owner.' .. tostring(uv.os_getpid()) .. '.' .. tostring(lock_seq)
+  local fd = uv.fs_open(tmp_path, 'w', 384)
+  if not fd then return false end
+  local wok = uv.fs_write(fd, token, 0)
+  uv.fs_close(fd)
+  if wok ~= #token then
+    pcall(uv.fs_unlink, tmp_path)
     return false
   end
-  local rok = uv.fs_rename(tmp, p)
+  local rok = uv.fs_rename(tmp_path, owner_path)
   if not rok then
-    pcall(uv.fs_unlink, tmp)
+    pcall(uv.fs_unlink, tmp_path)
     return false
   end
   return true
 end
 
+local function is_pid_alive(pid)
+  if not pid or pid <= 0 then return false end
+  local res, _, err_name = uv.kill(pid, 0)
+  if res == 0 or err_name == 'EPERM' then
+    return true
+  end
+  if err_name == 'ESRCH' then
+    return false
+  end
+  -- Unknown error: err on the side of treating as alive so we never evict a live owner
+  return true
+end
+
+local function acquire_lock(lock_dir)
+  local deadline = now_ms() + LOCK_WAIT_MS
+  local pid = uv.os_getpid()
+  lock_seq = lock_seq + 1
+  local my_token = string.format('%d:%s:%d', pid, tostring(uv.hrtime()), lock_seq)
+
+  while true do
+    local ok, err_msg, err_name = uv.fs_mkdir(lock_dir, 448)
+    if ok then
+      if write_owner_file(lock_dir, my_token) then
+        return true, my_token, nil
+      end
+      pcall(uv.fs_rmdir, lock_dir)
+      return false, nil, 'io'
+    end
+
+    -- Fail immediately on any non-EEXIST error (EACCES, EPERM, EROFS, ENOENT, etc.)
+    if err_name ~= 'EEXIST' then
+      return false, nil, err_name or err_msg or 'mkdir_failed'
+    end
+
+    -- Lock exists: inspect owner file; NEVER evict a live owner
+    local owner_path = lock_dir .. '/owner'
+    local owner_raw = read_small_file(owner_path)
+    if owner_raw then
+      local owner_pid_str = owner_raw:match('^(%d+):')
+      local owner_pid = tonumber(owner_pid_str)
+      if owner_pid and not is_pid_alive(owner_pid) then
+        -- Owner process is confirmed dead (ESRCH). Re-verify token before reclaiming.
+        if read_small_file(owner_path) == owner_raw then
+          pcall(uv.fs_unlink, owner_path)
+          pcall(uv.fs_rmdir, lock_dir)
+        end
+      end
+    else
+      -- No owner file: either owner just created dir and hasn't written owner yet,
+      -- or crashed right between fs_mkdir and write_owner_file.
+      local stat = uv.fs_stat(lock_dir)
+      if stat and stat.mtime and stat.mtime.sec then
+        if (os.time() - stat.mtime.sec) >= ORPHAN_LOCK_SEC and not read_small_file(owner_path) then
+          pcall(uv.fs_rmdir, lock_dir)
+        end
+      end
+    end
+
+    if now_ms() >= deadline then
+      return false, nil, 'locked'
+    end
+    uv.sleep(10)
+  end
+end
+
+local function release_lock(lock_dir, my_token)
+  if not my_token then return end
+  local owner_path = lock_dir .. '/owner'
+  -- Only release our own lock token
+  if read_small_file(owner_path) == my_token then
+    pcall(uv.fs_unlink, owner_path)
+    pcall(uv.fs_rmdir, lock_dir)
+  end
+end
+
+local function atomic_write(p, payload)
+  local fd, tmp, err_name = uv.fs_mkstemp(p .. '.XXXXXX')
+  if not fd then return false, err_name or 'mkstemp_failed' end
+  local wok = uv.fs_write(fd, payload, 0)
+  local synced = uv.fs_fsync(fd)
+  uv.fs_close(fd)
+  if wok ~= #payload or not synced then
+    pcall(uv.fs_unlink, tmp)
+    return false, 'write_failed'
+  end
+  local rok, _, rerr = uv.fs_rename(tmp, p)
+  if not rok then
+    pcall(uv.fs_unlink, tmp)
+    return false, rerr or 'rename_failed'
+  end
+  return true, nil
+end
+
 function M.update(mutator)
+  if in_update then
+    local st = M.load()
+    return st, false, 'reentrant'
+  end
+
   local p = M.path()
   local dir = fn.fnamemodify(p, ':h')
   if fn.isdirectory(dir) == 0 then
-    fn.mkdir(dir, 'p')
-  end
-  local lock_dir = p .. '.lock'
-  if not acquire_lock(lock_dir) then
-    local st = M.load()
-    return st, false
+    local ok_mk = pcall(fn.mkdir, dir, 'p')
+    if not ok_mk or fn.isdirectory(dir) == 0 then
+      local st = M.load()
+      return st, false, 'mkdir_failed'
+    end
   end
 
+  local lock_dir = p .. '.lock'
+  local locked, my_token, lock_err = acquire_lock(lock_dir)
+  if not locked then
+    local st = M.load()
+    return st, false, lock_err or 'locked'
+  end
+
+  in_update = true
   local st, err = M.load()
   if err ~= nil then
-    pcall(uv.fs_rmdir, lock_dir)
-    return st, false
+    in_update = false
+    release_lock(lock_dir, my_token)
+    return st, false, err
   end
 
   local ok_mut, mut_err = pcall(mutator, st)
   if not ok_mut then
-    pcall(uv.fs_rmdir, lock_dir)
+    in_update = false
+    release_lock(lock_dir, my_token)
     error(mut_err)
   end
 
   local ok_enc, payload = pcall(encode_state, st)
-  local ok_write = false
+  local ok_write, write_err = false, 'encode_failed'
   if ok_enc and type(payload) == 'string' then
-    ok_write = atomic_write(p, payload)
+    ok_write, write_err = atomic_write(p, payload)
   end
-  pcall(uv.fs_rmdir, lock_dir)
-  return st, ok_write
+
+  in_update = false
+  release_lock(lock_dir, my_token)
+  return st, ok_write, write_err
 end
 
 local function touch_streak(st, day)
@@ -292,7 +448,6 @@ local function touch_streak(st, day)
     st.streak = st.streak + 1
     st.last_day = d
   elseif st.last_day ~= '' and day_diff(st.last_day, d) < 0 then
-    -- Out-of-order past timestamp: preserve current streak
     if st.streak == 0 then st.streak = 1 end
   else
     st.streak = 1
