@@ -52,26 +52,6 @@ func parseTargetLine(line []byte) (DialConfig, string, error) {
 	return DialConfig{}, "", errors.New("target line must contain url or invite")
 }
 
-// validateServerPayload ensures every frame received from the server is bounded,
-// valid JSON with a string "t" field, and free of raw ASCII control bytes.
-func validateServerPayload(data []byte) error {
-	if len(data) == 0 || len(data) > proto.MaxMessageBytes {
-		return errors.New("server message size out of bounds")
-	}
-	for _, b := range data {
-		if b < 0x20 || b == 0x7f {
-			return errors.New("raw control byte in server payload")
-		}
-	}
-	var peek struct {
-		Type string `json:"t"`
-	}
-	if err := json.Unmarshal(data, &peek); err != nil || peek.Type == "" {
-		return errors.New("malformed server json")
-	}
-	return nil
-}
-
 // RunBridge runs the stdio <-> WebSocket bridge (`neoquest-link connect`).
 // The first stdin line must be {"url":...} or {"invite":...}.
 // Stdout emits only newline-delimited valid JSON. Human logs go to stderr only.
@@ -179,8 +159,13 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 		}
 		// Never reconnect if server sent malformed/hostile payload.
 		if errors.Is(sessionErr, errHostileServer) {
+			writeJSON(map[string]any{
+				"t":    "error",
+				"code": "protocol_violation",
+				"msg":  "invalid server message",
+			})
 			emitStatus("offline", 0)
-			fmt.Fprintf(stderr, "disconnected: %v\n", sessionErr)
+			fmt.Fprintf(stderr, "disconnected: invalid server message\n")
 			return sessionErr
 		}
 
@@ -266,21 +251,17 @@ func runSession(
 				errCh <- err
 				return
 			}
-			if err := validateServerPayload(data); err != nil {
+			sanitized, tok, err := proto.SanitizeServerMessage(data)
+			if err != nil {
 				errCh <- fmt.Errorf("%w: %v", errHostileServer, err)
 				return
 			}
-			// Track resume token from `room` messages in memory (never logged).
-			var peek struct {
-				Type  string `json:"t"`
-				Token string `json:"token"`
-			}
-			if json.Unmarshal(data, &peek) == nil && peek.Type == "room" && peek.Token != "" {
+			if tok != "" {
 				stateMu.Lock()
-				*resumeToken = peek.Token
+				*resumeToken = tok
 				stateMu.Unlock()
 			}
-			writeRawLine(data)
+			writeRawLine(sanitized)
 		}
 	}()
 
