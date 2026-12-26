@@ -278,7 +278,15 @@ done
 
 H3="$TMP/h3"
 H4="$TMP/h4"
-launch_pair "hardcore" "$H3" "$H4" "$WS_URL" "ws://${PROXY_ADDR}/v1/duel"
+mkdir -p "$H3" "$H4"
+BEN_SOCK="$TMP/ben.nvim.sock"
+tmux -L "$TMUX_SOCK" -f /dev/null new-session -d -s "hardcore" -x 80 -y 24 \
+  "env HOME='$H3' XDG_DATA_HOME='$H3/data' NEOQUEST_LINK_BIN='$BIN' NVIM_NOTTYFAST=1 nvim -u NONE -i NONE -n --noplugin -c 'lua vim.opt.runtimepath:prepend(\"$ROOT\"); require(\"neoquest.arcade.duel\").open({url=\"$WS_URL\", nick=\"Ann\", no_standalone_quit=true})'"
+tmux -L "$TMUX_SOCK" -f /dev/null split-window -h -t "hardcore:0" \
+  "env HOME='$H4' XDG_DATA_HOME='$H4/data' NEOQUEST_LINK_BIN='$BIN' NVIM_NOTTYFAST=1 nvim --listen '$BEN_SOCK' -u NONE -i NONE -n --noplugin -c 'lua vim.opt.runtimepath:prepend(\"$ROOT\"); require(\"neoquest.arcade.duel\").open({url=\"ws://${PROXY_ADDR}/v1/duel\", nick=\"Ben\", no_standalone_quit=true})'"
+tmux -L "$TMUX_SOCK" -f /dev/null resize-window -t "hardcore:0" -x 165 -y 25
+wait_pane_text "hardcore:0.0" "NEOQUEST DUEL :: LOBBY" 80
+wait_pane_text "hardcore:0.1" "NEOQUEST DUEL :: LOBBY" 80
 
 # Create Hardcore room (key 2)
 tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "hardcore:0.0" "2"
@@ -296,15 +304,68 @@ tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "hardcore:0.1" Enter
 wait_pane_text "hardcore:0.0" "HARDCORE" 80
 wait_pane_text "hardcore:0.1" "HARDCORE" 80
 
-# Trigger connection drop on Ben's proxy and wait for auto-reconnect
+# Drop Ben's TCP connection mid-match and wait for auto-reconnect
 touch "$DROP_FILE"
 sleep 1.2
-# After reconnect, Ben forfeits with Q Q -> both screens & saves must agree!
-tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "hardcore:0.1" "Q"
-sleep 0.2
-tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "hardcore:0.1" "Q"
-wait_pane_text "hardcore:0.0" "VICTORY!" 60
-wait_pane_text "hardcore:0.1" "DEFEAT" 60
+
+# Drive Ben with 100% REAL tmux send-keys until Ann is KO'd across 2 Hardcore rounds!
+python3 - "$TMUX_SOCK" "hardcore:0.1" "hardcore:0.0" "$BEN_SOCK" "$ROOT/link/internal/deck/deck.json" <<'PYEOF'
+import json, re, subprocess, sys, time
+
+sock, pane_b, pane_a, nvim_sock, deck_path = sys.argv[1:6]
+with open(deck_path) as f:
+    deck = {r["id"]: r for r in json.load(f)}
+
+def cap(pane):
+    return subprocess.check_output(["tmux", "-L", sock, "-f", "/dev/null", "capture-pane", "-t", pane, "-p"]).decode("utf-8", "replace")
+
+def cur_rep_id():
+    try:
+        out = subprocess.check_output(
+            ["nvim", "--server", nvim_sock, "--remote-expr", "luaeval('require(\"neoquest.arcade.duel\").debug_state().cur_rep_id or \"\"')"],
+            stderr=subprocess.DEVNULL, timeout=2
+        ).decode().strip()
+        return out
+    except Exception:
+        return ""
+
+def send_real_keys(pane, sol):
+    i = 0
+    while i < len(sol):
+        if sol[i] == "<":
+            j = sol.find(">", i)
+            if j != -1:
+                subprocess.check_call(["tmux", "-L", sock, "-f", "/dev/null", "send-keys", "-t", pane, sol[i+1:j]])
+                i = j + 1
+                continue
+        subprocess.check_call(["tmux", "-L", sock, "-f", "/dev/null", "send-keys", "-t", pane, "-l", sol[i]])
+        i += 1
+
+hp_dropped_both = False
+solves = 0
+deadline = time.time() + 45
+while time.time() < deadline:
+    tb = cap(pane_b)
+    ta = cap(pane_a)
+    if "VICTORY!" in tb and "DEFEAT" in ta:
+        assert hp_dropped_both, "HP never observed dropping on both screens"
+        assert solves >= 6, f"expected >= 6 real solves after reconnect, got {solves}"
+        sys.exit(0)
+    ma = re.search(r"YOU Ann\s+HP \[[^\]]+\]\s+(\d+)", ta)
+    mb = re.search(r"FOE Ann\s+HP \[[^\]]+\]\s+(\d+)", tb)
+    if ma and mb and int(ma.group(1)) < 100 and int(mb.group(1)) < 100:
+        hp_dropped_both = True
+    rid = cur_rep_id()
+    if rid in deck:
+        send_real_keys(pane_b, deck[rid]["solution"])
+        solves += 1
+        time.sleep(0.18)
+    else:
+        time.sleep(0.1)
+sys.stderr.write(f"FAIL: Hardcore play after reconnect timed out (solves={solves}, hp_dropped_both={hp_dropped_both})\n")
+sys.stderr.write("--- Ben ---\n" + cap(pane_b) + "\n--- Ann ---\n" + cap(pane_a) + "\n")
+sys.exit(1)
+PYEOF
 
 python3 - "$H3/data/nvim/neoquest_arcade.jsonl" "$H4/data/nvim/neoquest_arcade.jsonl" <<'PYEOF'
 import json, sys
@@ -313,7 +374,7 @@ def load(p):
         return [json.loads(l) for l in f if l.strip() and json.loads(l).get("type") == "duel"]
 a, b = load(sys.argv[1]), load(sys.argv[2])
 assert len(a) == 1 and len(b) == 1, f"expected 1 hardcore duel each, got {len(a)} and {len(b)}"
-assert a[0]["match_id"] == b[0]["match_id"] and a[0]["result"] == "win" and b[0]["result"] == "loss"
+assert a[0]["match_id"] == b[0]["match_id"] and a[0]["result"] == "loss" and b[0]["result"] == "win" and a[0]["reason"] == "ko"
 PYEOF
 tmux -L "$TMUX_SOCK" -f /dev/null kill-session -t "hardcore"
 kill "$PROXY_PID" 2>/dev/null || true
