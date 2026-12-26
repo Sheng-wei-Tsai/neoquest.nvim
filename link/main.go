@@ -123,7 +123,6 @@ func runBot(args []string) error {
 	mode := fs.String("mode", "normal", "match mode: normal or hardcore")
 	name := fs.String("name", "", "bot nickname")
 	host := fs.Bool("host", false, "create a room instead of joining")
-	code := fs.String("code", "", "room code to join (optional if invite supplies code)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -138,7 +137,6 @@ func runBot(args []string) error {
 		Mode:  m,
 		Name:  *name,
 		Host:  *host,
-		Code:  *code,
 	})
 	if err != nil {
 		return err

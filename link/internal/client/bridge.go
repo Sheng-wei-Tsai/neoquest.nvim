@@ -26,6 +26,7 @@ type BridgeOptions struct {
 type targetSpec struct {
 	URL    string `json:"url"`
 	Invite string `json:"invite"`
+	Code   string `json:"code"`
 }
 
 func parseTargetLine(line []byte) (DialConfig, string, error) {
@@ -47,7 +48,15 @@ func parseTargetLine(line []byte) (DialConfig, string, error) {
 		if _, err := ParseTargetURL(spec.URL); err != nil {
 			return DialConfig{}, "", err
 		}
-		return DialConfig{URL: spec.URL}, "", nil
+		code := ""
+		if spec.Code != "" {
+			norm, ok := proto.NormalizeRoomCode(spec.Code)
+			if !ok {
+				return DialConfig{}, "", errors.New("invalid room code in target line")
+			}
+			code = norm
+		}
+		return DialConfig{URL: spec.URL}, code, nil
 	}
 	return DialConfig{}, "", errors.New("target line must contain url or invite")
 }
