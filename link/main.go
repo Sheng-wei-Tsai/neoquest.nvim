@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"syscall"
@@ -62,14 +63,22 @@ func runServe(args []string) error {
 	maxRooms := fs.Int("max-rooms", 500, "max concurrent rooms")
 	waitTimeout := fs.Duration("waiting-room-timeout", 10*time.Minute, "waiting room timeout")
 	idleTimeout := fs.Duration("idle-room-timeout", 30*time.Minute, "idle room timeout")
+	exitOnEOF := fs.Bool("exit-on-stdin-eof", false, "shut down cleanly when stdin reaches EOF (for parent supervision)")
 
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
 	listenAddr := *addr
-	if *lan && listenAddr == "127.0.0.1:8787" {
-		if ip, err := server.DetectPrivateIP(); err == nil {
+	if *lan && (listenAddr == "127.0.0.1:8787" || listenAddr == "auto:0") {
+		ip, err := server.DetectPrivateIP()
+		if err != nil {
+			if listenAddr == "auto:0" {
+				return fmt.Errorf("no private network found: %w", err)
+			}
+		} else if listenAddr == "auto:0" {
+			listenAddr = ip + ":0"
+		} else {
 			listenAddr = ip + ":8787"
 		}
 	}
@@ -100,7 +109,17 @@ func runServe(args []string) error {
 
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	<-sigCh
+	eofCh := make(chan struct{})
+	if *exitOnEOF {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(eofCh)
+		}()
+	}
+	select {
+	case <-sigCh:
+	case <-eofCh:
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
