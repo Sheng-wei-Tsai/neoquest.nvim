@@ -14,6 +14,8 @@ jobs:
         nvim: [v0.9.5, stable]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the Arcade save tests run an older commit
 
       - uses: rhysd/action-setup-vim@v1
         with:
