@@ -1,11 +1,8 @@
 #!/bin/sh
 # NeoQuest Duel MITM proof script
-# Proves:
-#   1. Rogue MITM TLS certificate is refused by pinned LAN client.
-#   2. Plaintext ws:// downgrade (non-loopback and against --lan server) is refused.
-#   3. Flipped bytes in transit on --lan TLS 1.3 end the connection instead of altering the match.
-#   4. Passive wire capture of a --lan match contains no nickname, room code, or resume token.
-#   5. Positive control: the same proxy CAN read and modify a loopback plaintext ws:// session.
+# Usage:
+#   sh scripts/duel-mitm.sh          # run all MITM checks and controls
+#   sh scripts/duel-mitm.sh --prove  # also prove a broken-pin client causes the script to fail
 
 set -eu
 
@@ -14,6 +11,25 @@ GO_BIN="${GOROOT:+$GOROOT/bin/}go"
 if [ ! -x "$GO_BIN" ]; then
   GO_BIN=$(command -v go)
 fi
+
+PROVE=0
+CLIENT_BIN_OVERRIDE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prove)
+      PROVE=1
+      shift
+      ;;
+    --client-bin)
+      CLIENT_BIN_OVERRIDE="${2:-}"
+      shift 2
+      ;;
+    *)
+      printf 'usage: %s [--prove]\n' "$0" >&2
+      exit 2
+      ;;
+  esac
+done
 
 TMP=$(mktemp -d)
 LAN_PID=""
@@ -31,11 +47,48 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-BIN="$TMP/neoquest-link"
+if [ "$PROVE" -eq 1 ]; then
+  printf '[prove] 1/2 running duel-mitm.sh against genuine client (must PASS)...\n'
+  sh "$0"
+  printf '[prove] 2/2 building scratch client with broken pin check (must FAIL)...\n'
+  cp -R "$ROOT/link" "$TMP/broken_link"
+  # Patch PinnedTLSConfig in scratch copy so VerifyConnection always returns nil.
+  python3 - "$TMP/broken_link/internal/client/transport.go" <<'PYEOF'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+src = p.read_text()
+old = 'VerifyConnection: func(cs tls.ConnectionState) error {'
+new = 'VerifyConnection: func(cs tls.ConnectionState) error { return nil; _ = cs; // BROKEN-PIN-TEST\n'
+assert old in src, "VerifyConnection anchor not found"
+idx = src.index(old)
+# Replace the entire VerifyConnection closure body cleanly
+end = src.index('\t\t},\n\t}', idx)
+patched = src[:idx] + 'VerifyConnection: func(cs tls.ConnectionState) error {\n\t\t\t_ = subtle.ConstantTimeCompare(pinBytes, pinBytes)\n\t\t\treturn nil\n\t\t},\n\t}' + src[end+len('\t\t},\n\t}'):]
+p.write_text(patched)
+PYEOF
+  BROKEN_BIN="$TMP/broken-neoquest-link"
+  (cd "$TMP/broken_link" && "$GO_BIN" build -o "$BROKEN_BIN" .)
+  if sh "$0" --client-bin "$BROKEN_BIN" >"$TMP/broken_run.out" 2>&1; then
+    printf 'FAIL [prove]: script PASSED against broken-pin client!\n' >&2
+    cat "$TMP/broken_run.out" >&2
+    exit 1
+  fi
+  printf '[prove] PASS: script caught broken-pin client (failed as expected):\n'
+  tail -n 5 "$TMP/broken_run.out" | sed 's/^/[prove]   /'
+  exit 0
+fi
+
+SRV_BIN="$TMP/neoquest-link"
 PROXY_BIN="$TMP/mitm-proxy"
 
 printf '[mitm] building neoquest-link and intercepting proxy...\n'
-(cd "$ROOT/link" && "$GO_BIN" build -o "$BIN" .)
+(cd "$ROOT/link" && "$GO_BIN" build -o "$SRV_BIN" .)
+
+if [ -n "$CLIENT_BIN_OVERRIDE" ]; then
+  CLI_BIN="$CLIENT_BIN_OVERRIDE"
+else
+  CLI_BIN="$SRV_BIN"
+fi
 
 cat >"$TMP/proxy.go" <<'EOF'
 package main
@@ -83,7 +136,8 @@ func main() {
 	mode := flag.String("mode", "capture", "rogue-tls|flip|capture|tamper-plain")
 	target := flag.String("target", "", "upstream host:port")
 	capFile := flag.String("cap", "", "capture file path")
-	flipAfter := flag.Int64("flip-after", 2200, "bytes before flipping one bit")
+	flipStats := flag.String("flip-stats", "", "path to write flipped byte count")
+	flipAfter := flag.Int64("flip-after", 1800, "server->client bytes before flipping a bit")
 	flag.Parse()
 
 	var capOut *os.File
@@ -112,7 +166,14 @@ func main() {
 	_ = os.Stdout.Sync()
 
 	var totalBytes atomic.Int64
-	var flipped atomic.Bool
+	var flippedCount atomic.Int64
+
+	writeFlipStats := func() {
+		if *flipStats != "" {
+			_ = os.WriteFile(*flipStats, []byte(fmt.Sprintf("%d\n", flippedCount.Load())), 0600)
+		}
+	}
+	writeFlipStats()
 
 	for {
 		c, err := ln.Accept()
@@ -147,14 +208,15 @@ func main() {
 						}
 						if *mode == "flip" && !fromClient {
 							cur := totalBytes.Add(int64(n))
-							if cur >= *flipAfter && flipped.CompareAndSwap(false, true) {
+							if cur >= *flipAfter {
 								chunk[n-1] ^= 0x01
+								flippedCount.Add(1)
+								writeFlipStats()
 							}
 						}
 						if *mode == "tamper-plain" && !fromClient {
-							// Rewrite plaintext server response substring "ControlUser" -> "TamperUser!" (same length)
 							oldB := []byte("ControlUser")
-							newB := []byte("TamperUser!")
+							newB := []byte("TamperUser1")
 							for i := 0; i+len(oldB) <= len(chunk); i++ {
 								match := true
 								for j := range oldB {
@@ -196,16 +258,13 @@ start_proxy() {
   mode="$1"
   target="$2"
   cap="${3:-}"
+  flip_stats="${4:-}"
   if [ -n "$PROXY_PID" ] && kill -0 "$PROXY_PID" 2>/dev/null; then
     kill "$PROXY_PID" 2>/dev/null || true
     wait "$PROXY_PID" 2>/dev/null || true
   fi
   PROXY_OUT="$TMP/proxy_${mode}.out"
-  if [ -n "$cap" ]; then
-    "$PROXY_BIN" -mode "$mode" -target "$target" -cap "$cap" >"$PROXY_OUT" 2>&1 &
-  else
-    "$PROXY_BIN" -mode "$mode" -target "$target" >"$PROXY_OUT" 2>&1 &
-  fi
+  "$PROXY_BIN" -mode "$mode" -target "$target" -cap "$cap" -flip-stats "$flip_stats" >"$PROXY_OUT" 2>&1 &
   PROXY_PID=$!
   i=0
   while [ "$i" -lt 50 ]; do
@@ -222,7 +281,7 @@ start_proxy() {
 
 # Start --lan server on loopback
 LAN_OUT="$TMP/lan_srv.out"
-"$BIN" serve --lan --addr 127.0.0.1:0 >"$LAN_OUT" 2>"$TMP/lan_srv.err" &
+"$SRV_BIN" serve --lan --addr 127.0.0.1:0 >"$LAN_OUT" 2>"$TMP/lan_srv.err" &
 LAN_PID=$!
 i=0
 INVITE=""
@@ -246,64 +305,142 @@ BEFORE_CODE="${REST%.*}"
 LAN_PIN="${BEFORE_CODE##*.}"
 LAN_ADDR="${BEFORE_CODE%.*}"
 
-printf '[mitm] 1/5 testing rogue MITM certificate refusal...\n'
+printf '[mitm] 0/5 control: genuine --lan server reaches online and gets room...\n'
+{
+  printf '{"invite":"%s"}\n' "$INVITE"
+  printf '{"t":"hello","v":1,"name":"GenuineCtrl","cleared":["1.1","1.2"]}\n'
+  printf '{"t":"create","mode":"normal"}\n'
+  sleep 0.8
+} | "$CLI_BIN" connect >"$TMP/ctrl_genuine.out" 2>"$TMP/ctrl_genuine.err"
+if ! grep -q '"status":"online"' "$TMP/ctrl_genuine.out" || ! grep -q '"t":"room"' "$TMP/ctrl_genuine.out"; then
+  printf 'FAIL: genuine control did not reach online + room\n' >&2
+  cat "$TMP/ctrl_genuine.out" "$TMP/ctrl_genuine.err" >&2
+  exit 1
+fi
+printf '[mitm] PASS 0/5: genuine --lan control reached online and got room\n'
+
+printf '[mitm] 1/5 testing rogue MITM certificate refusal (with stdin kept open)...\n'
 start_proxy rogue-tls "$LAN_ADDR"
 ROGUE_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
-if printf '{"invite":"%s"}\n' "$ROGUE_INVITE" | "$BIN" connect >"$TMP/rogue.out" 2>"$TMP/rogue.err"; then
-  printf 'FAIL: rogue MITM certificate was NOT refused\n' >&2
+ROGUE_IN="$TMP/rogue.in"
+mkfifo "$ROGUE_IN"
+"$CLI_BIN" connect <"$ROGUE_IN" >"$TMP/rogue.out" 2>"$TMP/rogue.err" &
+RPID=$!
+exec 5>"$ROGUE_IN"
+printf '{"invite":"%s"}\n' "$ROGUE_INVITE" >&5
+printf '{"t":"hello","v":1,"name":"Victim","cleared":["1.1","1.2"]}\n' >&5
+printf '{"t":"create","mode":"normal"}\n' >&5
+# Wait up to 2s for connect to fail on its own while stdin stays open!
+i=0
+while [ "$i" -lt 20 ]; do
+  if ! kill -0 "$RPID" 2>/dev/null; then break; fi
+  sleep 0.1
+  i=$((i + 1))
+done
+if kill -0 "$RPID" 2>/dev/null; then
+  exec 5>&-
+  kill "$RPID" 2>/dev/null || true
+  wait "$RPID" 2>/dev/null || true
+  printf 'FAIL: client stayed connected through rogue MITM certificate!\n' >&2
+  cat "$TMP/rogue.out" "$TMP/rogue.err" >&2
+  exit 1
+fi
+exec 5>&-
+if wait "$RPID"; then
+  printf 'FAIL: rogue MITM certificate exited 0\n' >&2
   exit 1
 fi
 if grep -q '"status":"online"' "$TMP/rogue.out"; then
   printf 'FAIL: client went online through rogue MITM certificate\n' >&2
   exit 1
 fi
-printf '[mitm] PASS 1/5: rogue MITM certificate refused\n'
+if ! grep -q 'server certificate pin mismatch' "$TMP/rogue.err"; then
+  printf 'FAIL: expected specific pin-mismatch error on stderr, got:\n' >&2
+  cat "$TMP/rogue.err" >&2
+  exit 1
+fi
+printf '[mitm] PASS 1/5: rogue MITM certificate refused with pin-mismatch error\n'
 
 printf '[mitm] 2/5 testing plain ws:// downgrade refusal...\n'
-if printf '{"url":"ws://192.0.2.1:8787/v1/duel"}\n' | "$BIN" connect >"$TMP/ws1.out" 2>"$TMP/ws1.err"; then
+if { printf '{"url":"ws://192.0.2.1:8787/v1/duel"}\n'; sleep 0.5; } | "$CLI_BIN" connect >"$TMP/ws1.out" 2>"$TMP/ws1.err"; then
   printf 'FAIL: non-loopback ws:// was NOT refused\n' >&2
   exit 1
 fi
-if printf '{"url":"ws://%s/v1/duel"}\n' "$LAN_ADDR" | "$BIN" connect >"$TMP/ws2.out" 2>"$TMP/ws2.err"; then
+if { printf '{"url":"ws://%s/v1/duel"}\n' "$LAN_ADDR"; sleep 0.5; } | "$CLI_BIN" connect >"$TMP/ws2.out" 2>"$TMP/ws2.err"; then
   printf 'FAIL: plain ws:// to --lan TLS server was NOT refused\n' >&2
   exit 1
 fi
 printf '[mitm] PASS 2/5: plain ws:// downgrade refused\n'
 
-printf '[mitm] 3/5 testing active byte-flip detection on TLS 1.3...\n'
-start_proxy flip "$LAN_ADDR"
-FLIP_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
+printf '[mitm] 3/5 testing active byte-flip detection on TLS 1.3 (with unflipped control)...\n'
+# Control 3a: same proxy in capture (no-flip) mode MUST reach online + room cleanly
+start_proxy capture "$LAN_ADDR"
+NOFLIP_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
 {
-  printf '{"invite":"%s"}\n' "$FLIP_INVITE"
-  printf '{"t":"hello","v":1,"name":"FlipTest","cleared":["1.1","1.2"]}\n'
+  printf '{"invite":"%s"}\n' "$NOFLIP_INVITE"
+  printf '{"t":"hello","v":1,"name":"NoFlipCtrl","cleared":["1.1","1.2"]}\n'
   printf '{"t":"create","mode":"normal"}\n'
-  sleep 1
-  printf '{"t":"ready"}\n'
-  printf '{"t":"ready"}\n'
-  printf '{"t":"ready"}\n'
-  printf '{"t":"ready"}\n'
-  sleep 1
-} | "$BIN" connect >"$TMP/flip.out" 2>"$TMP/flip.err" || true
-if ! grep -q '"status":"offline"\|"status":"reconnecting"' "$TMP/flip.out"; then
-  printf 'FAIL: byte flip did not break the TLS connection\n' >&2
+  sleep 0.8
+} | "$CLI_BIN" connect >"$TMP/noflip.out" 2>"$TMP/noflip.err"
+if ! grep -q '"status":"online"' "$TMP/noflip.out" || ! grep -q '"t":"room"' "$TMP/noflip.out"; then
+  printf 'FAIL: unflipped proxy control did not reach online + room\n' >&2
+  cat "$TMP/noflip.out" "$TMP/noflip.err" >&2
+  exit 1
+fi
+
+# Check 3b: same proxy in flip mode MUST actually flip > 0 bytes AND drop the TLS session while stdin is open
+FLIP_STATS="$TMP/flip.count"
+start_proxy flip "$LAN_ADDR" "" "$FLIP_STATS"
+FLIP_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
+FLIP_IN="$TMP/flip.in"
+mkfifo "$FLIP_IN"
+"$CLI_BIN" connect <"$FLIP_IN" >"$TMP/flip.out" 2>"$TMP/flip.err" &
+FPID=$!
+exec 6>"$FLIP_IN"
+printf '{"invite":"%s"}\n' "$FLIP_INVITE" >&6
+printf '{"t":"hello","v":1,"name":"FlipTest","cleared":["1.1","1.2"]}\n' >&6
+printf '{"t":"create","mode":"normal"}\n' >&6
+# Send several ready messages so server sends multiple responses (>1800 bytes total) while stdin stays open
+i=0
+while [ "$i" -lt 15 ]; do
+  printf '{"t":"ready"}\n' >&6
+  sleep 0.1
+  if grep -q '"status":"reconnecting"\|"status":"offline"' "$TMP/flip.out" 2>/dev/null; then
+    break
+  fi
+  i=$((i + 1))
+done
+# Check while stdin is STILL OPEN!
+FLIP_COUNT=$(cat "$FLIP_STATS" 2>/dev/null || echo 0)
+if [ "$FLIP_COUNT" -le 0 ]; then
+  exec 6>&-
+  wait "$FPID" 2>/dev/null || true
+  printf 'FAIL: proxy flipped %s bytes (expected > 0)\n' "$FLIP_COUNT" >&2
+  exit 1
+fi
+if ! grep -q '"status":"reconnecting"\|"status":"offline"' "$TMP/flip.out"; then
+  exec 6>&-
+  wait "$FPID" 2>/dev/null || true
+  printf 'FAIL: byte flip (%s bytes flipped) did not break the TLS connection while stdin open\n' "$FLIP_COUNT" >&2
   cat "$TMP/flip.out" >&2
   exit 1
 fi
-printf '[mitm] PASS 3/5: flipped bytes terminated the TLS 1.3 connection\n'
+exec 6>&-
+wait "$FPID" 2>/dev/null || true
+printf '[mitm] PASS 3/5: %s flipped byte(s) terminated TLS 1.3 while stdin open (unflipped control succeeded)\n' "$FLIP_COUNT"
 
 printf '[mitm] 4/5 testing passive wire capture on --lan match...\n'
 LAN_CAP="$TMP/lan.cap"
 start_proxy capture "$LAN_ADDR" "$LAN_CAP"
 CAP_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
 
-# Run two connect clients through the capturing proxy to complete a match
 H_IN="$TMP/h.in"
 J_IN="$TMP/j.in"
 mkfifo "$H_IN" "$J_IN"
 
-"$BIN" connect <"$H_IN" >"$TMP/h.out" 2>"$TMP/h.err" &
+"$CLI_BIN" connect <"$H_IN" >"$TMP/h.out" 2>"$TMP/h.err" &
 HPID=$!
-"$BIN" connect <"$J_IN" >"$TMP/j.out" 2>"$TMP/j.err" &
+"$CLI_BIN" connect <"$J_IN" >"$TMP/j.out" 2>"$TMP/j.err" &
 JPID=$!
 
 exec 3>"$H_IN"
@@ -313,7 +450,6 @@ printf '{"invite":"%s"}\n' "$CAP_INVITE" >&3
 printf '{"t":"hello","v":1,"name":"AliceSecret","cleared":["1.1","1.2"]}\n' >&3
 printf '{"t":"create","mode":"normal"}\n' >&3
 
-# Wait for host room message
 i=0
 while [ "$i" -lt 50 ]; do
   if grep -q '"t":"room"' "$TMP/h.out" 2>/dev/null; then break; fi
@@ -374,7 +510,7 @@ printf '[mitm] PASS 4/5: passive --lan capture contains no nickname, room code, 
 
 printf '[mitm] 5/5 positive control on loopback plaintext ws://...\n'
 PLAIN_OUT="$TMP/plain_srv.out"
-"$BIN" serve --addr 127.0.0.1:0 >"$PLAIN_OUT" 2>"$TMP/plain_srv.err" &
+"$SRV_BIN" serve --addr 127.0.0.1:0 >"$PLAIN_OUT" 2>"$TMP/plain_srv.err" &
 PLAIN_PID=$!
 i=0
 PLAIN_URL=""
@@ -395,14 +531,13 @@ start_proxy tamper-plain "$PLAIN_ADDR" "$PLAIN_CAP"
   printf '{"t":"hello","v":1,"name":"ControlUser","cleared":["1.1","1.2"]}\n'
   printf '{"t":"create","mode":"normal"}\n'
   sleep 0.5
-} | "$BIN" connect >"$TMP/ctrl.out" 2>"$TMP/ctrl.err" || true
+} | "$CLI_BIN" connect >"$TMP/ctrl.out" 2>"$TMP/ctrl.err" || true
 
-# Control must prove the proxy BOTH read plaintext AND modified it in transit
 if ! grep -a -F -q "ControlUser" "$PLAIN_CAP"; then
   printf 'FAIL: positive control did not capture plaintext nickname on loopback ws://\n' >&2
   exit 1
 fi
-if ! grep -F -q "TamperUser!" "$TMP/ctrl.out"; then
+if ! grep -F -q "TamperUser1" "$TMP/ctrl.out"; then
   printf 'FAIL: positive control did not observe tampered plaintext response on loopback ws://\n' >&2
   cat "$TMP/ctrl.out" >&2
   exit 1
