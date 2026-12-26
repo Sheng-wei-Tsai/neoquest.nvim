@@ -2,6 +2,8 @@ local M = {}
 -- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
 if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
+local format_move_steps = require('neoquest.arcade.editbox').format_move_steps
+
 local function make_rng(seed)
   local state = (tonumber(seed) or 1) % 2147483647
   if state <= 0 then state = 1 end
@@ -258,25 +260,6 @@ local function copy_lines(t)
   local out = {}
   for i = 1, #t do out[i] = t[i] end
   return out
-end
-
--- Formats a string of normal-mode motion keys (e.g. "jll", "kkhh", "we")
--- into literal counted steps ("j (1x), l (2x)", "k (2x), h (2x)", "w (1x), e (1x)").
-local function format_move_steps(move_str)
-  if type(move_str) ~= 'string' or #move_str == 0 then return '' end
-  local parts = {}
-  local i = 1
-  while i <= #move_str do
-    local ch = move_str:sub(i, i)
-    local j = i + 1
-    while j <= #move_str and move_str:sub(j, j) == ch do
-      j = j + 1
-    end
-    local cnt = j - i
-    parts[#parts + 1] = string.format('%s (%dx)', ch, cnt)
-    i = j
-  end
-  return table.concat(parts, ', ')
 end
 
 local function make_word_lines(rng, num_lines, words_per_line)

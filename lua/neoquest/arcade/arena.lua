@@ -471,7 +471,11 @@ render_bg = function(s)
     local is_edit_rep = rep and rep.goal and rep.goal.lines ~= nil
     local wrong_mode = (mode_kind ~= 'n') and not (mode_kind == 'i' and is_edit_rep)
     local stray = stray_change(rep, s.edit_buf)
-    local recovery = (not stray) and editbox.recovery_hint(rep, s.edit_buf, s.edit_win, mode_kind) or nil
+    local recovery, on_track
+    if not stray then
+      recovery, on_track = editbox.recovery_hint(rep, s.edit_buf, s.edit_win, mode_kind,
+        is_goal_only(s) and not s.show_solution)
+    end
     local coach_msg
     local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
@@ -486,7 +490,7 @@ render_bg = function(s)
       coach_hl = 'NeoQuestArcadeWarn'
     elseif recovery then
       coach_msg = '  Coach: ' .. recovery
-      coach_hl = 'NeoQuestArcadeWarn'
+      if not on_track then coach_hl = 'NeoQuestArcadeWarn' end
     elseif mode_kind == 'i' and is_edit_rep then
       -- Check if text already matches wanted lines while still in Insert mode
       local cur_lines = (s.edit_buf and api.nvim_buf_is_valid(s.edit_buf)) and api.nvim_buf_get_lines(s.edit_buf, 0, -1, false) or {}
