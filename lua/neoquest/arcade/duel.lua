@@ -398,6 +398,14 @@ local function focus_ui_buf(s, keymaps_fn)
   end
 end
 
+local function sync_box_pause(s)
+  if not s or s.closing or not s.box then return end
+  local should_pause = (s.too_small == true)
+    or (s.peer_status == 'disconnected')
+    or (s.link_status == 'reconnecting')
+  s.box.pause(should_pause)
+end
+
 local function load_current_rep(s)
   if not s.cur_rep or not s.box then return end
   local local_rep = s.deck[s.cur_rep.id]
@@ -417,6 +425,7 @@ local function load_current_rep(s)
     fog = is_fog,
     hide_target = false,
   })
+  sync_box_pause(s)
   if is_fog and s.mode == 'hardcore' then
     start_fog_blink(s)
   else
@@ -759,7 +768,7 @@ local function handle_server_msg(s, msg)
     s.players = { p1, p2 }
     s.pending_joiner = nil
     s.peer_status = nil
-    if s.screen ~= 'match' then
+    if s.screen ~= 'match' and s.screen ~= 'result' and s.screen ~= 'countdown' then
       s.ready_sent = false
       show_room_screen(s)
     else
@@ -775,12 +784,12 @@ local function handle_server_msg(s, msg)
     elseif st == 'disconnected' then
       s.peer_status = 'disconnected'
       s.peer_grace_ms = tonumber(msg.grace_ms) or 15000
-      if s.box then s.box.pause(true) end
+      sync_box_pause(s)
       render(s)
     elseif st == 'reconnected' then
       s.peer_status = nil
       s.peer_grace_ms = 0
-      if s.box and not s.too_small then s.box.pause(false) end
+      sync_box_pause(s)
       render(s)
     elseif st == 'left' then
       s.pending_joiner = nil
@@ -928,10 +937,14 @@ start_connection = function(s)
       s.rtt_ms = rtt or 0
       if status == 'online' then
         if s.was_reconnecting then
-          -- Protocol requirement: after reconnect, reload BOTH reps from server `deal`.
+          -- Protocol requirement: after reconnect, reload BOTH reps from server `deal`
+          -- and unpause only when terminal size and opponent status allow play.
           s.was_reconnecting = false
-          s.cur_rep = nil
-          s.next_rep = nil
+          if s.screen == 'match' then
+            s.cur_rep = nil
+            s.next_rep = nil
+            sync_box_pause(s)
+          end
         else
           if s.helper then
             s.helper.send({
@@ -945,7 +958,7 @@ start_connection = function(s)
         render(s)
       elseif status == 'reconnecting' then
         s.was_reconnecting = true
-        if s.box then s.box.pause(true) end
+        sync_box_pause(s)
         render(s)
       elseif status == 'missing' or status == 'crashed' or status == 'offline' or status == 'protocol_violation' or status == 'invalid_target' then
         show_error(s, status, true)
@@ -1220,9 +1233,7 @@ layout = function(s)
 
   if s.box then
     if s.too_small then
-      if not was_small then
-        s.box.pause(true)
-      end
+      sync_box_pause(s)
       s.box.set_win_config({
         relative = 'editor',
         row = math.max(1, rows - 2),
@@ -1232,9 +1243,7 @@ layout = function(s)
         border = 'none',
       })
     else
-      if was_small and s.peer_status ~= 'disconnected' and s.link_status ~= 'reconnecting' then
-        s.box.pause(false)
-      end
+      sync_box_pause(s)
       local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
       local avail_h = math.max(4, rows - 12)
       local want_h = local_rep and math.min(avail_h, math.max(4, #local_rep.lines)) or 6
@@ -1410,6 +1419,7 @@ function M.debug_state()
     cur_rep_id = active.cur_rep and active.cur_rep.id or nil,
     next_rep_id = active.next_rep and active.next_rep.id or nil,
     too_small = active.too_small,
+    box_paused = active.box and active.box.paused == true or false,
     confirm_forfeit = active.confirm_forfeit == true,
     last_state_seq = active.last_state_seq,
     cast_seq = active.cast_seq,

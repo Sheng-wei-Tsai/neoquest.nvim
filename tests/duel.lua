@@ -361,13 +361,54 @@ server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', curse = 'FOG', par
 server_push({ t = 'deal', round = 1, idx = 2, rep = '1.1-02', par = 2 })
 wait_for(function() return duel.debug_state().screen == 'match' end, 2000, 'hardcore fog match')
 assert_true(bg_text():find('FOG active', 1, true) ~= nil, 'FOG hides coach text')
--- Simulate reconnect: reconnecting -> online -> new deals reload both reps
+-- Simulate reconnect: reconnecting -> online -> new deals reload both reps AND unpause so player can solve!
 server_push({ t = 'link', status = 'reconnecting', rtt_ms = 0 })
 wait_for(function() return bg_text():find('RECONNECTING', 1, true) ~= nil end, 2000, 'reconnecting banner')
 server_push({ t = 'link', status = 'online', rtt_ms = 4 })
-server_push({ t = 'deal', round = 1, idx = 3, rep = '1.1-03', par = 3 })
+server_push({ t = 'deal', round = 1, idx = 3, rep = '1.1-01', par = 1 })
 server_push({ t = 'deal', round = 1, idx = 4, rep = '1.1-04', par = 1 })
-wait_for(function() return duel.debug_state().cur_rep_id == '1.1-03' and duel.debug_state().next_rep_id == '1.1-04' end, 2000, 'both reps reloaded after reconnect')
+wait_for(function() return duel.debug_state().cur_rep_id == '1.1-01' and duel.debug_state().next_rep_id == '1.1-04' end, 2000, 'both reps reloaded after reconnect')
+-- Player MUST be unpaused and able to solve rep idx=3 with real keys!
+feed('j')
+wait_for(function() return duel.debug_state().cur_rep_id == '1.1-04' end, 500, 'reconnected player solved rep with real key')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'solve' and m.idx == 3 and m.rep == '1.1-01' then return true end
+  end
+  return false
+end, 2000, 'solve sent after reconnect')
+
+-- Edge case 1a: reconnect while still too_small (<80x24) MUST remain paused until widened
+server_push({ t = 'link', status = 'reconnecting', rtt_ms = 0 })
+vim.o.columns = 70
+vim.o.lines = 20
+api.nvim_exec_autocmds('VimResized', {})
+server_push({ t = 'link', status = 'online', rtt_ms = 4 })
+server_push({ t = 'deal', round = 1, idx = 5, rep = '1.1-01', par = 1 })
+wait_for(function() return duel.debug_state().cur_rep_id == '1.1-01' end, 2000, 'deal while too_small')
+assert_true(duel.debug_state().box_paused == true, 'stays paused when reconnecting while too_small')
+vim.o.columns = 80
+vim.o.lines = 24
+api.nvim_exec_autocmds('VimResized', {})
+assert_true(duel.debug_state().box_paused == false, 'unpauses when widened back to 80x24')
+
+-- Edge case 1b: reconnect while opponent is also disconnected MUST stay paused until opponent reconnects
+server_push({ t = 'peer', status = 'disconnected', grace_ms = 15000 })
+server_push({ t = 'link', status = 'reconnecting', rtt_ms = 0 })
+server_push({ t = 'link', status = 'online', rtt_ms = 4 })
+server_push({ t = 'deal', round = 1, idx = 6, rep = '1.1-02', par = 2 })
+wait_for(function() return duel.debug_state().cur_rep_id == '1.1-02' end, 2000, 'deal while foe disconnected')
+assert_true(duel.debug_state().box_paused == true, 'stays paused when foe is still disconnected')
+server_push({ t = 'peer', status = 'reconnected', grace_ms = 0 })
+wait_for(function() return duel.debug_state().box_paused == false end, 1000, 'unpauses when foe reconnects')
+
+-- Edge case 1c: dropping on result screen stays cleanly on result screen without crashing
+server_push({ t = 'match_end', result = 'win', reason = 'ko', match_id = 'reconn_res_1', stats = { your_damage = 100, foe_damage = 10, your_crits = 10, foe_crits = 1, your_keys = 20, foe_keys = 5, best_combo = 5, your_wins = 2, foe_wins = 0, rounds = 2 } })
+wait_for(function() return duel.debug_state().screen == 'result' end, 2000, 'result screen before drop')
+server_push({ t = 'link', status = 'reconnecting', rtt_ms = 0 })
+server_push({ t = 'link', status = 'online', rtt_ms = 3 })
+vim.wait(100, function() return false end, 20)
+assert_eq(duel.debug_state().screen, 'result', 'stays on result screen across reconnect')
 duel.close()
 
 -- Version error & helper crash & missing helper each show one plain sentence and a way home
@@ -448,11 +489,12 @@ assert_eq(store.record_duel(st_cap, { match_id = 'day_11', result = 'win', best_
 assert_eq(store.record_duel(st_cap, { match_id = 'nextday_1', result = 'win', best_combo = 4, day = '2026-12-28' }), 60, 'next day resets daily cap')
 
 -- Persist duel_nick and duel events to journal, then verify older Arcade release (11ce614) skips them cleanly
+local wins_before = (store.load().duel and store.load().duel.wins) or 0
 store.save_duel_nick('DuelHero')
 store.save_duel({ match_id = 'persisted_1', result = 'win', best_combo = 6, day = '2026-12-26' })
 local loaded = store.load()
 assert_eq(loaded.duel_nick, 'DuelHero', 'duel_nick persisted')
-assert_eq(loaded.duel.wins, 1, 'duel win persisted')
+assert_eq(loaded.duel.wins, wins_before + 1, 'duel win persisted')
 assert_eq(loaded.duel.best_combo, 6, 'duel best_combo persisted')
 
 local jp = store.path()
