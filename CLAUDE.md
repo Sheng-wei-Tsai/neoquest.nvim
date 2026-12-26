@@ -8,21 +8,19 @@ No sandboxing. No fake editor. The whole game runs inside your Neovim.
 
 ---
 
-## Feature Specs (context/)
+## Feature Specs (docs/design/)
 
-Each feature has a detailed spec in the `context/` folder. Read these before implementing any feature.
+Each feature has a detailed spec in the `docs/design/` folder. Read these before implementing any feature.
 
 | File | Feature |
 |---|---|
-| `context/feature-01-dashboard.md` | Full-screen dashboard: chapter progress, efficiency trend chart, top mistakes, badges |
-| `context/feature-02-keystroke-tracker.md` | Keystroke recording, efficiency engine, anti-pattern detection, VPM metric |
-| `context/feature-03-stats-screen.md` | 4-tab stats screen: overview, mission breakdown table, keyboard heatmap, personal records |
-| `context/feature-04-gamification.md` | XP/leveling, streak system, badges, daily challenge, combo system, addiction loop design |
-| `context/feature-05-speed-and-time.md` | Live timer, par_seconds, ghost system (race your best), speed records |
-| `context/feature-06-online-battle.md` | Real-time 1v1 race via WebSocket, matchmaking, private matches, anti-cheat |
-| `context/feature-07-leaderboard-and-profiles.md` | 5-dimension global leaderboard, public profiles, friends/follow, challenge-to-battle |
-
-Resources referenced during design are in `resources/`.
+| `docs/design/feature-01-dashboard.md` | Full-screen dashboard: chapter progress, efficiency trend chart, top mistakes, badges |
+| `docs/design/feature-02-keystroke-tracker.md` | Keystroke recording, efficiency engine, anti-pattern detection, VPM metric |
+| `docs/design/feature-03-stats-screen.md` | 4-tab stats screen: overview, mission breakdown table, keyboard heatmap, personal records |
+| `docs/design/feature-04-gamification.md` | XP/leveling, streak system, badges, daily challenge, combo system, addiction loop design |
+| `docs/design/feature-05-speed-and-time.md` | Live timer, par_seconds, ghost system (race your best), speed records |
+| `docs/design/feature-06-online-battle.md` | Real-time 1v1 race via WebSocket, matchmaking, private matches, anti-cheat |
+| `docs/design/feature-07-leaderboard-and-profiles.md` | 5-dimension global leaderboard, public profiles, friends/follow, challenge-to-battle |
 
 ---
 
@@ -45,7 +43,7 @@ Resources referenced during design are in `resources/`.
 ```
 neovim-game/
 ├── CLAUDE.md                   ← This file
-├── context/                    ← Feature specs (one file per feature)
+├── docs/design/                ← Feature specs (one file per feature)
 │   ├── feature-01-dashboard.md
 │   ├── feature-02-keystroke-tracker.md
 │   ├── feature-03-stats-screen.md
@@ -53,8 +51,6 @@ neovim-game/
 │   ├── feature-05-speed-and-time.md
 │   ├── feature-06-online-battle.md
 │   └── feature-07-leaderboard-and-profiles.md
-├── resources/                  ← Reference materials
-│   └── summary.pdf
 ├── lua/
 │   └── neoquest/
 │       ├── init.lua            ← Entry point, setup(), :NeoQuest command
