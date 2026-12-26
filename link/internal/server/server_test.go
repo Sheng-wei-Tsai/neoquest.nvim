@@ -964,5 +964,3 @@ func TestLeaveInvalidatesTokenNotifiesLeftAndSeqMonotonicAcrossRematch(t *testin
 		t.Fatalf("expected invalid_token after leave, got %+v", e)
 	}
 }
-
-
