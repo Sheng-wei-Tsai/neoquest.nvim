@@ -164,12 +164,29 @@ func TestCancelAtCombo3NotCombo2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("combo 3 solve err: %v", err)
 	}
-	if len(m2.Snapshot(duel.P0).Incoming) != 0 {
-		t.Fatalf("expected P0 incoming cancelled, got %+v", m2.Snapshot(duel.P0).Incoming)
+	// With CancelMaxPercent=35 and CancelCostMult=2:
+	// On an 8-dmg incoming hit, MinBleedDamage(8) = 6, so at most 2 dmg is cancelled
+	// (spending 2*2=4 of P0's 10 dmg), leaving 6 dmg to bleed through to P0 and 6 residual dmg sent to P1.
+	inc0 := m2.Snapshot(duel.P0).Incoming
+	if len(inc0) != 1 || inc0[0].Damage != 6 {
+		t.Fatalf("expected 6 bleed-through dmg remaining on P0 incoming, got %+v", inc0)
 	}
 	s1 := m2.Snapshot(duel.P1)
-	if len(s1.Incoming) != 1 || s1.Incoming[0].Damage != 2 {
-		t.Fatalf("expected 2 residual dmg sent to P1, got %+v (outs=%+v)", s1.Incoming, outs)
+	if len(s1.Incoming) != 1 || s1.Incoming[0].Damage != 6 {
+		t.Fatalf("expected 6 residual dmg sent to P1, got %+v (outs=%+v)", s1.Incoming, outs)
+	}
+	// A second rapid solve by P0 while the same hit is still in flight must NOT cancel below MinDamage (6).
+	now = now.Add(200 * time.Millisecond)
+	r0b := currentRep(m2, duel.P0)
+	if _, err := m2.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r0b.Idx, RepID: r0b.ID, Keys: r0b.EffectivePar}, now); err != nil {
+		t.Fatalf("combo 4 solve err: %v", err)
+	}
+	inc0After := m2.Snapshot(duel.P0).Incoming
+	if len(inc0After) != 1 || inc0After[0].Damage != 6 {
+		t.Fatalf("second cancel must not reduce hit below MinDamage=6, got %+v", inc0After)
+	}
+	if m2.Stats().P0Cancelled != 2 {
+		t.Fatalf("expected P0Cancelled=2, got %d", m2.Stats().P0Cancelled)
 	}
 }
 
@@ -615,7 +632,8 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	}
 	now = now.Add(2 * time.Second)
 	mc.Tick(now)
-	// P1 sends 8 dmg (in-flight), P0 at combo 3 deals 10 -> cancels all 8 of P1's hit and sends 2 to P1!
+	// P1 sends 8 dmg (in-flight), P0 at combo 3 deals 10 -> cancels 2 of P1's hit (spending 4 dmg)
+	// so 6 bleeds through to P0 and 6 residual dmg is sent to P1.
 	now = now.Add(300 * time.Millisecond)
 	r1 := currentRep(mc, duel.P1)
 	_, _ = mc.Apply(duel.P1, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r1.Idx, RepID: r1.ID, Keys: r1.EffectivePar}, now)
@@ -625,11 +643,14 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	now = now.Add(2 * time.Second)
 	mc.Tick(now)
 	st := mc.Stats()
-	if st.P1Damage != 0 {
-		t.Fatalf("P1 cancelled attack should count 0 landed damage, got %d", st.P1Damage)
+	if st.P1Damage != 6 {
+		t.Fatalf("P1 partially-cancelled attack should count 6 landed damage (8 minus 2 cancelled), got %d", st.P1Damage)
 	}
-	if st.P0Damage != 18 {
-		t.Fatalf("P0 landed damage should be 16+2=18 (excluding cancelled 8), got %d", st.P0Damage)
+	if st.P0Cancelled != 2 {
+		t.Fatalf("P0 cancelled should be 2, got %d", st.P0Cancelled)
+	}
+	if st.P0Damage != 22 {
+		t.Fatalf("P0 landed damage should be 16+6=22 (excluding 4 spent on cancelling), got %d", st.P0Damage)
 	}
 }
 

@@ -21,8 +21,10 @@ const (
 	ComebackHPThreshold = 25
 	ComebackCritMult    = 2
 
-	HitDelay       = 1500 * time.Millisecond
-	CancelMinCombo = 3
+	HitDelay         = 1500 * time.Millisecond
+	CancelMinCombo   = 3
+	CancelMaxPercent = 35 // at most 35% of any incoming hit can be cancelled; at least 65% always gets through
+	CancelCostMult   = 2  // each 1 dmg cancelled spends 2 dmg of the countering solve
 
 	CritEnergy = 20
 	CastCost   = 100
@@ -48,6 +50,20 @@ const (
 	DisconnectGrace = 15 * time.Second
 	MaxDisconnects  = 2 // 3rd disconnect loses at once
 )
+
+// MinBleedDamage returns the minimum damage from an incoming hit that always
+// gets through even when countered at combo >= CancelMinCombo.
+func MinBleedDamage(origDamage int) int {
+	if origDamage <= 0 {
+		return 0
+	}
+	maxCancel := (origDamage * CancelMaxPercent) / 100
+	bleed := origDamage - maxCancel
+	if bleed < 1 {
+		bleed = 1
+	}
+	return bleed
+}
 
 // OverrunLimit returns the maximum allowed keys before a rep counts as a miss.
 func OverrunLimit(effectivePar int) int {

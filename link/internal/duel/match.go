@@ -81,8 +81,9 @@ type DealtRep struct {
 }
 
 type IncomingHit struct {
-	Damage int
-	LandAt time.Duration // in active roundElapsed time
+	Damage    int
+	MinDamage int
+	LandAt    time.Duration // in active roundElapsed time
 }
 
 type IncomingView struct {
@@ -773,22 +774,24 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 	var outs []Out
 	remaining := dmg
 
-	// At combo >= 3, cancel incoming hits first (oldest first).
+	// At combo >= 3, cancel incoming hits first (oldest first),
+	// up to each hit's cancelable portion so at least MinDamage always bleeds through.
+	// Each 1 dmg cancelled spends CancelCostMult dmg from the countering solve.
 	if ps.combo >= CancelMinCombo && len(ps.incoming) > 0 {
 		cancelled := 0
 		kept := ps.incoming[:0]
 		for _, h := range ps.incoming {
-			if remaining <= 0 {
-				kept = append(kept, h)
-				continue
+			maxAffordable := remaining / CancelCostMult
+			if maxAffordable > 0 && h.Damage > h.MinDamage {
+				canCancel := h.Damage - h.MinDamage
+				if canCancel > maxAffordable {
+					canCancel = maxAffordable
+				}
+				cancelled += canCancel
+				h.Damage -= canCancel
+				remaining -= canCancel * CancelCostMult
 			}
-			if h.Damage <= remaining {
-				cancelled += h.Damage
-				remaining -= h.Damage
-			} else {
-				cancelled += remaining
-				h.Damage -= remaining
-				remaining = 0
+			if h.Damage > 0 {
 				kept = append(kept, h)
 			}
 		}
@@ -807,8 +810,9 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 	if remaining > 0 {
 		foe := &m.players[p.Other()]
 		foe.incoming = append(foe.incoming, IncomingHit{
-			Damage: remaining,
-			LandAt: m.roundElapsed + HitDelay,
+			Damage:    remaining,
+			MinDamage: MinBleedDamage(remaining),
+			LandAt:    m.roundElapsed + HitDelay,
 		})
 		outs = append(outs, Out{
 			Kind:      OutEvent,
