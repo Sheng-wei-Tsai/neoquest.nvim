@@ -2,12 +2,44 @@
 
 [![Tests](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A Neovim plugin that turns your real editor into a progressive **12-chapter RPG learning game** with sub-millisecond keystroke tracking, anti-pattern detection, combo XP, badges, and optional local-first AI coaching.
+A Neovim plugin and standalone terminal game that turns real Neovim into a progressive Vim learning adventure — from complete beginner **Arcade** battles to **12-chapter RPG missions**, **Engineering**, and **The Forge**.
 
-Practice real Neovim skills inside real buffers, in your real environment, with your real plugins. Every mission is a real-world coding scenario. No sandboxing. No fake editor.
+Practice real Neovim skills inside real buffers, with zero editor emulation and without touching your editor config.
+
+## Quick Install (One Line — Arcade & Standalone CLI)
+
+> **Note:** The network one-line installer below works once this Arcade release is merged onto the public `master` branch. Until then, test locally from a checkout via `./scripts/neoquest` or `NEOQUEST_SOURCE_URL=file:///path/to/tarball.tar.gz sh install.sh`.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh
+```
+
+- Requires **no `sudo`** and **never edits your shell profile or Neovim config**.
+- Reuses your system Neovim (`>= 0.9`) when present, or downloads a SHA-256-verified Neovim `v0.12.7` into NeoQuest's own data folder (`${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`).
+- Re-running the installer updates cleanly and preserves the previous version if a download fails.
+
+| Command | Action |
+| --- | --- |
+| `neoquest` | Start **Arcade** (first launch enters Lesson 1.1: `j` and `k`) |
+| `neoquest learn` | Open the **Engineering & Forge** curriculum |
+| `neoquest vim` | Open the **12-chapter Vim RPG** missions |
+| `neoquest uninstall` | Remove the `neoquest` command symlink and print the program folder, size, save paths, and exact removal command (deletes no folders itself) |
+
+Plugin users can also run `:NeoQuest arcade` inside Neovim (`:NeoQuest` stays unchanged).
+
+### NeoQuest Arcade (Chapter 1)
+
+Learn real Vim through short 10-rep battles and a 3-phase Boss fight (`Null Wyrm`), with a live terminal Dashboard featuring braille rings, history curves, and weak-spot drills (`full`, `256`, and `ascii` graphics modes):
+
+- **1.1 First Steps** (`j` `k`) · **1.2 Side Step** (`h` `l`) · **1.3 Switch Modes** (`i` `<Esc>`) · **1.4 Word Hopper** (`w` `b`) · **1.5 Word Edges** (`e` `W` `B` `E`) · **Boss: Null Wyrm**
+- Progress is appended cleanly to `stdpath('data')/neoquest_arcade.jsonl` (lock-free, single append write + fsync; legacy `neoquest_arcade.json` is read read-only if present), separate from existing saves.
+
+![NeoQuest Arcade Dashboard (wide, full mode — invented sample practice data)](docs/proof/arcade/dashboard-wide.png)
+*Screenshot captured from real tmux terminal output using invented sample practice data. See [`docs/ARCADE_AUDIT.md`](docs/ARCADE_AUDIT.md) for all modes (`80x24`, `256`, `ascii`, battle CRIT, and Boss).*
 
 - **26-Second Live Neovim Terminal Demo**: [`docs/demo/neoquest-demo.mp4`](docs/demo/neoquest-demo.mp4)
 - **Engineering Case Study (Architecture + 5 Real Challenges Solved)**: [`docs/ENGINEERING_CASE_STUDY.md`](docs/ENGINEERING_CASE_STUDY.md)
+- **Arcade Verification Audit**: [`docs/ARCADE_AUDIT.md`](docs/ARCADE_AUDIT.md)
 - **User Guide**: [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)
 
 ![NeoQuest.nvim Live Dashboard in Neovim](docs/demo/neoquest-poster.png)
@@ -118,6 +150,8 @@ Opens the interactive RPG dashboard (`r` to resume, `c` for chapters, `s` for st
 | Command | Action |
 |---|---|
 | `:NeoQuest` | Open the RPG dashboard |
+| `:NeoQuest arcade` | Open **NeoQuest Arcade** (first run starts Lesson 1.1) |
+| `:NeoQuest learn` | Open the Engineering & Forge curriculum |
 | `:NeoQuest start` | Resume your current mission |
 | `:NeoQuest chapters` | Open the interactive 12-chapter selector |
 | `:NeoQuest chapter {1-12}` | Jump directly to a specific chapter |
@@ -174,8 +208,11 @@ Tests use [plenary.nvim](https://github.com/nvim-lua/plenary.nvim)'s busted runn
 
 ```bash
 make test               # all 151 specs
-make test FILE=ui       # floating-window & validator smoke tests
-make test FILE=ai       # AI coach & shell-escape tests
+make test-engineering   # Engineering campaign checks
+make test-forge         # Forge skill tree & interpreter checks
+make test-arcade        # Arcade store, battle, 200-seed drills, arena, canvas & dashboard
+make test-install       # Isolated installer & launcher tests (file:// sources, temp HOME)
+scripts/arcade-smoke.sh # Real-terminal tmux playthrough (80x24 and 120x35)
 ```
 
 If plenary isn't installed by lazy.nvim or packer, point to it: `PLENARY_PATH=/path/to/plenary.nvim make test`.
@@ -185,3 +222,32 @@ If plenary isn't installed by lazy.nvim or packer, point to it: `PLENARY_PATH=/p
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## The Forge
+
+Press **f** from the engineering campaign to open the skill tree. Select a track
+with **1–5**, press **Enter** to fight, then **e** to type the expression after
+`return`. Try **h** for a hint, **g** for syntax, **S** to reveal the solution,
+**n** for the next stage, **b** for the tree and **q** to close the Forge.
+Use **j/k** to scroll in a lab.
+
+Defeat Syntax Hydra to unlock both Data Structures and Systems. Algorithms
+follows Data Structures. Clear Algorithms and Systems to unlock Agent
+Engineering. Each stage awards 50 XP once. The three stages in a track
+earn a trophy. The Forge shares campaign XP, streaks and the local save.
+
+**r** on the tree opens due exercises. Passing a due review advances the
+interval from 1 to 3, 7, 14 and finally 30 local calendar days. Missing
+a mastered exercise resets it to tomorrow. Early practice grants no extra XP.
+
+The evaluator accepts a Python subset with integer arithmetic, comparisons,
+boolean logic, indexing, len, min and max. Use up to 180 bytes. Submitted
+expressions are parsed in Lua with bounded depth and integer magnitude.
+The game checks examples, so a pass cannot prove correctness for every input.
+
+**c** after an attempt optionally requests advice from a running local Ollama
+with deepseek-r1:7b installed. This sends only the prompt for that exercise,
+your expression and the test verdict to 127.0.0.1 on port 11434. No automatic
+model download. Model feedback can be wrong and cannot change grades.
+The rest of the game works without Ollama. Run `make test-forge` for offline
+regression checks.
