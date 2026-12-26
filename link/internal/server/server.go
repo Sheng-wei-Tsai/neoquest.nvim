@@ -1417,31 +1417,53 @@ func winnerLabel(w duel.Winner, seat int) string {
 }
 
 func statsForSeat(st duel.MatchStats, seat int) *proto.StatsPayload {
+	var roundScores []proto.RoundScorePayload
+	if len(st.RoundScores) > 0 {
+		roundScores = make([]proto.RoundScorePayload, 0, len(st.RoundScores))
+		for _, rs := range st.RoundScores {
+			yd, fd := rs.P0Damage, rs.P1Damage
+			if seat != 0 {
+				yd, fd = rs.P1Damage, rs.P0Damage
+			}
+			roundScores = append(roundScores, proto.RoundScorePayload{
+				Round:      rs.Round,
+				YourDamage: yd,
+				FoeDamage:  fd,
+				Result:     winnerLabel(rs.Winner, seat),
+			})
+		}
+	}
 	if seat == 0 {
 		return &proto.StatsPayload{
-			YourDamage: st.P0Damage,
-			FoeDamage:  st.P1Damage,
-			YourCrits:  st.P0Crits,
-			FoeCrits:   st.P1Crits,
-			YourKeys:   st.P0Keys,
-			FoeKeys:    st.P1Keys,
-			BestCombo:  st.P0BestCombo,
-			YourWins:   st.P0Wins,
-			FoeWins:    st.P1Wins,
-			Rounds:     st.Rounds,
+			YourDamage:    st.P0Damage,
+			FoeDamage:     st.P1Damage,
+			YourCancelled: st.P0Cancelled,
+			FoeCancelled:  st.P1Cancelled,
+			YourCrits:     st.P0Crits,
+			FoeCrits:      st.P1Crits,
+			YourKeys:      st.P0Keys,
+			FoeKeys:       st.P1Keys,
+			BestCombo:     st.P0BestCombo,
+			YourWins:      st.P0Wins,
+			FoeWins:       st.P1Wins,
+			Rounds:        st.Rounds,
+			RoundScores:   roundScores,
 		}
 	}
 	return &proto.StatsPayload{
-		YourDamage: st.P1Damage,
-		FoeDamage:  st.P0Damage,
-		YourCrits:  st.P1Crits,
-		FoeCrits:   st.P0Crits,
-		YourKeys:   st.P1Keys,
-		FoeKeys:    st.P0Keys,
-		BestCombo:  st.P1BestCombo,
-		YourWins:   st.P1Wins,
-		FoeWins:    st.P0Wins,
-		Rounds:     st.Rounds,
+		YourDamage:    st.P1Damage,
+		FoeDamage:     st.P0Damage,
+		YourCancelled: st.P1Cancelled,
+		FoeCancelled:  st.P0Cancelled,
+		YourCrits:     st.P1Crits,
+		FoeCrits:      st.P0Crits,
+		YourKeys:      st.P1Keys,
+		FoeKeys:       st.P0Keys,
+		BestCombo:     st.P1BestCombo,
+		YourWins:      st.P1Wins,
+		FoeWins:       st.P0Wins,
+		Rounds:        st.Rounds,
+		RoundScores:   roundScores,
 	}
 }
 

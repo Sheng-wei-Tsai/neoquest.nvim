@@ -9,6 +9,8 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/duel"
 )
 
+var ErrVersionMismatch = errors.New("protocol version mismatch")
+
 func validTokenStr(s string, minLen, maxLen int) bool {
 	if len(s) < minLen || len(s) > maxLen {
 		return false
@@ -106,17 +108,27 @@ func validatePlayerSnap(r rawPlayerSnap) (duel.PlayerSnapshot, error) {
 	}, nil
 }
 
-type rawStats struct {
+type rawRoundScore struct {
+	Round      json.Number `json:"round"`
 	YourDamage json.Number `json:"your_damage"`
 	FoeDamage  json.Number `json:"foe_damage"`
-	YourCrits  json.Number `json:"your_crits"`
-	FoeCrits   json.Number `json:"foe_crits"`
-	YourKeys   json.Number `json:"your_keys"`
-	FoeKeys    json.Number `json:"foe_keys"`
-	BestCombo  json.Number `json:"best_combo"`
-	YourWins   json.Number `json:"your_wins"`
-	FoeWins    json.Number `json:"foe_wins"`
-	Rounds     json.Number `json:"rounds"`
+	Result     string      `json:"result"`
+}
+
+type rawStats struct {
+	YourDamage    json.Number     `json:"your_damage"`
+	FoeDamage     json.Number     `json:"foe_damage"`
+	YourCancelled json.Number     `json:"your_cancelled"`
+	FoeCancelled  json.Number     `json:"foe_cancelled"`
+	YourCrits     json.Number     `json:"your_crits"`
+	FoeCrits      json.Number     `json:"foe_crits"`
+	YourKeys      json.Number     `json:"your_keys"`
+	FoeKeys       json.Number     `json:"foe_keys"`
+	BestCombo     json.Number     `json:"best_combo"`
+	YourWins      json.Number     `json:"your_wins"`
+	FoeWins       json.Number     `json:"foe_wins"`
+	Rounds        json.Number     `json:"rounds"`
+	RoundScores   []rawRoundScore `json:"round_scores"`
 }
 
 func validateStats(r *rawStats) (*StatsPayload, error) {
@@ -128,6 +140,14 @@ func validateStats(r *rawStats) (*StatsPayload, error) {
 		return nil, err
 	}
 	fd, err := parseOptInt(r.FoeDamage, 0, 100000)
+	if err != nil {
+		return nil, err
+	}
+	ycancel, err := parseOptInt(r.YourCancelled, 0, 100000)
+	if err != nil {
+		return nil, err
+	}
+	fcancel, err := parseOptInt(r.FoeCancelled, 0, 100000)
 	if err != nil {
 		return nil, err
 	}
@@ -163,17 +183,52 @@ func validateStats(r *rawStats) (*StatsPayload, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(r.RoundScores) > 20 {
+		return nil, errors.New("too many round_scores")
+	}
+	var roundScores []RoundScorePayload
+	if len(r.RoundScores) > 0 {
+		roundScores = make([]RoundScorePayload, 0, len(r.RoundScores))
+		for _, rs := range r.RoundScores {
+			rnum, err := parseBoundedInt(rs.Round, 1, 20)
+			if err != nil {
+				return nil, errors.New("invalid round_scores round")
+			}
+			ryd, err := parseOptInt(rs.YourDamage, 0, 100000)
+			if err != nil {
+				return nil, errors.New("invalid round_scores your_damage")
+			}
+			rfd, err := parseOptInt(rs.FoeDamage, 0, 100000)
+			if err != nil {
+				return nil, errors.New("invalid round_scores foe_damage")
+			}
+			switch rs.Result {
+			case "win", "loss", "draw":
+			default:
+				return nil, errors.New("invalid round_scores result")
+			}
+			roundScores = append(roundScores, RoundScorePayload{
+				Round:      rnum,
+				YourDamage: ryd,
+				FoeDamage:  rfd,
+				Result:     rs.Result,
+			})
+		}
+	}
 	return &StatsPayload{
-		YourDamage: yd,
-		FoeDamage:  fd,
-		YourCrits:  yc,
-		FoeCrits:   fc,
-		YourKeys:   yk,
-		FoeKeys:    fk,
-		BestCombo:  bc,
-		YourWins:   yw,
-		FoeWins:    fw,
-		Rounds:     rn,
+		YourDamage:    yd,
+		FoeDamage:     fd,
+		YourCancelled: ycancel,
+		FoeCancelled:  fcancel,
+		YourCrits:     yc,
+		FoeCrits:      fc,
+		YourKeys:      yk,
+		FoeKeys:       fk,
+		BestCombo:     bc,
+		YourWins:      yw,
+		FoeWins:       fw,
+		Rounds:        rn,
+		RoundScores:   roundScores,
 	}, nil
 }
 
@@ -217,6 +272,9 @@ func SanitizeServerMessage(data []byte) (sanitized []byte, resumeToken string, e
 		v, err := parseBoundedInt(raw.V, 1, 1000)
 		if err != nil {
 			return nil, "", errors.New("invalid welcome version")
+		}
+		if v != Version {
+			return nil, "", ErrVersionMismatch
 		}
 		b, err := json.Marshal(struct {
 			T string `json:"t"`

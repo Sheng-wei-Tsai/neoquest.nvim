@@ -570,6 +570,7 @@ server_push({ t = 'match_end', result = 'win', reason = 'ko', match_id = 'refres
 wait_for(function() return duel.debug_state().screen == 'result' end, 2000, 'result 80x24')
 assert_eq(duel.debug_state().clipped_count, 0, 'result screen has 0 clipped lines at 80x24')
 
+vim.wait(750, function() return false end, 25)
 feed('l')
 wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'returned to lobby with l')
 assert_true(bg_text():find(string.format('%dW -', rec_before + 1), 1, true) ~= nil, 'lobby refreshed updated win record')
@@ -612,7 +613,8 @@ if fn.executable(real_bin) == 1 then
   assert_eq((st_after.duel and st_after.duel.played) or 0, played_before, 'practice did not add to duel record')
   assert_eq(st_after.xp or 0, xp_before, 'practice did not award duel XP')
 
-  -- One key starts the next practice match; it must not wait in the room.
+  -- One key starts the next practice match; wait past result-screen guard first.
+  vim.wait(750, function() return false end, 25)
   feed('r')
   wait_for(function() return duel.debug_state().screen == 'match' end, 8000, 'practice rematch started')
   srv_pid_bot = duel.debug_state().local_srv_pid
@@ -620,6 +622,7 @@ if fn.executable(real_bin) == 1 then
   feed('Q')
   wait_for(function() return duel.debug_state().screen == 'result' end, 3000, 'second practice result')
 
+  vim.wait(750, function() return false end, 25)
   feed('l')
   wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'back to lobby from practice')
   wait_for(function() return not pid_alive(srv_pid_bot) end, 2000, 'practice server stopped on return to lobby')
@@ -681,6 +684,102 @@ do
   assert_eq(opened, 1, 'inside the user\'s own Neovim, duel only closes')
   home.open = real_open
   print('PASS Test 8: Return Home')
+end
+
+-- =========================================================================
+-- Test 9 (Beta Part 1 Items 5 & 6): Shared spell list, energy check, result guard, cancelled & round scores, unknown version
+-- =========================================================================
+do
+  -- 9a. Unknown welcome version fails with clear version mismatch message
+  reset_fake()
+  duel.open({ link_bin = fake_bin, url = 'ws://127.0.0.1:18787/v1/duel', nick = 'VerTest', prompt_nick = false, no_standalone_quit = true })
+  feed('1')
+  wait_for(function() return read_file(log_in):find('"t":"hello"', 1, true) ~= nil end, 2000, 'hello sent')
+  server_push({ t = 'welcome', v = 99 })
+  wait_for(function() return duel.debug_state().screen == 'error' end, 2000, 'version mismatch error screen')
+  assert_true(bg_text():find('Protocol version mismatch', 1, true) ~= nil, 'clear version mismatch message')
+  duel.close()
+
+  -- 9b. Shared spell list (1.1 + 1.2 only -> no LOCK), Tab below 100 energy does not arm, shows missing energy,
+  --     at 100 energy shows effects, result screen ignores keys for ~700ms and shows cancelled + Hardcore round scores.
+  reset_fake()
+  duel.open({ link_bin = fake_bin, url = 'ws://127.0.0.1:18787/v1/duel', nick = 'SpellHero', prompt_nick = false, no_standalone_quit = true })
+  feed('2')
+  wait_for(function() return read_file(log_in):find('"t":"hello"', 1, true) ~= nil end, 2000, 'hello sent')
+  server_push({ t = 'welcome', v = 1 })
+  server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890abcdef', you = 0, players = { 'SpellHero', 'Rival' }, mode = 'hardcore', lessons = { '1.1', '1.2' } })
+  server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', par = 1 })
+  server_push({ t = 'deal', round = 1, idx = 2, rep = '1.1-02', par = 2 })
+  server_push({
+    t = 'state', seq = 1, round = 1,
+    you = { hp = 100, energy = 20, combo = 1, shields = 0, round_wins = 0 },
+    foe = { hp = 100, energy = 0, combo = 0, shields = 0, round_wins = 0 },
+    incoming = {}, sudden_ms = 90000,
+  })
+  wait_for(function() return duel.debug_state().screen == 'match' and duel.debug_state().energy == 20 end, 2000, 'match at 20 energy')
+
+  -- Tab at 20 energy must NOT arm and must say 80 more energy needed
+  feed('<Tab>')
+  vim.wait(50, function() return false end, 10)
+  local txt20 = bg_text()
+  assert_true(txt20:find('80', 1, true) ~= nil and txt20:find('energy', 1, true) ~= nil,
+    'Tab at 20 energy must say how much energy is missing (80), got:\n' .. txt20)
+  assert_true(txt20:find('CAST:', 1, true) == nil, 'Tab below 100 energy must not arm spell menu')
+
+  -- Reach 100 energy: bottom line and Tab menu both omit LOCK (only 1.1 & 1.2) and show short effects
+  server_push({
+    t = 'state', seq = 2, round = 1,
+    you = { hp = 100, energy = 100, combo = 5, shields = 0, round_wins = 0 },
+    foe = { hp = 80, energy = 40, combo = 0, shields = 0, round_wins = 0 },
+    incoming = {}, sudden_ms = 80000,
+  })
+  wait_for(function() return duel.debug_state().energy == 100 end, 2000, '100 energy reached')
+  local txt100_footer = bg_text()
+  assert_true(txt100_footer:find('LOCK', 1, true) == nil,
+    'Footer must omit LOCK when not available in lessons, got:\n' .. txt100_footer)
+  feed('<Tab>')
+  vim.wait(50, function() return false end, 10)
+  local txt100_menu = bg_text()
+  assert_true(txt100_menu:find('LOCK', 1, true) == nil,
+    'Tab menu must omit LOCK when not available in lessons, got:\n' .. txt100_menu)
+  assert_true(txt100_menu:find('FOG', 1, true) ~= nil and txt100_menu:find('SURGE', 1, true) ~= nil,
+    'Tab menu must show FOG and SURGE')
+  assert_true(txt100_menu:find('blink', 1, true) ~= nil or txt100_menu:find('hide', 1, true) ~= nil,
+    'Tab menu must show spell effect description, got:\n' .. txt100_menu)
+  assert_eq(duel.debug_state().clipped_count, 0, 'Spell menu must not clip at 80x24')
+
+  -- Match ends -> result screen ignores immediate movement keys (l/q) for ~700ms
+  server_push({
+    t = 'match_end', result = 'win', reason = 'ko', match_id = 'hc-test-9',
+    stats = {
+      your_damage = 212, foe_damage = 95,
+      your_crits = 14, foe_crits = 7,
+      your_keys = 55, foe_keys = 48,
+      best_combo = 6, your_wins = 2, foe_wins = 1, rounds = 3,
+      your_cancelled = 18, foe_cancelled = 6,
+      round_scores = {
+        { round = 1, your_damage = 104, foe_damage = 15, result = 'win' },
+        { round = 2, your_damage = 28, foe_damage = 80, result = 'loss' },
+        { round = 3, your_damage = 80, foe_damage = 0, result = 'win' },
+      },
+    },
+  })
+  wait_for(function() return duel.debug_state().screen == 'result' end, 2000, 'hardcore result screen')
+  -- Immediate 'l' must be ignored (guard window ~700ms)
+  feed('l')
+  vim.wait(100, function() return false end, 20)
+  assert_eq(duel.debug_state().screen, 'result', 'Result screen must ignore l immediately after match end')
+  local rtxt = bg_text()
+  assert_true(rtxt:find('Cancelled', 1, true) ~= nil and rtxt:find('18', 1, true) ~= nil and rtxt:find('6', 1, true) ~= nil,
+    'Result screen must show damage cancelled by each side (18 / 6), got:\n' .. rtxt)
+  assert_true(rtxt:find('R1', 1, true) ~= nil and rtxt:find('104-15', 1, true) ~= nil and rtxt:find('R3', 1, true) ~= nil,
+    'Hardcore result screen must show per-round scores, got:\n' .. rtxt)
+  -- After 700ms guard expires, 'l' leaves to lobby
+  vim.wait(650, function() return false end, 25)
+  feed('l')
+  wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'l works after 700ms guard')
+  duel.close()
+  print('PASS Test 9 (Beta Part 1 Items 5 & 6): Spell menu + result guard + cancelled & Hardcore round scores + version check')
 end
 
 fn.delete(tmpdir, 'rf')
