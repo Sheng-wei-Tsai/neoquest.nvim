@@ -2,7 +2,7 @@ name: Tests
 
 on:
   push:
-    branches: [master]
+    branches: [master, 'release/**']
   pull_request:
 
 jobs:
@@ -27,3 +27,27 @@ jobs:
         env:
           PLENARY_PATH: ${{ runner.temp }}/plenary.nvim
         run: make test && make test-engineering && make test-forge && make test-arcade && make test-install
+
+  # Clean machine, no Neovim: install from this commit with the bundled Neovim, then run it.
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install, update and uninstall
+        env:
+          NEOQUEST_FORCE_BUNDLED_NVIM: '1'
+        run: |
+          uname -sm
+          git archive --format=tar.gz --prefix=neoquest/ -o "$RUNNER_TEMP/src.tar.gz" HEAD
+          export NEOQUEST_SOURCE_URL="file://$RUNNER_TEMP/src.tar.gz"
+          sh install.sh
+          "$HOME/.local/bin/neoquest" --version
+          sh install.sh
+          "$HOME/.local/bin/neoquest" --version
+          "$HOME/.local/bin/neoquest" uninstall
+          test ! -e "$HOME/.local/bin/neoquest"

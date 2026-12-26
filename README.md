@@ -8,8 +8,6 @@ Practice real Neovim skills inside real buffers, with zero editor emulation and 
 
 ## Quick Install (One Line — Arcade & Standalone CLI)
 
-> **Note:** The network one-line installer below works once this Arcade release is merged onto the public `master` branch. Until then, test locally from a checkout via `./scripts/neoquest` or `NEOQUEST_SOURCE_URL=file:///path/to/tarball.tar.gz sh install.sh`.
-
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh
 ```
