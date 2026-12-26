@@ -156,9 +156,10 @@ type playerState struct {
 	incoming      []IncomingHit
 
 	// Per-round stats (for simultaneous-zero tiebreak and anti-cheat)
-	roundDamage int
-	roundCrits  int
-	roundKeys   int
+	roundDamage    int
+	roundCrits     int
+	roundKeys      int // all keys spent this round (solves + misses)
+	roundSolveKeys int // accepted solve keys (for 10ms/key anti-cheat)
 
 	// Match-wide stats
 	totalDamage int
@@ -241,6 +242,7 @@ func (m *Match) startRound(round int) []Out {
 		p.roundDamage = 0
 		p.roundCrits = 0
 		p.roundKeys = 0
+		p.roundSolveKeys = 0
 		p.nextDealIdx = 1
 
 		p.current = m.dealOne(p)
@@ -444,6 +446,7 @@ func (m *Match) advanceActive(dt time.Duration) []Out {
 		// Land all hits scheduled at nextT on both players.
 		for i := 0; i < 2; i++ {
 			p := &m.players[i]
+			attacker := &m.players[Player(i).Other()]
 			kept := p.incoming[:0]
 			for _, h := range p.incoming {
 				if h.LandAt <= nextT {
@@ -451,6 +454,8 @@ func (m *Match) advanceActive(dt time.Duration) []Out {
 					if p.hp < 0 {
 						p.hp = 0
 					}
+					attacker.roundDamage += h.Damage
+					attacker.totalDamage += h.Damage
 					outs = append(outs, Out{
 						Kind:      OutEvent,
 						EventKind: "hit",
@@ -661,8 +666,28 @@ func (m *Match) applyReconnect(p Player) []Out {
 	if !ps.disconnected {
 		return nil
 	}
+	other := &m.players[p.Other()]
+
+	// Judge this player's own 15s deadline BEFORE accepting reconnect.
+	if ps.disconnectElapsed >= DisconnectGrace {
+		if other.disconnected && other.disconnectElapsed >= DisconnectGrace {
+			return m.finishMatch(WinnerVoid, "void")
+		}
+		if !other.disconnected {
+			return m.finishMatch(Winner(p.Other()), "disconnect")
+		}
+		// Other player is still within their grace window; keep this player timed out.
+		return nil
+	}
+
 	ps.disconnected = false
 	ps.disconnectElapsed = 0
+
+	// If the opponent already exceeded their 15s limit, this returning player wins.
+	if other.disconnected && other.disconnectElapsed >= DisconnectGrace {
+		return m.finishMatch(Winner(p), "disconnect")
+	}
+
 	if !m.players[0].disconnected && !m.players[1].disconnected {
 		m.paused = false
 	}
@@ -683,17 +708,24 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 		return nil
 	}
 
-	// Anti-cheat & overrun checks: count as miss.
+	// Anti-cheat & overrun checks: count as miss (still count keys spent).
 	if ev.Keys <= 0 || ev.Keys > OverrunLimit(cur.EffectivePar) {
+		if ev.Keys > 0 {
+			ps.roundKeys += ev.Keys
+			ps.totalKeys += ev.Keys
+		}
 		return m.penalizeMiss(p)
 	}
-	newRoundKeys := ps.roundKeys + ev.Keys
-	if m.roundElapsed < time.Duration(newRoundKeys)*MinMsPerKey {
+	newSolveKeys := ps.roundSolveKeys + ev.Keys
+	if m.roundElapsed < time.Duration(newSolveKeys)*MinMsPerKey {
+		ps.roundKeys += ev.Keys
+		ps.totalKeys += ev.Keys
 		return m.penalizeMiss(p)
 	}
 
 	// Accepted solve!
-	ps.roundKeys = newRoundKeys
+	ps.roundSolveKeys = newSolveKeys
+	ps.roundKeys += ev.Keys
 	ps.totalKeys += ev.Keys
 
 	isCrit := ev.Keys <= cur.EffectivePar
@@ -711,8 +743,6 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 	}
 
 	dmg := CalcDamage(cur.Tier, isCrit, ps.combo, ps.hp, cur.Curse == deck.CurseSurge, m.roundElapsed)
-	ps.roundDamage += dmg
-	ps.totalDamage += dmg
 
 	var outs []Out
 	remaining := dmg
@@ -777,6 +807,10 @@ func (m *Match) applyMiss(p Player, ev Event) []Out {
 	if ev.Round != cur.Round || ev.Idx != cur.Idx || ev.RepID != cur.ID {
 		return nil
 	}
+	if ev.Keys > 0 {
+		m.players[p].roundKeys += ev.Keys
+		m.players[p].totalKeys += ev.Keys
+	}
 	return m.penalizeMiss(p)
 }
 
@@ -798,6 +832,7 @@ func (m *Match) penalizeMiss(p Player) []Out {
 	if m.mode == ModeHardcore {
 		missDmg = HardcoreMissDmg
 	}
+	missDmg = SuddenDeathScale(missDmg, m.roundElapsed)
 	ps.hp -= missDmg
 	if ps.hp < 0 {
 		ps.hp = 0
