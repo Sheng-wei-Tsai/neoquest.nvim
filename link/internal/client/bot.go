@@ -204,7 +204,6 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 		startTime time.Time
 		sentReady bool
 		castSeq   int
-		lastRound int
 	)
 	dealWake := make(chan struct{}, 16)
 	doneCh := make(chan BotResult, 1)
@@ -383,10 +382,6 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 				}
 				spell := choices[rng.Intn(len(choices))]
 				mu.Lock()
-				if cur.round != lastRound {
-					lastRound = cur.round
-					castSeq = 0
-				}
 				castSeq++
 				seq := castSeq
 				energy = 0

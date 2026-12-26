@@ -483,7 +483,7 @@ func SanitizeServerMessage(data []byte) (sanitized []byte, resumeToken string, e
 			return nil, "", err
 		}
 		switch raw.Status {
-		case "join_request", "disconnected", "reconnected":
+		case "join_request", "disconnected", "reconnected", "left":
 		default:
 			return nil, "", errors.New("invalid peer status")
 		}

@@ -245,7 +245,6 @@ func (m *Match) startRound(round int) []Out {
 		p.roundCrits = 0
 		p.roundKeys = 0
 		p.roundSolveKeys = 0
-		p.lastCastSeq = 0
 		p.nextDealIdx = 1
 
 		p.current = m.dealOne(p)
