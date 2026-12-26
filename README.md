@@ -20,11 +20,12 @@ curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master
 | Command | Action |
 | --- | --- |
 | `neoquest` | Start **Arcade** (first launch enters Lesson 1.1: `j` and `k`) |
+| `neoquest duel` | Open **Duel** lobby: **`[b]` Practice vs Bot** (1–5) or **`[w]` Host on this Wi-Fi** (TLS 1.3 LAN) |
 | `neoquest learn` | Open the **Engineering & Forge** curriculum |
 | `neoquest vim` | Open the **12-chapter Vim RPG** missions |
 | `neoquest uninstall` | Remove the `neoquest` command symlink and print the program folder, size, save paths, and exact removal command (deletes no folders itself) |
 
-Plugin users can also run `:NeoQuest arcade` inside Neovim (`:NeoQuest` stays unchanged).
+Plugin users can also run `:NeoQuest arcade` or `:NeoQuest duel` inside Neovim (`:NeoQuest` stays unchanged). See [`docs/DUEL.md`](docs/DUEL.md) for local, Wi-Fi LAN, and bot Duel details.
 
 ### NeoQuest Arcade (Chapter 1)
 

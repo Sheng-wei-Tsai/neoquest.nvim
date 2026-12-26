@@ -28,7 +28,33 @@ jobs:
       - name: Run tests
         env:
           PLENARY_PATH: ${{ runner.temp }}/plenary.nvim
-        run: make test && make test-engineering && make test-forge && make test-arcade && make test-install
+        run: make test && make test-engineering && make test-forge && make test-arcade && make test-install && make test-deck && make test-duel
+
+  duel-go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+
+      - uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+
+      - name: Go vet, vulncheck, race tests, and deck/duel checks
+        run: |
+          cd link
+          go vet ./...
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+          go test -race ./...
+          cd ..
+          make link
+          make test-deck
+          make test-duel
+          sh scripts/duel-mitm.sh --prove
 
   # Clean machine, no Neovim: install from this commit with the bundled Neovim, then run it.
   install:

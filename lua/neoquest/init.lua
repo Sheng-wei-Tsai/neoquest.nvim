@@ -8,6 +8,14 @@ local DEFAULT_CONFIG = {}
 -- Empty string = bare :NeoQuest with no subcommand.
 local COMMANDS = {
   ["arcade"] = function() require("neoquest.arcade").open() end,
+  ["duel"] = function()
+    local target = vim.env.NEOQUEST_DUEL_TARGET
+    local opts = {}
+    if type(target) == "string" and target ~= "" then
+      opts.code = target
+    end
+    require("neoquest.arcade.duel").open(opts)
+  end,
   ["learn"] = function() require("neoquest.learn").open() end,
   [""] = function()
     local state = require("neoquest.progress").load()
@@ -113,6 +121,19 @@ end
 
 function M.command(args)
   local subcommand = args:match("^(%S*)") or ""
+
+  -- Special case: :NeoQuest duel [CODE|INVITE]
+  if subcommand == "duel" then
+    local arg = args:match("^duel%s+(%S+)")
+    local opts = {}
+    if arg and arg ~= "" then
+      opts.code = arg
+    elseif vim.env.NEOQUEST_DUEL_TARGET and vim.env.NEOQUEST_DUEL_TARGET ~= "" then
+      opts.code = vim.env.NEOQUEST_DUEL_TARGET
+    end
+    require("neoquest.arcade.duel").open(opts)
+    return
+  end
 
   -- Special case: :NeoQuest chapter {n}
   if subcommand == "chapter" then

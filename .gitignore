@@ -3,3 +3,5 @@
 nvim.log
 *.swp
 *.swo
+dist/
+link/neoquest-link
