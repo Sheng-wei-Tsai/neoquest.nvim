@@ -12,7 +12,7 @@ Practice real Neovim skills inside real buffers, without touching your editor co
 curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh
 ```
 
-- Needs `curl` and `tar`. If your shell cannot find `neoquest` afterwards, run `~/.local/bin/neoquest`.
+- Needs `curl`, `tar` and `gzip`. If your shell cannot find `neoquest` afterwards, run `~/.local/bin/neoquest`.
 - Requires **no `sudo`** and **never edits your shell profile or Neovim config**.
 - Reuses your system Neovim (`>= 0.9`) when present, or downloads a SHA-256-verified Neovim `v0.12.7` into NeoQuest's own data folder (`${XDG_DATA_HOME:-$HOME/.local/share}/neoquest`).
 - Re-running the installer updates cleanly and preserves the previous version if a download fails.
