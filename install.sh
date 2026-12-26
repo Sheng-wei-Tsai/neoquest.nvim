@@ -4,6 +4,9 @@
 # and atomically switches $HOME/.local/bin/neoquest without deleting user files or using locks.
 set -eu
 
+# The braces make sh read the whole script first, so a cut-off download runs nothing.
+{
+
 NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
 NEOQUEST_REF="${NEOQUEST_REF:-master}"
 NVIM_VERSION="v0.12.7"
@@ -17,6 +20,7 @@ BIN_PATH="$BIN_DIR/neoquest"
 TMP_ROOT=""
 TMP_LINK_DIR=""
 
+# shellcheck disable=SC2329 # called by the trap below
 cleanup() {
   if [ -n "$TMP_LINK_DIR" ] && [ -d "$TMP_LINK_DIR" ]; then
     rm -rf "$TMP_LINK_DIR" 2>/dev/null || true
@@ -350,3 +354,5 @@ case ":${PATH:-}:" in
     printf '  export PATH="$HOME/.local/bin:$PATH"\n'
     ;;
 esac
+exit 0
+}

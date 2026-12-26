@@ -107,7 +107,7 @@ If none of the optional plugins are installed, Chapters 09–11 will either use 
 
 ```lua
 {
-  "your-username/neoquest.nvim",
+  "Sheng-wei-Tsai/neoquest.nvim",
   config = function()
     require("neoquest").setup()
   end,
@@ -118,7 +118,7 @@ If none of the optional plugins are installed, Chapters 09–11 will either use 
 
 ```lua
 use {
-  "your-username/neoquest.nvim",
+  "Sheng-wei-Tsai/neoquest.nvim",
   config = function()
     require("neoquest").setup()
   end,
@@ -129,7 +129,7 @@ use {
 
 Add to your config:
 ```vim
-Plug 'your-username/neoquest.nvim'
+Plug 'Sheng-wei-Tsai/neoquest.nvim'
 ```
 
 Then in your `init.lua` (or a `lua/` block):

@@ -311,7 +311,7 @@ function M.open_hud(state)
     zindex    = 50,
     focusable = false,
   })
-  vim.api.nvim_set_option_value("winblend", 8, { win = _hud.win })
+  vim.api.nvim_set_option_value("winblend", 0, { win = _hud.win })
   apply_hud_highlights(_hud.buf, (state._combo or 0) >= 2)
 end
 
@@ -434,7 +434,7 @@ function M.open_mission_brief(mission, state)
     zindex    = 40,
     focusable = false,
   })
-  vim.api.nvim_set_option_value("winblend", 5, { win = _brief.win })
+  vim.api.nvim_set_option_value("winblend", 0, { win = _brief.win })
 
   local ns = vim.api.nvim_create_namespace("neoquest_brief")
   vim.api.nvim_buf_add_highlight(_brief.buf, ns, "NQBorder",  0, 0, -1)
@@ -840,7 +840,7 @@ function M.toast(msg, opts)
     zindex    = 200,
     focusable = false,
   })
-  vim.api.nvim_set_option_value("winblend", 15, { win = win })
+  vim.api.nvim_set_option_value("winblend", 0, { win = win })
 
   local ns = vim.api.nvim_create_namespace("neoquest_toast")
   vim.api.nvim_buf_add_highlight(buf, ns, hl,         1, 0, -1)
@@ -1543,8 +1543,8 @@ function M.dashboard(state)
     vim.api.nvim_buf_set_keymap(_dashboard.buf, "n", key, action,
       { noremap = true, silent = true, nowait = true })
   end
-  map("q",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
-  map("<Esc>", "<cmd>lua require('neoquest.ui').close_dashboard()<CR>")
+  map("q",     "<cmd>lua require('neoquest.ui').leave_dashboard()<CR>")
+  map("<Esc>", "<cmd>lua require('neoquest.ui').leave_dashboard()<CR>")
   map("v",     "<cmd>lua require('neoquest.ui').basics()<CR>")
   map("e",     "<cmd>lua require('neoquest.ui').close_dashboard()<CR><cmd>NeoQuest learn<CR>")
   map("r",     "<cmd>lua require('neoquest.engine').start()<CR>")
@@ -1623,6 +1623,17 @@ function M.close_dashboard()
   close_win(_dashboard.win)
   _dashboard.win = nil
   _dashboard.buf = nil
+end
+
+-- The standalone game has nothing behind the dashboard except an empty buffer, so leave Neovim.
+-- A mission in progress, or any other buffer, stays open.
+function M.leave_dashboard()
+  M.close_dashboard()
+  if vim.g.neoquest_standalone and #vim.api.nvim_list_wins() == 1
+    and vim.api.nvim_buf_get_name(0) == "" and not vim.bo.modified
+    and vim.api.nvim_buf_line_count(0) == 1 and vim.api.nvim_get_current_line() == "" then
+    vim.cmd("qa")
+  end
 end
 
 -- ---------------------------------------------------------------------------
