@@ -53,7 +53,7 @@ func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := fs.String("addr", "127.0.0.1:8787", "listen address")
 	lan := fs.Bool("lan", false, "enable TLS 1.3 with ephemeral pinned certificate for LAN play")
-	behindProxy := fs.Bool("behind-tls-proxy", false, "allow non-loopback bind behind an external TLS terminator")
+	behindProxy := fs.Bool("behind-tls-proxy", false, "indicate a same-machine TLS terminator on loopback (plaintext still requires loopback IP)")
 	trustProxy := fs.Bool("trust-proxy-header", false, "trust X-Forwarded-For header for per-IP limits")
 	maxMsgBytes := fs.Int64("max-msg-bytes", proto.MaxMessageBytes, "max inbound message size in bytes")
 	maxMsgsPerSec := fs.Int("max-msgs-per-sec", 30, "max inbound messages per second per socket")

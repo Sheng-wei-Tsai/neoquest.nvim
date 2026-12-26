@@ -16,14 +16,12 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 )
 
-// IsLoopbackHost reports whether host is a literal loopback address ("localhost", 127.0.0.0/8, ::1).
-func IsLoopbackHost(host string) bool {
+// IsLoopbackIP reports whether host is a literal loopback IP address (127.0.0.0/8 or ::1).
+// Hostnames such as "localhost" are refused for bind addresses.
+func IsLoopbackIP(host string) bool {
 	h := strings.TrimSpace(host)
 	h = strings.TrimPrefix(h, "[")
 	h = strings.TrimSuffix(h, "]")
-	if strings.EqualFold(h, "localhost") {
-		return true
-	}
 	ip := net.ParseIP(h)
 	return ip != nil && ip.IsLoopback()
 }
@@ -59,9 +57,8 @@ func GenerateLANIdentity(host string) (tls.Certificate, string, error) {
 		tmpl.DNSNames = append(tmpl.DNSNames, h)
 	}
 	// Always include loopback SANs when bound locally.
-	if IsLoopbackHost(h) {
+	if IsLoopbackIP(h) {
 		tmpl.IPAddresses = append(tmpl.IPAddresses, net.ParseIP("127.0.0.1"), net.ParseIP("::1"))
-		tmpl.DNSNames = append(tmpl.DNSNames, "localhost")
 	}
 
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)

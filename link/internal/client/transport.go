@@ -49,7 +49,7 @@ func ParseTargetURL(raw string) (*url.URL, error) {
 	case "wss":
 		return u, nil
 	case "ws":
-		if !server.IsLoopbackHost(host) {
+		if !server.IsLoopbackIP(host) && !strings.EqualFold(host, "localhost") {
 			return nil, fmt.Errorf("plaintext ws:// is only allowed for loopback addresses, not %q", host)
 		}
 		return u, nil
