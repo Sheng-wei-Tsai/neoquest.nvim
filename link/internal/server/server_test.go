@@ -821,4 +821,68 @@ func TestJoinHistoryReapedAndCapped(t *testing.T) {
 	}
 }
 
+func TestBriefDropBeforeMatchKeepsRoomAndIPv6Slash64Limits(t *testing.T) {
+	// Item 3: brief drop of sole seated player keeps room for grace period so they can resume.
+	_, wsURL, _ := startTestServer(t, server.Config{
+		EmptyRoomGrace: 500 * time.Millisecond,
+		ReapInterval:   50 * time.Millisecond,
+	})
+	host := dialWS(t, wsURL, nil)
+	host.send(map[string]any{"t": "hello", "v": 1, "name": "HostDrop", "cleared": []string{"1.1", "1.2"}})
+	_ = host.recvUntil("welcome")
+	host.send(map[string]any{"t": "create", "mode": "normal"})
+	r0 := host.recvUntil("room")
+	_ = host.conn.CloseNow()
+
+	// Wait 100ms (< 500ms grace) and resume: room must still exist!
+	time.Sleep(100 * time.Millisecond)
+	host2 := dialWS(t, wsURL, nil)
+	defer host2.close()
+	host2.send(map[string]any{"t": "hello", "v": 1, "name": "HostDrop", "cleared": []string{"1.1", "1.2"}, "resume": r0.Token})
+	r1 := host2.recvUntil("room")
+	if r1.Code != r0.Code {
+		t.Fatalf("expected same room %s after brief drop, got %+v", r0.Code, r1)
+	}
+
+	// Item 7: IPv6 clients in the same /64 share connection and join-guess limits.
+	_, v6URL, _ := startTestServer(t, server.Config{
+		TrustProxyHeader: true,
+		BehindTLSProxy:   true,
+		MaxConnsPerIP:    2,
+		MaxJoinPerMin:    2,
+	})
+	opened := 0
+	var v6Conns []*websocket.Conn
+	for i := 1; i <= 4; i++ {
+		h := http.Header{"X-Forwarded-For": {"2001:db8:abcd:1234::" + string(rune('0'+i))}}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		c, _, err := websocket.Dial(ctx, v6URL, &websocket.DialOptions{HTTPHeader: h})
+		cancel()
+		if err == nil {
+			opened++
+			v6Conns = append(v6Conns, c)
+		}
+	}
+	if opened != 2 {
+		t.Fatalf("IPv6 /64 connection limit=2 allowed %d connections", opened)
+	}
+	// Verify join-guess limit is also shared across the /64
+	c1 := &testClient{t: t, conn: v6Conns[0]}
+	c2 := &testClient{t: t, conn: v6Conns[1]}
+	defer c1.close()
+	defer c2.close()
+	c1.send(map[string]any{"t": "hello", "v": 1, "name": "V6A", "cleared": []string{"1.1", "1.2"}})
+	_ = c1.recvUntil("welcome")
+	c2.send(map[string]any{"t": "hello", "v": 1, "name": "V6B", "cleared": []string{"1.1", "1.2"}})
+	_ = c2.recvUntil("welcome")
+	c1.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	_ = c1.recvUntil("error") // 1st guess in /64
+	c2.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	_ = c2.recvUntil("error") // 2nd guess in /64
+	c2.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	if e := c2.recvUntil("error"); e.Code != "rate_limit" {
+		t.Fatalf("IPv6 /64 join limit=2 did not trigger rate_limit on 3rd guess: %+v", e)
+	}
+}
+
 

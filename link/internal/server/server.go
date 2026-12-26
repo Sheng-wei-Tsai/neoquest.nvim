@@ -39,6 +39,7 @@ type Config struct {
 	MaxRooms           int
 	WaitingRoomTimeout time.Duration
 	IdleRoomTimeout    time.Duration
+	EmptyRoomGrace     time.Duration
 	Countdown          time.Duration
 	TickInterval       time.Duration
 	ReadIdleTimeout    time.Duration
@@ -81,6 +82,9 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.IdleRoomTimeout <= 0 {
 		out.IdleRoomTimeout = 30 * time.Minute
+	}
+	if out.EmptyRoomGrace <= 0 {
+		out.EmptyRoomGrace = duel.DisconnectGrace
 	}
 	if out.Countdown <= 0 {
 		out.Countdown = 3 * time.Second
@@ -156,6 +160,7 @@ type room struct {
 	pending     *clientConn
 	createdAt   time.Time
 	lastActive  time.Time
+	emptySince  time.Time
 	inCountdown bool
 	match              *duel.Match
 	matchID            string
@@ -290,23 +295,39 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok\n"))
 }
 
+func rateLimitKey(rawIP string) string {
+	ip := net.ParseIP(strings.TrimSpace(rawIP))
+	if ip == nil {
+		return rawIP
+	}
+	if ip4 := ip.To4(); ip4 != nil {
+		return ip4.String()
+	}
+	return ip.Mask(net.CIDRMask(64, 128)).String() + "/64"
+}
+
 func (s *Server) clientIP(r *http.Request) string {
 	if s.cfg.TrustProxyHeader {
 		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			if idx := strings.IndexByte(xff, ','); idx >= 0 {
-				xff = xff[:idx]
-			}
-			ip := strings.TrimSpace(xff)
-			if net.ParseIP(ip) != nil {
-				return ip
+			// Use the LAST entry (appended by the trusted proxy), not the client-controlled first entry.
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if net.ParseIP(cand) != nil {
+					return rateLimitKey(cand)
+				}
 			}
 		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	raw := r.RemoteAddr
+	if s.cfg.PeerAddrFunc != nil {
+		raw = s.cfg.PeerAddrFunc(r)
 	}
-	return host
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		return rateLimitKey(raw)
+	}
+	return rateLimitKey(host)
 }
 
 func isSameMachinePeer(remoteAddr string, localAddr net.Addr) bool {
@@ -433,6 +454,9 @@ func (c *clientConn) sendErr(code, msg string) {
 }
 
 func (c *clientConn) run() {
+	connCtx, connCancel := context.WithCancel(c.srv.ctx)
+	defer connCancel()
+
 	// Writer goroutine
 	writeDone := make(chan struct{})
 	go func() {
@@ -440,16 +464,46 @@ func (c *clientConn) run() {
 		for {
 			select {
 			case <-c.closed:
+				connCancel()
 				return
 			case <-c.srv.ctx.Done():
 				c.closeConn(websocket.StatusGoingAway, "shutdown")
 				return
 			case msg := <-c.sendCh:
-				ctx, cancel := context.WithTimeout(c.srv.ctx, c.srv.cfg.WriteTimeout)
+				ctx, cancel := context.WithTimeout(connCtx, c.srv.cfg.WriteTimeout)
 				err := c.conn.Write(ctx, websocket.MessageText, msg)
 				cancel()
 				if err != nil {
 					c.closeConn(websocket.StatusGoingAway, "write failed")
+					return
+				}
+			}
+		}
+	}()
+
+	// Keepalive ping goroutine: allows quiet players who answer pongs to stay connected,
+	// while dropping half-open or unresponsive connections when pongs stop.
+	pingDone := make(chan struct{})
+	go func() {
+		defer close(pingDone)
+		interval := c.srv.cfg.ReadIdleTimeout / 2
+		if interval < 50*time.Millisecond {
+			interval = 50 * time.Millisecond
+		}
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.closed:
+				return
+			case <-connCtx.Done():
+				return
+			case <-ticker.C:
+				pCtx, pCancel := context.WithTimeout(connCtx, interval)
+				err := c.conn.Ping(pCtx)
+				pCancel()
+				if err != nil {
+					c.closeConn(websocket.StatusGoingAway, "ping timeout")
 					return
 				}
 			}
@@ -461,9 +515,7 @@ func (c *clientConn) run() {
 	windowCount := 0
 
 	for {
-		readCtx, cancel := context.WithTimeout(c.srv.ctx, c.srv.cfg.ReadIdleTimeout)
-		_, data, err := c.conn.Read(readCtx)
-		cancel()
+		_, data, err := c.conn.Read(connCtx)
 		if err != nil {
 			break
 		}
@@ -488,7 +540,9 @@ func (c *clientConn) run() {
 	}
 
 	c.closeConn(websocket.StatusNormalClosure, "")
+	connCancel()
 	<-writeDone
+	<-pingDone
 	c.onDisconnect()
 }
 
@@ -817,6 +871,7 @@ func (s *Server) handleResume(c *clientConn, token string) {
 		rm.seats[matchedSeat].token = newToken
 		oldClient := rm.seats[matchedSeat].client
 		rm.seats[matchedSeat].client = c
+		rm.emptySince = time.Time{}
 		rm.lastActive = time.Now()
 
 		c.mu.Lock()
@@ -1058,9 +1113,11 @@ func (rm *room) handleSeatDisconnect(seat int, c *clientConn) {
 		rm.broadcastStateLocked(hasResultOut(outs))
 		return
 	}
-	// If match hasn't started and both left, close room.
+	// Keep room alive for EmptyRoomGrace (15s) on a brief drop so the player can resume.
 	if rm.seats[0].client == nil && rm.seats[1].client == nil {
-		rm.closeLocked()
+		if rm.emptySince.IsZero() {
+			rm.emptySince = time.Now()
+		}
 	}
 }
 
@@ -1314,7 +1371,9 @@ func (s *Server) reapLoop() {
 				r.mu.Lock()
 				expired := false
 				if !r.closed {
-					if r.seats[1].name == "" && now.Sub(r.createdAt) >= s.cfg.WaitingRoomTimeout {
+					if !r.emptySince.IsZero() && now.Sub(r.emptySince) >= s.cfg.EmptyRoomGrace {
+						expired = true
+					} else if r.seats[1].name == "" && now.Sub(r.createdAt) >= s.cfg.WaitingRoomTimeout {
 						expired = true
 					} else if now.Sub(r.lastActive) >= s.cfg.IdleRoomTimeout {
 						expired = true
