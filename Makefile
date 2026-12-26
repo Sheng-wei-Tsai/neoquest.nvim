@@ -62,3 +62,19 @@ test-deck:
 test-duel:
 	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/duel.lua
+
+.PHONY: link
+link:
+	@cd link && CGO_ENABLED=0 $(GO) build -trimpath -o neoquest-link .
+
+.PHONY: link-release
+link-release:
+	@rm -rf dist/link && mkdir -p dist/link
+	@for pair in "darwin arm64" "darwin amd64" "linux arm64" "linux amd64"; do \
+		os=$${pair%% *}; arch=$${pair##* }; \
+		out="dist/link/neoquest-link-$${os}-$${arch}"; \
+		echo "Building $$out..."; \
+		(cd link && CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" $(GO) build -trimpath -o "../$$out" .) || exit 1; \
+	done
+	@cd dist/link && (command -v sha256sum >/dev/null 2>&1 && sha256sum neoquest-link-* || shasum -a 256 neoquest-link-*) > SHA256SUMS
+	@cat dist/link/SHA256SUMS
