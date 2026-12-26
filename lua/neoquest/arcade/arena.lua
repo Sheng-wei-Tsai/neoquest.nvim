@@ -232,6 +232,30 @@ end
 local is_goal_met = editbox.is_goal_met
 local stray_change = editbox.stray_change
 
+local function is_goal_only(s)
+  if s.kind == 'lesson' then
+    return (s.rep_index or 1) >= 9
+  end
+  if s.kind == 'boss' then
+    return s.battle and s.battle.phase == 3
+  end
+  return false
+end
+
+local function goal_only_text(rep)
+  if not rep or not rep.goal then return '' end
+  if rep.goal.cursor then
+    local tr, tc = rep.goal.cursor[1], rep.goal.cursor[2]
+    local ch = (rep.lines[tr] or ''):sub(tc + 1, tc + 1)
+    return string.format('Goal: Move to "%s" (L%d, C%d). Press ? for hint.', ch, tr, tc + 1)
+  end
+  if rep.goal.lines then
+    local tr = (rep.mark and rep.mark[1]) or 1
+    return string.format('Goal: Match WANTED on line %d in Normal mode. (? for hint)', tr)
+  end
+  return ''
+end
+
 local render_bg
 local try_leave
 
@@ -326,21 +350,22 @@ render_bg = function(s)
   elseif s.showing_result then
     set_rule(1, tl, tr, 'NEOQUEST ARCADE :: RESULT')
     local r = s.result or {}
-    local mid = math.max(4, math.floor(rows / 2) - 4)
+    local mid = math.max(3, math.floor(rows / 2) - 5)
     if s.kind == 'boss' then
       if r.won then
         set_row(mid,     '    VICTORY! Null Wyrm defeated!', 'NeoQuestArcadeGood')
         set_row(mid + 2, string.format('    Shield remaining : %s (%d/3)', shield_str(r.shield or 0, 3, ascii), r.shield or 0), 'NeoQuestArcadeAccent')
         set_row(mid + 3, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
-        set_row(mid + 4, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
+        set_row(mid + 4, string.format('    Solved           : Alone %d   With help %d', r.alone or 0, r.helped or 0), 'NeoQuestArcadeGood')
+        set_row(mid + 5, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
         if s.confirm_discard and store.pending_count() > 0 then
-          set_row(mid + 5, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
+          set_row(mid + 6, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
         elseif r.not_saved then
-          set_row(mid + 5, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
+          set_row(mid + 6, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
         elseif r.saved_retry then
-          set_row(mid + 5, '    Save status      : Saved!', 'NeoQuestArcadeGood')
+          set_row(mid + 6, '    Save status      : Saved!', 'NeoQuestArcadeGood')
         end
-        set_row(mid + 7, '    [Enter / q] Return Home    [r] Rematch', 'NeoQuestArcadeKey')
+        set_row(mid + 8, '    [Enter / q] Return Home    [r] Rematch', 'NeoQuestArcadeKey')
       else
         set_row(mid,     '    DEFEATED! Shield shattered — no XP lost.', 'NeoQuestArcadeErr')
         set_row(mid + 2, string.format('    Boss HP left     : %d / %d (Phase %d/3)', s.battle.enemy_hp, s.battle.enemy_max_hp, s.battle.phase), 'NeoQuestArcadeWarn')
@@ -352,15 +377,16 @@ render_bg = function(s)
       set_row(mid + 2, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
       set_row(mid + 3, string.format('    Keystrokes       : %d  (Par %d)', r.keys or 0, s.total_par or 0), 'NeoQuestArcadeTitle')
       set_row(mid + 4, string.format('    Crits            : %d / 10   Defeated: %d', r.crits or 0, r.kills or 0), 'NeoQuestArcadeAccent')
-      set_row(mid + 5, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
+      set_row(mid + 5, string.format('    Solved           : Alone %d   With help %d', r.alone or 0, r.helped or 0), 'NeoQuestArcadeGood')
+      set_row(mid + 6, string.format('    XP earned        : +%d XP', r.xp_gain or 0), 'NeoQuestArcadeCrit')
       if s.confirm_discard and store.pending_count() > 0 then
-        set_row(mid + 6, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
+        set_row(mid + 7, '    UNSAVED: ' .. store.pending_summary() .. ' will be lost! [s] retry or press quit again.', 'NeoQuestArcadeErr')
       elseif r.not_saved then
-        set_row(mid + 6, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
+        set_row(mid + 7, '    Warning          : not saved (queued in memory; [s] retry)', 'NeoQuestArcadeWarn')
       elseif r.saved_retry then
-        set_row(mid + 6, '    Save status      : Saved!', 'NeoQuestArcadeGood')
+        set_row(mid + 7, '    Save status      : Saved!', 'NeoQuestArcadeGood')
       end
-      set_row(mid + 8, '    [Enter / q] Continue    [r] Replay Round', 'NeoQuestArcadeKey')
+      set_row(mid + 9, '    [Enter / q] Continue    [r] Replay Round', 'NeoQuestArcadeKey')
     end
     set_rule(rows, bl, br)
   else
@@ -445,6 +471,7 @@ render_bg = function(s)
     local is_edit_rep = rep and rep.goal and rep.goal.lines ~= nil
     local wrong_mode = (mode_kind ~= 'n') and not (mode_kind == 'i' and is_edit_rep)
     local stray = stray_change(rep, s.edit_buf)
+    local recovery = (not stray) and editbox.recovery_hint(rep, s.edit_buf, s.edit_win, mode_kind) or nil
     local coach_msg
     local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
@@ -457,17 +484,26 @@ render_bg = function(s)
       coach_msg = string.format('  Coach: %s by mistake. %s u to undo.', stray,
         mode_kind == 'i' and 'Press <Esc>, then' or 'Press')
       coach_hl = 'NeoQuestArcadeWarn'
+    elseif recovery then
+      coach_msg = '  Coach: ' .. recovery
+      coach_hl = 'NeoQuestArcadeWarn'
     elseif mode_kind == 'i' and is_edit_rep then
       -- Check if text already matches wanted lines while still in Insert mode
       local cur_lines = (s.edit_buf and api.nvim_buf_is_valid(s.edit_buf)) and api.nvim_buf_get_lines(s.edit_buf, 0, -1, false) or {}
       if vim.deep_equal(cur_lines, rep.goal.lines) then
         coach_msg = '  Coach: Text matches! Press <Esc> to return to Normal mode and strike!'
         coach_hl = 'NeoQuestArcadeWarn'
+      elseif rep and is_goal_only(s) and not s.show_solution then
+        coach_msg = '  ' .. goal_only_text(rep)
+        coach_hl = 'NeoQuestArcadeTitle'
       else
         coach_msg = '  Coach: ' .. (rep and rep.coach or '')
       end
     elseif s.show_solution and rep then
       coach_msg = '  Solution: ' .. rep.solution .. '   (' .. rep.coach .. ')'
+    elseif rep and is_goal_only(s) then
+      coach_msg = '  ' .. goal_only_text(rep)
+      coach_hl = 'NeoQuestArcadeTitle'
     elseif rep then
       coach_msg = '  Coach: ' .. rep.coach
     else
@@ -669,6 +705,7 @@ local function attach_edit_keymaps(s, buf)
   map('n', '?', function()
     if s.too_small or s.showing_result then return end
     s.show_solution = true
+    s.rep_used_help = true
     s.flash_msg = nil
     render_bg(s)
   end)
@@ -725,6 +762,8 @@ show_result_card = function(s, result)
         boss = 'boss1',
         won = result.won == true,
         shield = result.shield or 0,
+        alone = result.alone or 0,
+        helped = result.helped or 0,
       })
     else
       _, ok, err, xp_gain = store.save_round({
@@ -734,6 +773,8 @@ show_result_card = function(s, result)
         keys = result.keys,
         crits = result.crits,
         kills = result.kills,
+        alone = result.alone or 0,
+        helped = result.helped or 0,
         reps = result.reps,
       })
     end
@@ -888,6 +929,11 @@ local function handle_effects(s, effects, solved_skill, had_miss)
   end
 
   if solved_skill then
+    if s.rep_used_help then
+      s.solved_helped = (s.solved_helped or 0) + 1
+    else
+      s.solved_alone = (s.solved_alone or 0) + 1
+    end
     s.rep_records[#s.rep_records + 1] = {
       skill = solved_skill,
       ok = not had_miss and not s.rep_no_crit and s.rep_keys <= s.rep.par,
@@ -909,6 +955,8 @@ local function handle_effects(s, effects, solved_skill, had_miss)
       crits = s.battle.crits,
       kills = s.battle.kills,
       shield = s.battle.shield,
+      alone = s.solved_alone or 0,
+      helped = s.solved_helped or 0,
       reps = s.rep_records,
     }
     show_result_card(s, result)
@@ -936,6 +984,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   if not is_retry then
     s.rep_had_miss = false
     s.rep_no_crit = false
+    s.rep_used_help = false
     if s.kind == 'boss' then
       s.rep = drills.rep('boss1', idx, s.seed, s.battle.phase)
     else
@@ -1098,6 +1147,9 @@ function M.play(id, opts)
     total_keys = 0,
     total_par = 0,
     rep_records = {},
+    solved_alone = 0,
+    solved_helped = 0,
+    rep_used_help = false,
     rep_had_miss = false,
     rep_no_crit = false,
     last_counted_key = nil,

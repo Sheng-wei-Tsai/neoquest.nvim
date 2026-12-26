@@ -242,6 +242,8 @@ local function apply_round_fast(st, r, defer_streak)
   local keys = math.max(0, math.floor(r.keys or 0))
   local crits = math.max(0, math.floor(r.crits or 0))
   local kills = math.max(0, math.floor(r.kills or 0))
+  local alone = math.max(0, math.floor(r.alone or 0))
+  local helped = math.max(0, math.floor(r.helped or 0))
   local day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str()
 
   local xp_gain = 50 + 5 * crits + 5 * kills
@@ -261,17 +263,19 @@ local function apply_round_fast(st, r, defer_streak)
   if r.drill == true then
     rec = { clears = 0, sum_ms = 0, sum_keys = 0, rounds = {} }
   elseif not rec then
-    rec = { clears = 0, sum_ms = 0, sum_keys = 0, best_ms = nil, fewest_keys = nil, rounds = {} }
+    rec = { clears = 0, sum_ms = 0, sum_keys = 0, best_ms = nil, fewest_keys = nil, alone = 0, helped = 0, rounds = {} }
     st.lessons[id] = rec
   end
 
   rec.clears = rec.clears + 1
   rec.sum_ms = rec.sum_ms + ms
   rec.sum_keys = rec.sum_keys + keys
+  rec.alone = (rec.alone or 0) + alone
+  rec.helped = (rec.helped or 0) + helped
   rec.best_ms = rec.best_ms and math.min(rec.best_ms, ms) or ms
   rec.fewest_keys = rec.fewest_keys and math.min(rec.fewest_keys, keys) or keys
   local rounds = rec.rounds
-  rounds[#rounds + 1] = { ms = ms, keys = keys, crits = crits, kills = kills, day = day }
+  rounds[#rounds + 1] = { ms = ms, keys = keys, crits = crits, kills = kills, alone = alone, helped = helped, day = day }
   if not defer_streak then
     while #rounds > MAX_ROUNDS do table.remove(rounds, 1) end
   end
@@ -302,17 +306,21 @@ local function apply_boss_fast(st, r, defer_streak)
   local id = tostring(r.boss or 'boss1')
   local won = r.won == true
   local shield = math.max(0, math.floor(r.shield or 0))
+  local alone = math.max(0, math.floor(r.alone or 0))
+  local helped = math.max(0, math.floor(r.helped or 0))
   local day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str()
 
   local b = st.bosses[id]
   if not b then
-    b = { wins = 0, best_shield = 0 }
+    b = { wins = 0, best_shield = 0, alone = 0, helped = 0 }
     st.bosses[id] = b
   end
   if not won then return 0 end
 
   local xp_gain = (b.wins == 0) and 200 or 50
   b.wins = b.wins + 1
+  b.alone = (b.alone or 0) + alone
+  b.helped = (b.helped or 0) + helped
   if shield > b.best_shield then b.best_shield = shield end
   st.xp = st.xp + xp_gain
   st.onboarded = true
@@ -383,6 +391,8 @@ local function apply_event(st, ev, seen_ids, streak_days)
     if type(ev.lesson) ~= 'string' or ev.lesson == ''
       or not is_nonneg_num(ev.ms) or not is_nonneg_int(ev.keys)
       or not is_nonneg_int(ev.crits) or not is_nonneg_int(ev.kills)
+      or (ev.alone ~= nil and not is_nonneg_int(ev.alone))
+      or (ev.helped ~= nil and not is_nonneg_int(ev.helped))
       or (ev.drill ~= nil and type(ev.drill) ~= 'boolean')
       or not valid_day_str(ev.day) or ev.day == '' then
       return false
@@ -402,6 +412,8 @@ local function apply_event(st, ev, seen_ids, streak_days)
   elseif ev.type == 'boss' then
     if type(ev.boss) ~= 'string' or ev.boss == ''
       or type(ev.won) ~= 'boolean' or not is_nonneg_int(ev.shield)
+      or (ev.alone ~= nil and not is_nonneg_int(ev.alone))
+      or (ev.helped ~= nil and not is_nonneg_int(ev.helped))
       or not valid_day_str(ev.day) or ev.day == '' then
       return false
     end
@@ -643,6 +655,8 @@ function M.save_round(r)
   }
   if #reps > 0 then ev.reps = reps end
   if r.drill == true then ev.drill = true end
+  if r.alone ~= nil then ev.alone = math.max(0, math.floor(r.alone)) end
+  if r.helped ~= nil then ev.helped = math.max(0, math.floor(r.helped)) end
   pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
   local st, ok, err = M.flush_pending()
   return st, ok, err, this_xp
@@ -663,6 +677,8 @@ function M.save_boss(r)
     shield = math.max(0, math.floor(r.shield or 0)),
     day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str(),
   }
+  if r.alone ~= nil then ev.alone = math.max(0, math.floor(r.alone)) end
+  if r.helped ~= nil then ev.helped = math.max(0, math.floor(r.helped)) end
   pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
   local st, ok, err = M.flush_pending()
   return st, ok, err, this_xp
