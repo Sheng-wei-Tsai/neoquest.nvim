@@ -1913,3 +1913,269 @@ do
   reset_save(store)
   print('PASS Task 6: dashboard (fresh, 24% ring, 80x24/100x30/200x50/79x23, corrupt warning, Continue targets, :NeoQuest arcade)')
 end
+
+-- =========================================================================
+-- Beta Part 1 Items 2 & 3: Recovery coach & Solved alone / with help
+-- =========================================================================
+do
+  local api = vim.api
+  local arena = require('neoquest.arcade.arena')
+  local home = require('neoquest.arcade.home')
+  local store = require('neoquest.arcade.store')
+  local editbox = require('neoquest.arcade.editbox')
+
+  local function feed(keys)
+    local tc = api.nvim_replace_termcodes(keys, true, false, true)
+    api.nvim_feedkeys(tc, 'mx', false)
+  end
+
+  local function bg_text()
+    for _, w in ipairs(api.nvim_list_wins()) do
+      local cfg = api.nvim_win_get_config(w)
+      if cfg.relative == 'editor' and cfg.focusable == false then
+        local b = api.nvim_win_get_buf(w)
+        return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+      end
+    end
+    return ''
+  end
+
+  local function home_text()
+    local b = api.nvim_get_current_buf()
+    return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+  end
+
+  vim.o.columns, vim.o.lines = 100, 30
+  reset_save(store)
+
+  -- Item 2a: Wrong move in 1.2 shows path from current cursor position
+  arena.play('1.2', { seed = 101 })
+  local rep1 = arena.current_rep()
+  -- Move in opposite horizontal direction (if target is right 'l', press 'h'; else 'l')
+  local wrong_k = (rep1.goal.cursor[2] > rep1.cursor[2]) and 'h' or 'l'
+  feed(wrong_k)
+  vim.wait(40, function() return false end, 10)
+  local txt_wrong_move = bg_text()
+  assert(txt_wrong_move:find('From here:', 1, true),
+    'Item 2a: wrong move must show path from current cursor ("From here:"), got:\n' .. txt_wrong_move)
+  arena.close()
+
+  -- Item 2a-2: a correct first step of a longer route is not a mistake, and must not teach a slower way
+  for _, id in ipairs({ '1.4', '1.5' }) do
+    arena.play(id, { seed = 101 })
+    local checked = false
+    for _ = 1, 8 do
+      local rep = arena.current_rep()
+      if #rep.solution >= 2 then
+        feed(rep.solution:sub(1, 1))
+        vim.wait(30, function() return false end, 10)
+        local txt = bg_text()
+        assert(txt:find('Next: Press ' .. rep.solution:sub(2, 2) .. ' (', 1, true),
+          id .. ': after a correct ' .. rep.solution:sub(1, 1) .. ' of ' .. rep.solution .. ' the coach must keep the route, got:\n' .. txt)
+        checked = true
+        break
+      end
+      feed(rep.solution)
+      vim.wait(30, function() return false end, 5)
+    end
+    assert(checked, id .. ': no multi-key rep found')
+    arena.close()
+  end
+
+  -- Item 3-2: a goal-only rep must not reveal the route after a move until ? is pressed
+  arena.play('1.4', { seed = 101 })
+  for _ = 1, 8 do
+    feed(arena.current_rep().solution)
+    vim.wait(30, function() return false end, 5)
+  end
+  do
+    local rep = arena.current_rep()
+    feed(rep.cursor[2] < rep.goal.cursor[2] and 'l' or 'h')
+    vim.wait(30, function() return false end, 10)
+    local txt = bg_text()
+    assert(txt:find('Goal:', 1, true) and not txt:find('From here:', 1, true) and not txt:find('Next:', 1, true),
+      'Item 3-2: goal-only rep leaked the route after one move:\n' .. txt)
+    feed('?')
+    vim.wait(30, function() return false end, 10)
+    txt = bg_text()
+    assert(txt:find('From here:', 1, true) or txt:find('Next:', 1, true), 'Item 3-2: ? must show the route from here:\n' .. txt)
+  end
+  arena.close()
+
+  -- Item 2b: Wrong text (ix<Esc>) in 1.3 tells player to press u first
+  arena.play('1.3', { seed = 101 })
+  feed('ix<Esc>')
+  vim.wait(40, function() return false end, 10)
+  local txt_wrong_edit = bg_text()
+  assert(txt_wrong_edit:find('u to undo', 1, true),
+    'Item 2b: wrong text ix<Esc> must tell player to press u to undo first, got:\n' .. txt_wrong_edit)
+  -- Stray edit message still works (delete a line)
+  feed('udd')
+  vim.wait(40, function() return false end, 10)
+  local txt_stray = bg_text()
+  assert(txt_stray:find('A line was deleted', 1, true),
+    'Item 2c: stray edit message must be preserved, got:\n' .. txt_stray)
+  arena.close()
+
+  -- Item 3: Goal-only on last 2 reps, ? marks "with help" without punishing, shown on result & dashboard
+  reset_save(store)
+  arena.play('1.1', { seed = 202 })
+  for i = 1, 10 do
+    local rep = arena.current_rep()
+    if i == 3 then
+      -- Ask for help on rep 3; must not punish crit or XP
+      feed('?')
+      vim.wait(20, function() return false end, 5)
+    end
+    if i >= 9 then
+      -- Last two reps must show only the goal at first (no "Press j" / "Press k")
+      local t_goal = bg_text()
+      assert(t_goal:find('Goal:', 1, true) and not t_goal:find('Coach: Press ', 1, true),
+        'Item 3: rep ' .. i .. ' must show only goal at first, got:\n' .. t_goal)
+      if i == 10 then
+        -- '?' still works on goal-only reps
+        feed('?')
+        vim.wait(20, function() return false end, 5)
+        local t_hint = bg_text()
+        assert(t_hint:find('Solution:', 1, true), 'Item 3: ? must still reveal solution on rep 10')
+      end
+    end
+    feed(rep.solution)
+    vim.wait(30, function() return false end, 5)
+  end
+  local ds = arena.debug_state()
+  assert(ds.showing_result == true, 'Item 3: should be on result screen')
+  assert(ds.crits == 10, 'Item 3: asking for ? must not punish crits (got ' .. tostring(ds.crits) .. ')')
+  local res_txt = bg_text()
+  assert(res_txt:find('Alone', 1, true) and res_txt:find('8', 1, true) and res_txt:find('With help', 1, true) and res_txt:find('2', 1, true),
+    'Item 3: result screen must show alone (8) and with help (2), got:\n' .. res_txt)
+  feed('q')
+
+  -- Verify saved counts in store & shown on dashboard
+  local st = store.load()
+  assert(st.lessons['1.1'].alone == 8 and st.lessons['1.1'].helped == 2,
+    string.format('Item 3: store must record alone=8, helped=2, got alone=%s helped=%s',
+      tostring(st.lessons['1.1'].alone), tostring(st.lessons['1.1'].helped)))
+  home.open({ instant = true })
+  local htxt = home_text()
+  assert(htxt:find('Alone', 1, true) and htxt:find('8', 1, true) and htxt:find('Help', 1, true) and htxt:find('2', 1, true),
+    'Item 3: dashboard must show alone and help counts, got:\n' .. htxt)
+  feed('q')
+
+  -- Item 3: Boss Phase 3 shows only the goal at first, ? still works
+  arena.play('boss1', { seed = 303 })
+  local safety = 0
+  while arena.debug_state().phase < 3 and safety < 30 do
+    safety = safety + 1
+    local rep = arena.current_rep()
+    feed(rep.solution)
+    vim.wait(20, function() return false end, 5)
+  end
+  assert(arena.debug_state().phase == 3, 'Item 3: should reach Boss Phase 3')
+  local p3_txt = bg_text()
+  assert(p3_txt:find('Goal:', 1, true) and not p3_txt:find('Coach: P3:', 1, true),
+    'Item 3: Boss Phase 3 must show only goal at first, got:\n' .. p3_txt)
+  feed('?')
+  vim.wait(20, function() return false end, 5)
+  assert(bg_text():find('Solution:', 1, true), 'Item 3: ? must work in Boss Phase 3')
+  arena.close()
+
+  -- Item 3: Old save (without alone/helped) loads unchanged
+  reset_save(store)
+  write_bytes(store.path(), '{"v":1,"id":"old-1","type":"round","lesson":"1.1","ms":15000,"keys":20,"crits":5,"kills":2,"day":"2026-02-01"}\n')
+  local old_st, old_err, old_meta = store.load()
+  assert(old_err == nil and (old_meta.bad_lines or 0) == 0, 'Item 3: old save must load cleanly')
+  assert(old_st.lessons['1.1'].clears == 1 and (old_st.lessons['1.1'].alone or 0) == 0, 'Item 3: old save clears unchanged')
+
+  reset_save(store)
+  print('PASS Beta Part 1 Items 2 & 3: recovery coach + alone/with-help + goal-only + save compat')
+end
+
+-- =========================================================================
+-- Beta Part 1 Item 4: Lesson 1.5 mixes keys & Boss Phase 3 varies
+-- =========================================================================
+do
+  local drills = require('neoquest.arcade.drills')
+
+  local mixed_1_5 = 0
+  for n = 1, 10 do
+    local rep = drills.rep('1.5', n, 42)
+    local seen = {}
+    local distinct = 0
+    for i = 1, #rep.solution do
+      local ch = rep.solution:sub(i, i)
+      if not seen[ch] then
+        seen[ch] = true
+        distinct = distinct + 1
+      end
+    end
+    if distinct >= 2 then mixed_1_5 = mixed_1_5 + 1 end
+    assert(rep.par <= 5, 'Item 4: 1.5 rep ' .. n .. ' par too high for beginner: ' .. rep.par)
+  end
+  assert(mixed_1_5 >= 4, 'Item 4: Lesson 1.5 must mix keys in at least 4 of 10 reps, got ' .. mixed_1_5)
+
+  local p3_moves = {}
+  local p3_move_count = 0
+  local p3_multi = 0
+  for n = 1, 8 do
+    local rep = drills.rep('boss1.3', n, 42)
+    local move = rep.solution:match('^(.-)i') or ''
+    if not p3_moves[move] then
+      p3_moves[move] = true
+      p3_move_count = p3_move_count + 1
+    end
+    if #move >= 2 then p3_multi = p3_multi + 1 end
+    assert(rep.par <= 8, 'Item 4: boss1.3 rep ' .. n .. ' par too high for beginner: ' .. rep.par)
+  end
+  assert(p3_move_count >= 3 and p3_multi >= 2,
+    string.format('Item 4: Boss Phase 3 must vary with multi-key moves (got %d distinct, %d multi)', p3_move_count, p3_multi))
+
+  print('PASS Beta Part 1 Item 4: Lesson 1.5 mixed keys + Boss Phase 3 variety')
+end
+
+-- =========================================================================
+-- Beta Part 1 Item 7: Dashboard keys label, <2 records view, 80x24 [h/l]
+-- =========================================================================
+do
+  local api = vim.api
+  local home = require('neoquest.arcade.home')
+  local store = require('neoquest.arcade.store')
+
+  local function feed(keys)
+    local tc = api.nvim_replace_termcodes(keys, true, false, true)
+    api.nvim_feedkeys(tc, 'mx', false)
+  end
+
+  local function home_text()
+    local b = api.nvim_get_current_buf()
+    return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+  end
+
+  reset_save(store)
+  store.save_round({ lesson = '1.1', ms = 18500, keys = 25, crits = 9, kills = 3, alone = 9, helped = 1, day = '2026-02-10' })
+
+  -- 80x24: must write "25 keys" (not "25k"), show last result (not empty chart), and show [h/l]
+  vim.o.columns, vim.o.lines = 80, 24
+  home.open({ instant = true })
+  local txt80 = home_text()
+  assert(txt80:find('25 keys', 1, true), 'Item 7: must write "25 keys" instead of "25k", got:\n' .. txt80)
+  assert(not txt80:find('25k', 1, true), 'Item 7: must not write "25k", got:\n' .. txt80)
+  assert(txt80:find('Last round:', 1, true) and txt80:find('18.5s', 1, true),
+    'Item 7: with 1 record must show last result instead of empty chart, got:\n' .. txt80)
+  assert(txt80:find('[h/l]', 1, true), 'Item 7: 80x24 footer must show lesson-switch keys [h/l], got:\n' .. txt80)
+  feed('q')
+
+  -- 140x42 with 2 records: shows full charts (not "Last round:")
+  store.save_round({ lesson = '1.1', ms = 14200, keys = 22, crits = 10, kills = 4, alone = 10, helped = 0, day = '2026-02-11' })
+  vim.o.columns, vim.o.lines = 140, 42
+  home.open({ instant = true })
+  local txt140 = home_text()
+  assert(txt140:find('22 keys', 1, true) and txt140:find('25 keys', 1, true),
+    'Item 7: 140x42 must write "keys" for fewest and goal, got:\n' .. txt140)
+  assert(txt140:find('Round Time', 1, true) and not txt140:find('Last round:', 1, true),
+    'Item 7: with >= 2 records must show trend charts, got:\n' .. txt140)
+  feed('q')
+
+  reset_save(store)
+  print('PASS Beta Part 1 Item 7: Dashboard keys label, <2 records summary, 80x24 [h/l]')
+end

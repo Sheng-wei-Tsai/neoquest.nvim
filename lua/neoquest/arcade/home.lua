@@ -133,6 +133,7 @@ local function compute_metrics(st, lesson_idx)
   local fewest_k, keys_pct = nil, 0
   local time_series, key_series = {}, {}
   local avg_s, avg_k = nil, nil
+  local last_round = nil
 
   if rec and rec.clears and rec.clears > 0 then
     if rec.best_ms and rec.best_ms > 0 then
@@ -147,6 +148,9 @@ local function compute_metrics(st, lesson_idx)
     avg_k = rec.sum_keys / rec.clears
 
     local rounds = rec.rounds or {}
+    if #rounds > 0 then
+      last_round = rounds[#rounds]
+    end
     local start_i = math.max(1, #rounds - 19)
     for i = start_i, #rounds do
       time_series[#time_series + 1] = rounds[i].ms / 1000
@@ -164,6 +168,9 @@ local function compute_metrics(st, lesson_idx)
     keys_pct = keys_pct,
     avg_s = avg_s,
     avg_k = avg_k,
+    alone = rec and (rec.alone or 0) or 0,
+    helped = rec and (rec.helped or 0) or 0,
+    last_round = last_round,
     time_series = time_series,
     key_series = key_series,
   }
@@ -331,7 +338,7 @@ local function render(s)
       local rec = st.lessons[ls.id]
       local unl = store.unlocked(st, ls.id)
       local clears = rec and rec.clears or 0
-      local best = rec and rec.best_ms and string.format('Best %.1fs / %dk', rec.best_ms / 1000, rec.fewest_keys or 0) or 'Not cleared yet'
+      local best = rec and rec.best_ms and string.format('Best %.1fs / %d keys', rec.best_ms / 1000, rec.fewest_keys or 0) or 'Not cleared yet'
       entries[#entries + 1] = {
         id = ls.id,
         unlocked = unl,
@@ -445,7 +452,7 @@ local function render(s)
     end
     local t_title = ring_title('TIME', metrics.time_pct, TIME_GOAL_SECONDS .. 's')
     local f_title = ring_title('FASTEST', metrics.fast_pct, metrics.lesson.goal_seconds .. 's')
-    local k_title = ring_title('FEWEST', metrics.keys_pct, metrics.lesson.goal_keys .. 'k')
+    local k_title = ring_title('FEWEST', metrics.keys_pct, metrics.lesson.goal_keys .. ' keys')
     push_line('  ' .. t_title .. gap .. f_title .. gap .. k_title, 'NeoQuestHomeTitle')
 
     local t_center = {
@@ -460,8 +467,8 @@ local function render(s)
     }
     local k_center = {
       string.format('%d%%', metrics.keys_pct),
-      metrics.fewest_k and (metrics.fewest_k .. 'k') or '--',
-      '/' .. metrics.lesson.goal_keys .. 'k',
+      metrics.fewest_k and (metrics.fewest_k .. ' keys') or '--',
+      '/' .. metrics.lesson.goal_keys .. ' keys',
     }
 
     local r_time = canvas.ring(metrics.time_pct * anim, ring_cols, ring_rows, canvas.STOPS.blue, mode, t_center)
@@ -505,41 +512,74 @@ local function render(s)
       push_line(row_str, 'NeoQuestHomeItem', row_spans)
     end
 
-    push_rule(ml, mr, 'HISTORY (last 20)')
+    local hist_label = 'HISTORY (last 20)'
+    if (metrics.alone or 0) > 0 or (metrics.helped or 0) > 0 then
+      hist_label = compact
+        and string.format('HISTORY · Alone %d · Help %d', metrics.alone, metrics.helped)
+        or  string.format('HISTORY (last 20) · Alone: %d · Help: %d', metrics.alone, metrics.helped)
+    end
+    push_rule(ml, mr, hist_label)
 
-    -- Two bold green interpolated charts with baseline and min/max labels
-    local chart_gap = '   '
-    local chart_w = math.max(16, math.floor((inner - 4 - #chart_gap) / 2))
-    local c1_title = pad_right(
-      metrics.avg_s and string.format('Round Time  (avg: %.1fs)', metrics.avg_s) or 'Round Time  (no rounds yet)',
-      chart_w)
-    local c2_title = pad_right(
-      metrics.avg_k and string.format('Keystrokes  (avg: %.1f)', metrics.avg_k) or 'Keystrokes  (no rounds yet)',
-      chart_w)
-    push_line('  ' .. c1_title .. chart_gap .. c2_title, 'NeoQuestHomeGood')
-
-    local c_time = canvas.line(slice_series(metrics.time_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = 's' })
-    local c_keys = canvas.line(slice_series(metrics.key_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = '' })
-
-    for cr = 1, chart_rows do
-      local p1 = '  '
-      local s1 = c_time.lines[cr]
-      local s2 = c_keys.lines[cr]
-      local row_str = p1 .. s1 .. chart_gap .. s2
-      local row_spans = {}
-      local off1 = #p1
-      for _, sp in ipairs(c_time.spans) do
-        if sp.row == cr - 1 then
-          row_spans[#row_spans + 1] = { start_col = off1 + sp.start_col, end_col = off1 + sp.end_col, hl = sp.hl }
+    -- History section: with < 2 records, show the last result (or empty prompt) instead of an empty chart
+    if #metrics.time_series < 2 then
+      local total_hist_rows = chart_rows + 1
+      local mid_r = math.max(1, math.floor(total_hist_rows / 2))
+      local lr = metrics.last_round
+      for cr = 1, total_hist_rows do
+        if cr == mid_r then
+          if lr then
+            local msg = string.format('Last round: %.1fs · %d keys · %d/10 crits',
+              (lr.ms or 0) / 1000, lr.keys or 0, lr.crits or 0)
+            push_line(center_hdr(msg, inner), 'NeoQuestHomeGood')
+          else
+            push_line(center_hdr('Play round 1 to light up', inner), 'NeoQuestHomeDim')
+          end
+        elseif cr == mid_r + 1 then
+          if lr then
+            local msg = string.format('Play 1 more round of %s to unlock trend charts.', metrics.lesson.id)
+            push_line(center_hdr(msg, inner), 'NeoQuestHomeDim')
+          else
+            push_line(center_hdr('Press [Enter] to start your first round!', inner), 'NeoQuestHomeTitle')
+          end
+        else
+          push_line('', nil)
         end
       end
-      local off2 = off1 + #s1 + #chart_gap
-      for _, sp in ipairs(c_keys.spans) do
-        if sp.row == cr - 1 then
-          row_spans[#row_spans + 1] = { start_col = off2 + sp.start_col, end_col = off2 + sp.end_col, hl = sp.hl }
+    else
+      -- Two bold green interpolated charts with baseline and min/max labels
+      local chart_gap = '   '
+      local chart_w = math.max(16, math.floor((inner - 4 - #chart_gap) / 2))
+      local c1_title = pad_right(
+        metrics.avg_s and string.format('Round Time  (avg: %.1fs)', metrics.avg_s) or 'Round Time  (no rounds yet)',
+        chart_w)
+      local c2_title = pad_right(
+        metrics.avg_k and string.format('Keystrokes  (avg: %.1f)', metrics.avg_k) or 'Keystrokes  (no rounds yet)',
+        chart_w)
+      push_line('  ' .. c1_title .. chart_gap .. c2_title, 'NeoQuestHomeGood')
+
+      local c_time = canvas.line(slice_series(metrics.time_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = 's' })
+      local c_keys = canvas.line(slice_series(metrics.key_series, anim), chart_w, chart_rows, canvas.STOPS.green, mode, { unit = '' })
+
+      for cr = 1, chart_rows do
+        local p1 = '  '
+        local s1 = c_time.lines[cr]
+        local s2 = c_keys.lines[cr]
+        local row_str = p1 .. s1 .. chart_gap .. s2
+        local row_spans = {}
+        local off1 = #p1
+        for _, sp in ipairs(c_time.spans) do
+          if sp.row == cr - 1 then
+            row_spans[#row_spans + 1] = { start_col = off1 + sp.start_col, end_col = off1 + sp.end_col, hl = sp.hl }
+          end
         end
+        local off2 = off1 + #s1 + #chart_gap
+        for _, sp in ipairs(c_keys.spans) do
+          if sp.row == cr - 1 then
+            row_spans[#row_spans + 1] = { start_col = off2 + sp.start_col, end_col = off2 + sp.end_col, hl = sp.hl }
+          end
+        end
+        push_line(row_str, 'NeoQuestHomeDim', row_spans)
       end
-      push_line(row_str, 'NeoQuestHomeDim', row_spans)
     end
 
     push_rule(ml, mr)
@@ -575,7 +615,7 @@ local function render(s)
     while #lines < rows - 3 do push_line('', nil) end
     if #lines < rows - 2 then push_rule(ml, mr) end
     local footer = compact
-      and '  [j/k] Nav [Enter] Play [c] Map [d] Duel [g] Gfx [m] Motion [q] Quit'
+      and '  [j/k]Nav [h/l]Lesson [Enter]Play [c]Map [d]Duel [g]Gfx [m]Anim [q] Quit'
       or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Chapters  [d] Duel  [g] Gfx  [m] Motion  [q] Quit'
     push_line(footer, 'NeoQuestHomeDim')
     push_rule(bl, br)

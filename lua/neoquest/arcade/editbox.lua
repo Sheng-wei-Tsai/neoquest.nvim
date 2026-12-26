@@ -72,6 +72,178 @@ function M.stray_change(rep, buf)
   return nil
 end
 
+-- Pure model of the motions taught in Chapter 1 (0-based columns). Used only to
+-- suggest a route, never to judge a rep. Checked against real Neovim in tests/deck.lua.
+local function char_class(ch, big)
+  if ch == '' or ch:match('%s') then return 0 end
+  if big or ch:match('[%w_]') then return 1 end
+  return 2
+end
+
+function M.motion(lines, r, c, want, key)
+  local function len(row) return #(lines[row] or '') end
+  local function cls(row, col, big) return char_class((lines[row] or ''):sub(col + 1, col + 1), big) end
+  if key == 'h' then
+    if c == 0 then return nil end
+    return r, c - 1, c - 1
+  elseif key == 'l' then
+    if c >= len(r) - 1 then return nil end
+    return r, c + 1, c + 1
+  elseif key == 'j' or key == 'k' then
+    local nr = r + (key == 'j' and 1 or -1)
+    if nr < 1 or nr > #lines then return nil end
+    return nr, math.max(0, math.min(want, len(nr) - 1)), want
+  end
+
+  local lower = key:lower()
+  local big = key ~= lower
+  local back = lower == 'b'
+  local nr, nc = r, c
+  -- Step one character, crossing lines. Returns false at the end of the buffer.
+  local function step()
+    if back then
+      if nc > 0 then nc = nc - 1 return true end
+      if nr == 1 then return false end
+      nr = nr - 1
+      nc = math.max(0, len(nr) - 1)
+    else
+      if nc < len(nr) - 1 then nc = nc + 1 return true end
+      if nr == #lines then return false end
+      nr, nc = nr + 1, 0
+    end
+    return true
+  end
+
+  if lower == 'w' then
+    local start, row = cls(nr, nc, big), nr
+    while start ~= 0 and nr == row and cls(nr, nc, big) == start do
+      if not step() then return nil end
+    end
+    while cls(nr, nc, big) == 0 and len(nr) > 0 do
+      if not step() then return nil end
+    end
+  else
+    -- e and b are mirror images: leave the current spot, skip blanks, run to the word's far edge.
+    if not step() then return nil end
+    while cls(nr, nc, big) == 0 do
+      if not step() then return nil end
+    end
+    local word, d = cls(nr, nc, big), back and -1 or 1
+    while nc + d >= 0 and nc + d < len(nr) and cls(nr, nc + d, big) == word do nc = nc + d end
+  end
+  return nr, nc, nc
+end
+
+-- Shortest route from the cursor to the target, using only keys this rep has taught.
+-- Stays on the rep's own solution when the player is already part-way along it.
+local function route(rep, lines, r, c, want, tr, tc)
+  local moves = rep.goal.lines and (rep.solution:match('^([hjkl]*)i') or '') or rep.solution
+  local pr, pc, pw = rep.cursor[1], rep.cursor[2], rep.cursor[2]
+  for i = 1, #moves do
+    pr, pc, pw = M.motion(lines, pr, pc, pw, moves:sub(i, i))
+    if not pr then break end
+    if pr == r and pc == c then return moves:sub(i + 1) end
+  end
+
+  local keys = { 'h', 'j', 'k', 'l' }
+  if moves:find('[wbeWBE]') then
+    -- Lesson 1.4 teaches only w and b, so never suggest e there.
+    local taught = moves:find('[WBE]') and { 'W', 'B', 'E', 'w', 'b', 'e' }
+      or (moves:find('e') and { 'w', 'b', 'e' } or { 'w', 'b' })
+    for i = #taught, 1, -1 do table.insert(keys, 1, taught[i]) end
+  end
+  local queue, head = { { r, c, want, '' } }, 1
+  local seen = { [r .. ':' .. c .. ':' .. want] = true }
+  while queue[head] do
+    local n = queue[head]
+    head = head + 1
+    if n[1] == tr and n[2] == tc then return n[4] end
+    for _, key in ipairs(keys) do
+      local nr, nc, nw = M.motion(lines, n[1], n[2], n[3], key)
+      if nr then
+        local id = nr .. ':' .. nc .. ':' .. nw
+        if not seen[id] then
+          seen[id] = true
+          queue[#queue + 1] = { nr, nc, nw, n[4] .. key }
+        end
+      end
+    end
+  end
+  return ''
+end
+
+function M.format_move_steps(moves)
+  local parts, i = {}, 1
+  while i <= #moves do
+    local ch, j = moves:sub(i, i), i + 1
+    while moves:sub(j, j) == ch do j = j + 1 end
+    parts[#parts + 1] = string.format('%s (%dx)', ch, j - i)
+    i = j
+  end
+  return table.concat(parts, ', ')
+end
+
+-- Movement guidance from the current cursor. Second value is true while the player is
+-- still getting closer (a normal next step, not a mistake).
+local function move_hint(rep, lines, win, tr, tc, place)
+  local cur = api.nvim_win_get_cursor(win)
+  local r, c = cur[1], cur[2]
+  if (r == rep.cursor[1] and c == rep.cursor[2]) or (r == tr and c == tc) then return nil end
+  local want = math.min(vim.fn.getcurpos(win)[5] - 1, 999)
+  local moves = route(rep, lines, r, c, math.max(want, c), tr, tc)
+  if moves == '' then return nil end
+  local budget = rep.goal.lines and #(rep.solution:match('^([hjkl]*)i') or '') or rep.par
+  local on_track = #moves < budget
+  return string.format('%s: Press %s to reach %s.', on_track and 'Next' or 'From here',
+    M.format_move_steps(moves), place), on_track
+end
+
+-- Returns recovery guidance when the player made a wrong move or typed wrong text
+-- on the target line, plus true when it is only the next step of a good route.
+-- hide_moves keeps the route secret (goal-only reps before the player asks for help).
+function M.recovery_hint(rep, buf, win, mode_kind, hide_moves)
+  if not rep or not buf or not api.nvim_buf_is_valid(buf) or not win or not api.nvim_win_is_valid(win) then
+    return nil
+  end
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+
+  if rep.goal and rep.goal.lines then
+    local target_row = (rep.mark and rep.mark[1]) or 1
+    local orig_line = rep.lines[target_row] or ''
+    local goal_line = rep.goal.lines[target_row] or ''
+    local cur_line = lines[target_row] or ''
+    if cur_line ~= orig_line and cur_line ~= goal_line then
+      if mode_kind == 'i' and rep.mark then
+        local ins_col = rep.mark[2]
+        local prefix = orig_line:sub(1, ins_col)
+        local suffix = orig_line:sub(ins_col + 1)
+        local ins_text = goal_line:sub(ins_col + 1, #goal_line - #suffix)
+        if cur_line:sub(1, #prefix) == prefix
+          and (#suffix == 0 or cur_line:sub(-#suffix) == suffix)
+          and #cur_line >= (#prefix + #suffix) then
+          local typed = cur_line:sub(#prefix + 1, #cur_line - #suffix)
+          if #typed > 0 and ins_text:sub(1, #typed) == typed then
+            return nil
+          end
+        end
+      end
+      if mode_kind == 'i' then
+        return string.format('Wrong text on line %d. Press <Esc>, then u to undo first.', target_row)
+      end
+      return string.format('Wrong text on line %d. Press u to undo first.', target_row)
+    end
+    if cur_line == orig_line and mode_kind == 'n' and rep.mark and not hide_moves then
+      return move_hint(rep, lines, win, rep.mark[1], rep.mark[2], 'the edit spot')
+    end
+    return nil
+  end
+
+  if rep.goal and rep.goal.cursor and mode_kind == 'n' and not hide_moves then
+    return move_hint(rep, lines, win, rep.goal.cursor[1], rep.goal.cursor[2], 'the target')
+  end
+  return nil
+end
+
 function M.is_countable_key(raw_key, mode, extra_ignored)
   if type(raw_key) ~= 'string' or #raw_key == 0 then return false end
   -- Ignore Neovim internal/special key codes (3-byte 0x80 ... sequences like mouse/arrows/K_IGNORE)

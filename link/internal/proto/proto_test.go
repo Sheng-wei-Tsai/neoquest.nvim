@@ -124,3 +124,33 @@ func FuzzParseClientMessage(f *testing.F) {
 		}
 	})
 }
+
+func TestSanitizeServerMessageResultStatsAndVersion(t *testing.T) {
+	// Unknown protocol version in welcome must fail with ErrVersionMismatch.
+	if _, _, err := proto.SanitizeServerMessage([]byte(`{"t":"welcome","v":99}`)); err == nil {
+		t.Fatal("expected unknown welcome version 99 to be rejected")
+	}
+
+	// Valid match_end with cancelled damage and Hardcore round_scores.
+	good := `{"t":"match_end","result":"win","reason":"ko","match_id":"m123","stats":{"your_damage":210,"foe_damage":120,"your_crits":15,"foe_crits":9,"your_keys":60,"foe_keys":50,"best_combo":6,"your_wins":2,"foe_wins":1,"rounds":3,"your_cancelled":24,"foe_cancelled":10,"round_scores":[{"round":1,"your_damage":102,"foe_damage":40,"result":"win"},{"round":2,"your_damage":20,"foe_damage":80,"result":"loss"},{"round":3,"your_damage":88,"foe_damage":0,"result":"win"}]}}`
+	out, _, err := proto.SanitizeServerMessage([]byte(good))
+	if err != nil {
+		t.Fatalf("expected valid match_end with cancelled & round_scores to pass, got: %v", err)
+	}
+	if len(out) == 0 {
+		t.Fatal("empty sanitized output")
+	}
+
+	// Out-of-bounds cancelled damage or invalid round_scores result must be rejected.
+	badCases := []string{
+		`{"t":"match_end","result":"win","reason":"ko","match_id":"m123","stats":{"your_cancelled":-1}}`,
+		`{"t":"match_end","result":"win","reason":"ko","match_id":"m123","stats":{"foe_cancelled":9999999}}`,
+		`{"t":"match_end","result":"win","reason":"ko","match_id":"m123","stats":{"round_scores":[{"round":1,"your_damage":10,"foe_damage":5,"result":"bogus"}]}}`,
+		`{"t":"match_end","result":"win","reason":"ko","match_id":"m123","stats":{"round_scores":[{"round":0,"your_damage":10,"foe_damage":5,"result":"win"}]}}`,
+	}
+	for _, bc := range badCases {
+		if _, _, err := proto.SanitizeServerMessage([]byte(bc)); err == nil {
+			t.Errorf("expected bad match_end payload to be rejected: %s", bc)
+		}
+	}
+}

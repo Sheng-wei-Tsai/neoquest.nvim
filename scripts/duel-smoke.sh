@@ -226,7 +226,8 @@ tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "normal:0.1" "Q"
 wait_pane_text "normal:0.0" "VICTORY!" 60
 wait_pane_text "normal:0.1" "DEFEAT" 60
 
-# Rematch with real 'r' key on both terminals
+# Rematch with real 'r' key on both terminals (wait past 700ms result-screen key guard)
+sleep 0.8
 tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "normal:0.0" "r"
 tmux -L "$TMUX_SOCK" -f /dev/null send-keys -t "normal:0.1" "r"
 wait_pane_text "normal:0.0" "Duel Arena" 80
