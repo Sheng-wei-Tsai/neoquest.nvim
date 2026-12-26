@@ -888,4 +888,81 @@ func TestBriefDropBeforeMatchKeepsRoomAndIPv6Slash64Limits(t *testing.T) {
 	}
 }
 
+func TestLeaveInvalidatesTokenNotifiesLeftAndSeqMonotonicAcrossRematch(t *testing.T) {
+	// Verify client sanitizer accepts peer{status:"left"}
+	if _, _, err := proto.SanitizeServerMessage([]byte(`{"t":"peer","status":"left"}`)); err != nil {
+		t.Fatalf("SanitizeServerMessage rejected peer left: %v", err)
+	}
+
+	_, wsURL, _ := startTestServer(t, server.Config{
+		Countdown:    20 * time.Millisecond,
+		TickInterval: 20 * time.Millisecond,
+	})
+
+	// Pending joiner drops -> host receives peer{status:"left"}
+	host := dialWS(t, wsURL, nil)
+	defer host.close()
+	host.send(map[string]any{"t": "hello", "v": 1, "name": "Host", "cleared": []string{"1.1", "1.2"}})
+	_ = host.recvUntil("welcome")
+	host.send(map[string]any{"t": "create", "mode": "normal"})
+	code := host.recvUntil("room").Code
+
+	pend := dialWS(t, wsURL, nil)
+	pend.send(map[string]any{"t": "hello", "v": 1, "name": "Flaky", "cleared": []string{"1.1", "1.2"}})
+	_ = pend.recvUntil("welcome")
+	pend.send(map[string]any{"t": "join", "code": code})
+	_ = host.recvUntil("peer") // join_request
+	_ = pend.conn.CloseNow()
+	leftMsg := host.recvUntil("peer")
+	if leftMsg.Status != "left" {
+		t.Fatalf("expected peer left when pending joiner dropped, got %+v", leftMsg)
+	}
+
+	// Real joiner joins, plays match 1, rematches -> seq must NOT reset to 0/1!
+	p1 := dialWS(t, wsURL, nil)
+	defer p1.close()
+	p1.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}})
+	_ = p1.recvUntil("welcome")
+	p1.send(map[string]any{"t": "join", "code": code})
+	_ = host.recvUntil("peer")
+	host.send(map[string]any{"t": "accept", "yes": true})
+	_ = host.recvUntil("room")
+	tok1 := p1.recvUntil("room").Token
+
+	host.send(map[string]any{"t": "ready"})
+	p1.send(map[string]any{"t": "ready"})
+	_ = host.recvUntil("countdown")
+	st1 := host.recvUntil("state")
+	p1.send(map[string]any{"t": "forfeit"})
+	_ = host.recvUntil("match_end")
+	_ = p1.recvUntil("match_end")
+
+	// Rematch
+	host.send(map[string]any{"t": "rematch"})
+	p1.send(map[string]any{"t": "rematch"})
+	_ = host.recvUntil("countdown")
+	st2 := host.recvUntil("state")
+	if st2.Seq <= st1.Seq {
+		t.Fatalf("state seq reset on rematch: match1=%d rematch=%d", st1.Seq, st2.Seq)
+	}
+
+	// End match 2, then P1 leaves -> host gets peer{status:"left"} and tok1 stops working!
+	p1.send(map[string]any{"t": "forfeit"})
+	_ = host.recvUntil("match_end")
+	_ = p1.recvUntil("match_end")
+	p1.send(map[string]any{"t": "leave"})
+	postLeft := host.recvUntil("peer")
+	if postLeft.Status != "left" {
+		t.Fatalf("expected peer left after opponent left post-match, got %+v", postLeft)
+	}
+
+	// Resuming with tok1 after leave MUST fail with invalid_token
+	p1Retry := dialWS(t, wsURL, nil)
+	defer p1Retry.close()
+	p1Retry.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}, "resume": tok1})
+	if e := p1Retry.recvUntil("error"); e.Code != "invalid_token" {
+		t.Fatalf("expected invalid_token after leave, got %+v", e)
+	}
+}
+
 

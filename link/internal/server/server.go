@@ -668,8 +668,6 @@ func (c *clientConn) handleMessage(msg proto.ClientMessage) {
 func (c *clientConn) onDisconnect() {
 	c.mu.Lock()
 	rm := c.room
-	seat := c.seat
-	pending := c.pending
 	c.room = nil
 	c.seat = -1
 	c.pending = false
@@ -678,17 +676,9 @@ func (c *clientConn) onDisconnect() {
 	if rm == nil {
 		return
 	}
-	if pending {
-		rm.mu.Lock()
-		if rm.pending == c {
-			rm.pending = nil
-		}
-		rm.mu.Unlock()
-		return
-	}
-	if seat >= 0 {
-		rm.handleSeatDisconnect(seat, c)
-	}
+	// Item 8: recheck pending and seat ownership AFTER locking rm.mu to avoid
+	// racing with handleAccept.
+	rm.handleClientDisconnect(c)
 }
 
 func (s *Server) pruneJoinHistoryLocked(now time.Time) {
@@ -1146,10 +1136,30 @@ func (rm *room) handleGameEvent(p duel.Player, ev duel.Event) {
 	}
 }
 
-func (rm *room) handleSeatDisconnect(seat int, c *clientConn) {
+func (rm *room) handleClientDisconnect(c *clientConn) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
-	if rm.closed || rm.seats[seat].client != c {
+	if rm.closed {
+		return
+	}
+	if rm.pending == c {
+		rm.pending = nil
+		if rm.seats[0].client != nil {
+			rm.seats[0].client.enqueue(proto.ServerMessage{
+				Type:   "peer",
+				Status: "left",
+			})
+		}
+		return
+	}
+	seat := -1
+	for i := 0; i < 2; i++ {
+		if rm.seats[i].client == c {
+			seat = i
+			break
+		}
+	}
+	if seat < 0 {
 		return
 	}
 	rm.seats[seat].client = nil
@@ -1173,7 +1183,6 @@ func (rm *room) handleSeatDisconnect(seat int, c *clientConn) {
 
 func (rm *room) handleLeave(c *clientConn) {
 	c.mu.Lock()
-	seat := c.seat
 	c.room = nil
 	c.seat = -1
 	c.pending = false
@@ -1186,14 +1195,40 @@ func (rm *room) handleLeave(c *clientConn) {
 	}
 	if rm.pending == c {
 		rm.pending = nil
+		if rm.seats[0].client != nil {
+			rm.seats[0].client.enqueue(proto.ServerMessage{
+				Type:   "peer",
+				Status: "left",
+			})
+		}
 		return
 	}
-	if seat >= 0 && rm.seats[seat].client == c {
+	seat := -1
+	for i := 0; i < 2; i++ {
+		if rm.seats[i].client == c {
+			seat = i
+			break
+		}
+	}
+	if seat >= 0 {
 		rm.seats[seat].client = nil
+		rm.seats[seat].ready = false
+		rm.seats[seat].rematch = false
+		// Item 9: invalidate resume tokens immediately on leave.
+		rm.seats[seat].token = ""
+		rm.seats[seat].prevToken = ""
 		if rm.match != nil && !rm.match.Finished() {
 			outs, _ := rm.match.Apply(duel.Player(seat), duel.Event{Kind: duel.EvForfeit}, time.Now())
 			rm.emitOutsLocked(outs)
 			rm.broadcastStateLocked(hasResultOut(outs))
+		}
+		// Item 8: notify opponent that this player left (including after a match).
+		other := 1 - seat
+		if rm.seats[other].client != nil {
+			rm.seats[other].client.enqueue(proto.ServerMessage{
+				Type:   "peer",
+				Status: "left",
+			})
 		}
 		if rm.seats[0].client == nil && rm.seats[1].client == nil {
 			rm.closeLocked()

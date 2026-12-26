@@ -633,6 +633,52 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	}
 }
 
+func TestCastSeqMonotonicAcrossHardcoreRounds(t *testing.T) {
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+	m := duel.New(duel.ModeHardcore, 12, allLessons(), t0)
+	now := t0
+
+	// Round 1: P0 charges 100 energy and casts with CastSeq=1.
+	for i := 0; i < 5; i++ {
+		now = now.Add(300 * time.Millisecond)
+		r := currentRep(m, duel.P0)
+		_, _ = m.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r.Idx, RepID: r.ID, Keys: r.EffectivePar}, now)
+	}
+	if _, err := m.Apply(duel.P0, duel.Event{Kind: duel.EvCast, CastKind: deck.CurseFog, CastSeq: 1}, now); err != nil {
+		t.Fatalf("round 1 cast seq=1 err: %v", err)
+	}
+
+	// End round 1 by P1 self-KOing via Hardcore misses (13 misses * 8 = 104 HP).
+	for m.Round() == 1 {
+		now = now.Add(200 * time.Millisecond)
+		r := currentRep(m, duel.P1)
+		_, _ = m.Apply(duel.P1, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: r.Idx, RepID: r.ID, Keys: 10}, now)
+	}
+	if m.Round() != 2 {
+		t.Fatalf("expected round 2, got %d", m.Round())
+	}
+
+	// Round 2: P0 charges 100 energy again. Replaying CastSeq=1 MUST be ignored (energy stays 100).
+	for i := 0; i < 5; i++ {
+		now = now.Add(300 * time.Millisecond)
+		r := currentRep(m, duel.P0)
+		_, _ = m.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 2, Idx: r.Idx, RepID: r.ID, Keys: r.EffectivePar}, now)
+	}
+	if _, err := m.Apply(duel.P0, duel.Event{Kind: duel.EvCast, CastKind: deck.CurseFog, CastSeq: 1}, now); err != nil {
+		t.Fatalf("replayed cast seq=1 err: %v", err)
+	}
+	if e := m.Snapshot(duel.P0).You.Energy; e != 100 {
+		t.Fatalf("replayed cast seq=1 across rounds spent energy: got %d, want 100", e)
+	}
+	// CastSeq=2 succeeds!
+	if _, err := m.Apply(duel.P0, duel.Event{Kind: duel.EvCast, CastKind: deck.CurseSurge, CastSeq: 2}, now); err != nil {
+		t.Fatalf("round 2 cast seq=2 err: %v", err)
+	}
+	if e := m.Snapshot(duel.P0).You.Energy; e != 0 {
+		t.Fatalf("cast seq=2 should spend energy: got %d, want 0", e)
+	}
+}
+
 func FuzzMatchInvariants(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
 	f.Fuzz(func(t *testing.T, data []byte) {
