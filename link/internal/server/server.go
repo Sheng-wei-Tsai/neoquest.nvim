@@ -44,6 +44,7 @@ type Config struct {
 	ReadIdleTimeout    time.Duration
 	WriteTimeout       time.Duration
 	LogWriter          io.Writer
+	PeerAddrFunc       func(*http.Request) string // optional test hook for remote address
 }
 
 func (c *Config) withDefaults() Config {
@@ -118,10 +119,11 @@ type Server struct {
 }
 
 type clientConn struct {
-	srv     *Server
-	conn    *websocket.Conn
-	ip      string
-	sendCh  chan []byte
+	srv       *Server
+	conn      *websocket.Conn
+	ip        string
+	localHost bool
+	sendCh    chan []byte
 	closed  chan struct{}
 	closeMu sync.Once
 
@@ -174,7 +176,11 @@ func Start(cfg Config) (*Server, error) {
 	if ip == nil {
 		return nil, fmt.Errorf("bind address %q must be a literal IP address", host)
 	}
-	if !cfg.LAN && !IsLoopbackIP(host) {
+	if cfg.LAN {
+		if !proto.IsPrivateOrLoopbackIP(host) {
+			return nil, fmt.Errorf("--lan bind address %q must be a literal private or loopback IP", host)
+		}
+	} else if !IsLoopbackIP(host) {
 		return nil, errors.New("refusing to serve plaintext on a non-loopback address (bind loopback or use --lan)")
 	}
 
@@ -303,12 +309,42 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
+func isSameMachinePeer(remoteAddr string, localAddr net.Addr) bool {
+	rHost, _, err := net.SplitHostPort(remoteAddr)
+	if err != nil {
+		rHost = remoteAddr
+	}
+	rIP := net.ParseIP(strings.Trim(rHost, "[]"))
+	if rIP == nil {
+		return false
+	}
+	if rIP.IsLoopback() {
+		return true
+	}
+	if localAddr == nil {
+		return false
+	}
+	lHost, _, err := net.SplitHostPort(localAddr.String())
+	if err != nil {
+		lHost = localAddr.String()
+	}
+	lIP := net.ParseIP(strings.Trim(lHost, "[]"))
+	return lIP != nil && rIP.Equal(lIP)
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	// Hard requirement: refuse any upgrade request carrying an Origin header.
 	if r.Header.Get("Origin") != "" {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
+
+	rawRemote := r.RemoteAddr
+	if s.cfg.PeerAddrFunc != nil {
+		rawRemote = s.cfg.PeerAddrFunc(r)
+	}
+	localAddr, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	sameMachine := isSameMachinePeer(rawRemote, localAddr)
 
 	ip := s.clientIP(r)
 	s.mu.Lock()
@@ -340,12 +376,13 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn.SetReadLimit(s.cfg.MaxMessageBytes)
 
 	c := &clientConn{
-		srv:    s,
-		conn:   conn,
-		ip:     ip,
-		sendCh: make(chan []byte, 32),
-		closed: make(chan struct{}),
-		seat:   -1,
+		srv:       s,
+		conn:      conn,
+		ip:        ip,
+		localHost: sameMachine,
+		sendCh:    make(chan []byte, 32),
+		closed:    make(chan struct{}),
+		seat:      -1,
 	}
 
 	s.wg.Add(1)
@@ -634,6 +671,10 @@ func (s *Server) allowJoinAttempt(ip string) bool {
 }
 
 func (s *Server) handleCreate(c *clientConn, mode duel.Mode) {
+	if s.cfg.LAN && !c.localHost {
+		c.sendErr("forbidden", "only the host machine can create a room on a LAN server")
+		return
+	}
 	s.mu.Lock()
 	if len(s.rooms) >= s.cfg.MaxRooms {
 		s.mu.Unlock()

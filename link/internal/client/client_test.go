@@ -32,7 +32,6 @@ import (
 func TestURLPolicyLoopbackPrivatePublicAndLookalikes(t *testing.T) {
 	allowed := []string{
 		"ws://127.0.0.1:8787/v1/duel",
-		"ws://localhost:8787/v1/duel",
 		"ws://[::1]:8787/v1/duel",
 		"wss://127.0.0.1:8787/v1/duel",
 		"wss://[::1]:8787/v1/duel",
@@ -47,6 +46,7 @@ func TestURLPolicyLoopbackPrivatePublicAndLookalikes(t *testing.T) {
 	}
 
 	rejected := []string{
+		"ws://localhost:8787/v1/duel",
 		"ws://duel.example.com/v1/duel",
 		"ws://192.168.1.5:8787/v1/duel",
 		"ws://10.0.0.1:8787/v1/duel",

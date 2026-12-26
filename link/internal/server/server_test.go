@@ -359,6 +359,12 @@ func TestLANRequiresTLS13AndNonLoopbackRefusesPlaintext(t *testing.T) {
 	if _, err := server.Start(server.Config{Addr: "localhost:0", LAN: true}); err == nil {
 		t.Fatalf("expected hostname localhost LAN bind to fail")
 	}
+	// Item 11: --lan must refuse unspecified or public bind addresses.
+	for _, badLAN := range []string{"0.0.0.0:0", "[::]:0", "8.8.8.8:0", "203.0.113.10:0"} {
+		if _, err := server.Start(server.Config{Addr: badLAN, LAN: true}); err == nil {
+			t.Fatalf("expected --lan bind %q to be refused", badLAN)
+		}
+	}
 	// Literal loopback IP with BehindTLSProxy=true is allowed (proxy on same machine).
 	srvProxy, err := server.Start(server.Config{Addr: "127.0.0.1:0", BehindTLSProxy: true})
 	if err != nil {
