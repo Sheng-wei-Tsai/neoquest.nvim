@@ -2048,3 +2048,45 @@ do
   reset_save(store)
   print('PASS Beta Part 1 Items 2 & 3: recovery coach + alone/with-help + goal-only + save compat')
 end
+
+-- =========================================================================
+-- Beta Part 1 Item 4: Lesson 1.5 mixes keys & Boss Phase 3 varies
+-- =========================================================================
+do
+  local drills = require('neoquest.arcade.drills')
+
+  local mixed_1_5 = 0
+  for n = 1, 10 do
+    local rep = drills.rep('1.5', n, 42)
+    local seen = {}
+    local distinct = 0
+    for i = 1, #rep.solution do
+      local ch = rep.solution:sub(i, i)
+      if not seen[ch] then
+        seen[ch] = true
+        distinct = distinct + 1
+      end
+    end
+    if distinct >= 2 then mixed_1_5 = mixed_1_5 + 1 end
+    assert(rep.par <= 5, 'Item 4: 1.5 rep ' .. n .. ' par too high for beginner: ' .. rep.par)
+  end
+  assert(mixed_1_5 >= 4, 'Item 4: Lesson 1.5 must mix keys in at least 4 of 10 reps, got ' .. mixed_1_5)
+
+  local p3_moves = {}
+  local p3_move_count = 0
+  local p3_multi = 0
+  for n = 1, 8 do
+    local rep = drills.rep('boss1.3', n, 42)
+    local move = rep.solution:match('^(.-)i') or ''
+    if not p3_moves[move] then
+      p3_moves[move] = true
+      p3_move_count = p3_move_count + 1
+    end
+    if #move >= 2 then p3_multi = p3_multi + 1 end
+    assert(rep.par <= 8, 'Item 4: boss1.3 rep ' .. n .. ' par too high for beginner: ' .. rep.par)
+  end
+  assert(p3_move_count >= 3 and p3_multi >= 2,
+    string.format('Item 4: Boss Phase 3 must vary with multi-key moves (got %d distinct, %d multi)', p3_move_count, p3_multi))
+
+  print('PASS Beta Part 1 Item 4: Lesson 1.5 mixed keys + Boss Phase 3 variety')
+end
