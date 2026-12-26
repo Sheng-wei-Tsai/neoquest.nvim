@@ -535,6 +535,104 @@ func TestDisconnectGraceResumeThirdDisconnectAndBothVoid(t *testing.T) {
 	}
 }
 
+func TestBothDisconnectedPerPlayerDeadline(t *testing.T) {
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+
+	// P0 disconnects at t=0, P1 disconnects at t=5s.
+	// At t=16s, P0 is past their 15s limit (16s), while P1 is at 11s.
+	// P0 trying to reconnect at t=16s MUST NOT be allowed to continue.
+	// Then when P1 reconnects at t=18s (13s < 15s), P1 wins!
+	m := duel.New(duel.ModeNormal, 8, allLessons(), t0)
+	_, _ = m.Apply(duel.P0, duel.Event{Kind: duel.EvDisconnect}, t0)
+	_, _ = m.Apply(duel.P1, duel.Event{Kind: duel.EvDisconnect}, t0.Add(5*time.Second))
+
+	// P0 tries to return after their own 15s limit
+	_, _ = m.Apply(duel.P0, duel.Event{Kind: duel.EvReconnect}, t0.Add(16*time.Second))
+	// P1 returns within their own 15s limit (13s elapsed)
+	_, _ = m.Apply(duel.P1, duel.Event{Kind: duel.EvReconnect}, t0.Add(18*time.Second))
+
+	if !m.Finished() || m.Winner() != duel.WinnerP1 || m.EndReason() != "disconnect" {
+		t.Fatalf("expected P1 win after P0 exceeded 15s and P1 returned in time, got finished=%v winner=%v reason=%q",
+			m.Finished(), m.Winner(), m.EndReason())
+	}
+
+	// Same setup, but P1 never returns -> at t=21s both are past 15s -> void!
+	m2 := duel.New(duel.ModeNormal, 8, allLessons(), t0)
+	_, _ = m2.Apply(duel.P0, duel.Event{Kind: duel.EvDisconnect}, t0)
+	_, _ = m2.Apply(duel.P1, duel.Event{Kind: duel.EvDisconnect}, t0.Add(5*time.Second))
+	_, _ = m2.Apply(duel.P0, duel.Event{Kind: duel.EvReconnect}, t0.Add(16*time.Second))
+	m2.Tick(t0.Add(21 * time.Second))
+	if !m2.Finished() || m2.Winner() != duel.WinnerVoid || m2.EndReason() != "void" {
+		t.Fatalf("expected void when both exceed 15s even after late P0 reconnect attempt, got finished=%v winner=%v reason=%q",
+			m2.Finished(), m2.Winner(), m2.EndReason())
+	}
+}
+
+func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing.T) {
+	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
+
+	// 1. Sudden Death multiplies miss HP damage rounded half up (Normal 5 -> 8 at 90s, 10 at 105s, 13 at 120s; Hardcore 8 -> 12 at 90s).
+	mn := duel.New(duel.ModeNormal, 1, allLessons(), t0)
+	rn := currentRep(mn, duel.P0)
+	// Burn 3 shields before Sudden Death
+	for i := 1; i <= 3; i++ {
+		_, _ = mn.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rn.Idx, RepID: rn.ID, Keys: 10}, t0.Add(time.Duration(i)*time.Second))
+	}
+	// Miss at 90s (1.5x): 5*1.5 = 7.5 -> 8 HP lost (100 -> 92)
+	_, _ = mn.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rn.Idx, RepID: rn.ID, Keys: 10}, t0.Add(90*time.Second))
+	if hp := mn.Snapshot(duel.P0).You.HP; hp != 92 {
+		t.Fatalf("Normal miss at 90s SD: HP=%d, want 92 (-8)", hp)
+	}
+	// Hardcore miss at 90s (1.5x): 8*1.5 = 12 HP lost (100 -> 88)
+	mh := duel.New(duel.ModeHardcore, 1, allLessons(), t0)
+	rh := currentRep(mh, duel.P0)
+	_, _ = mh.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rh.Idx, RepID: rh.ID, Keys: 10}, t0.Add(90*time.Second))
+	if hp := mh.Snapshot(duel.P0).You.HP; hp != 88 {
+		t.Fatalf("Hardcore miss at 90s SD: HP=%d, want 88 (-12)", hp)
+	}
+
+	// 2. Miss keys are counted in tie-break: P0 misses once (shield absorbs, 12 keys spent), P1 never misses; both drain to 0 in SD -> P1 wins on fewer keys!
+	mk := duel.New(duel.ModeNormal, 1, allLessons(), t0)
+	rk := currentRep(mk, duel.P0)
+	_, _ = mk.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rk.Idx, RepID: rk.ID, Keys: 12}, t0.Add(time.Second))
+	now := t0.Add(time.Second)
+	for i := 0; i < 60 && !mk.Finished(); i++ {
+		now = now.Add(5 * time.Second)
+		mk.Tick(now)
+	}
+	if !mk.Finished() || mk.Winner() != duel.WinnerP1 {
+		t.Fatalf("expected P1 win on fewer keys after P0 spent 12 miss keys, got finished=%v winner=%v", mk.Finished(), mk.Winner())
+	}
+
+	// 3. Only landed damage counts (cancelled damage is NOT counted in stats/tie-break).
+	mc := duel.New(duel.ModeNormal, 5, allLessons(), t0)
+	now = t0
+	// P0 does 2 crits (16 landed on P1)
+	for i := 0; i < 2; i++ {
+		now = now.Add(300 * time.Millisecond)
+		r := currentRep(mc, duel.P0)
+		_, _ = mc.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r.Idx, RepID: r.ID, Keys: r.EffectivePar}, now)
+	}
+	now = now.Add(2 * time.Second)
+	mc.Tick(now)
+	// P1 sends 8 dmg (in-flight), P0 at combo 3 deals 10 -> cancels all 8 of P1's hit and sends 2 to P1!
+	now = now.Add(300 * time.Millisecond)
+	r1 := currentRep(mc, duel.P1)
+	_, _ = mc.Apply(duel.P1, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r1.Idx, RepID: r1.ID, Keys: r1.EffectivePar}, now)
+	now = now.Add(300 * time.Millisecond)
+	r0 := currentRep(mc, duel.P0)
+	_, _ = mc.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r0.Idx, RepID: r0.ID, Keys: r0.EffectivePar}, now)
+	now = now.Add(2 * time.Second)
+	mc.Tick(now)
+	st := mc.Stats()
+	if st.P1Damage != 0 {
+		t.Fatalf("P1 cancelled attack should count 0 landed damage, got %d", st.P1Damage)
+	}
+	if st.P0Damage != 18 {
+		t.Fatalf("P0 landed damage should be 16+2=18 (excluding cancelled 8), got %d", st.P0Damage)
+	}
+}
+
 func FuzzMatchInvariants(f *testing.F) {
 	f.Add([]byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12})
 	f.Fuzz(func(t *testing.T, data []byte) {

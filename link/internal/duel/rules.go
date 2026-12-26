@@ -64,6 +64,17 @@ func SuddenDeathDrain(roundElapsed time.Duration) int {
 	return SuddenDeathBaseDrain + step*SuddenDeathStepDrain
 }
 
+// SuddenDeathScale multiplies damage during Sudden Death (1.5x at 90s, +0.5x per 15s),
+// rounded half up.
+func SuddenDeathScale(dmg int, roundElapsed time.Duration) int {
+	if roundElapsed < SuddenDeathStart {
+		return dmg
+	}
+	step := int((roundElapsed - SuddenDeathStart) / SuddenDeathStep)
+	num := 3 + step
+	return (dmg*num + 1) / 2
+}
+
 // CalcDamage computes the damage of a single solve according to the spec rules.
 // surge disables the tier bonus ("解開沒有等級加成").
 func CalcDamage(tier int, isCrit bool, combo int, attackerHP int, surge bool, roundElapsed time.Duration) int {
@@ -88,11 +99,5 @@ func CalcDamage(tier int, isCrit bool, combo int, attackerHP int, surge bool, ro
 	if isCrit && attackerHP <= ComebackHPThreshold {
 		dmg *= ComebackCritMult
 	}
-	if roundElapsed >= SuddenDeathStart {
-		step := int((roundElapsed - SuddenDeathStart) / SuddenDeathStep)
-		// Multiplier is (3 + step) / 2, rounded half up.
-		num := 3 + step
-		dmg = (dmg*num + 1) / 2
-	}
-	return dmg
+	return SuddenDeathScale(dmg, roundElapsed)
 }
