@@ -1745,7 +1745,10 @@ end
 
 function M.debug_ui_win_config()
   if not active or not active.ui_win or not api.nvim_win_is_valid(active.ui_win) then return nil end
-  return api.nvim_win_get_config(active.ui_win)
+  local cfg = api.nvim_win_get_config(active.ui_win)
+  if type(cfg.row) == 'table' then cfg.row = cfg.row[false] or cfg.row[1] end
+  if type(cfg.col) == 'table' then cfg.col = cfg.col[false] or cfg.col[1] end
+  return cfg
 end
 
 function M.debug_state()
