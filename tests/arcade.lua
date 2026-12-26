@@ -957,6 +957,67 @@ do
     feed('Q')
   end
 
+  -- 4b) Playtest: a stray edit on another line is named, and u recovers the rep
+  do
+    local function screen()
+      local out = {}
+      for _, b in ipairs(api.nvim_list_bufs()) do
+        if api.nvim_buf_is_loaded(b) then
+          vim.list_extend(out, api.nvim_buf_get_lines(b, 0, -1, false))
+        end
+      end
+      return table.concat(out, '\n')
+    end
+    local function settle() vim.wait(40, function() return false end, 10) end
+
+    reset_save(store)
+    arena.play('1.3', { seed = 5 })
+    local rep = arena.current_rep()
+    local target = rep.mark[1]
+    local stray = target == 1 and 2 or 1
+    assert(not screen():find('changed by mistake', 1, true), 'warning shown before any mistake')
+    api.nvim_win_set_cursor(0, { stray, 0 })
+    feed('iz<Esc>')
+    settle()
+    assert(screen():find('Line ' .. stray .. ' changed by mistake. Press u to undo.', 1, true),
+      'stray edit must name the changed line:\n' .. screen())
+    feed('u')
+    settle()
+    assert(not screen():find('changed by mistake', 1, true), 'warning must clear after u')
+    api.nvim_win_set_cursor(0, rep.cursor)
+    feed(rep.solution)
+    settle()
+    assert(arena.debug_state().rep_index == 2, 'rep must be solvable after undoing the stray edit')
+    feed('Q')
+
+    -- Movement rep: x damages the text, u repairs it
+    reset_save(store)
+    arena.play('1.1', { seed = 42 })
+    feed('x')
+    settle()
+    assert(screen():find('changed by mistake. Press u to undo.', 1, true), 'x in a movement rep must be explained')
+    feed('Q')
+  end
+
+  -- 4c) Playtest: a weak-spot drill trains the skill but never touches the lesson's records
+  do
+    reset_save(store)
+    store.save_round({ lesson = '1.4', ms = 9000, keys = 30, crits = 1, kills = 1, day = '2026-02-10' })
+    local before = store.load()
+    arena.play('skill:b', { seed = 42 })
+    for _ = 1, 10 do
+      feed(arena.current_rep().solution)
+      vim.wait(20, function() return false end, 5)
+    end
+    feed('<CR>')
+    if arena.is_open() then feed('Q') end
+    local after = store.load()
+    assert(vim.deep_equal(before.lessons, after.lessons), 'drill changed lesson records: ' .. vim.inspect(after.lessons))
+    assert(#after.skills.b == 10 and after.xp > before.xp, 'drill must still record skill samples and XP')
+    assert(store.total_seconds(after) >= store.total_seconds(before), 'drill time must not be lost')
+    assert(after.drill_ms > 0, 'drill time must count towards total time')
+  end
+
   -- 5) Resize to 60x20 mid-round and back to 100x30: round survives
   do
     reset_save(store)
