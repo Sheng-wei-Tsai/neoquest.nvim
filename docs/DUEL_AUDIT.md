@@ -27,7 +27,10 @@ All screenshots below are captured from real matches against `neoquest-link serv
 - `spell-surge.png`
 - `after-reconnect.png`
 - `sudden-death.png`
-- `result.png` (practice match against the skill 5 bot, lost by KO)
+- `vs-bot-96x28.png` (bot level 2, current 150 HP rules)
+- `result.png` (win against bot level 2, current 150 HP rules)
+
+The other screenshots predate the HP change from 100 to 150.
 
 ## Notes & Limitations
 
