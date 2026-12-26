@@ -423,8 +423,9 @@ local function close_ui_win(s)
 end
 
 local function clear_cmdline()
+  -- The full redraw is what wipes input() text; an empty echo alone leaves it on screen.
+  pcall(vim.cmd, 'redraw!')
   pcall(api.nvim_echo, { { '' } }, false, {})
-  pcall(vim.cmd, 'redraw')
 end
 
 local function focus_ui_buf(s, keymaps_fn)
@@ -677,6 +678,7 @@ start_practice_bot = function(s, skill)
   stop_helper(s)
   stop_managed_procs(s)
   s.is_practice = true
+  s.ready_sent = false
   s.practice_skill = skill
   s.lan_invite = nil
   s.screen = 'connecting'
@@ -1634,6 +1636,11 @@ function M.open(opts)
     end
   end
 
+  local on_exit = opts.on_exit
+  if not on_exit and vim.g.neoquest_standalone and not opts.no_standalone_quit then
+    on_exit = function() require('neoquest.arcade.home').open({ instant = true }) end
+  end
+
   session.enter()
 
   local loaded_deck, deck_err = M.load_deck(opts.deck_path)
@@ -1649,7 +1656,7 @@ function M.open(opts)
     ascii = (gfx_mode == 'ascii'),
     colour = colour,
     motion = st.settings.motion ~= false,
-    on_exit = opts.on_exit,
+    on_exit = on_exit,
     no_standalone_quit = opts.no_standalone_quit == true,
     orig_win = api.nvim_get_current_win(),
     orig_buf = api.nvim_get_current_buf(),

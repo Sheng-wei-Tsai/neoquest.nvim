@@ -612,6 +612,14 @@ if fn.executable(real_bin) == 1 then
   assert_eq((st_after.duel and st_after.duel.played) or 0, played_before, 'practice did not add to duel record')
   assert_eq(st_after.xp or 0, xp_before, 'practice did not award duel XP')
 
+  -- One key starts the next practice match; it must not wait in the room.
+  feed('r')
+  wait_for(function() return duel.debug_state().screen == 'match' end, 8000, 'practice rematch started')
+  srv_pid_bot = duel.debug_state().local_srv_pid
+  feed('Q')
+  feed('Q')
+  wait_for(function() return duel.debug_state().screen == 'result' end, 3000, 'second practice result')
+
   feed('l')
   wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'back to lobby from practice')
   wait_for(function() return not pid_alive(srv_pid_bot) end, 2000, 'practice server stopped on return to lobby')
@@ -656,6 +664,23 @@ if fn.executable(real_bin) == 1 then
   print('PASS Test 7 (Item 6): Practice vs Bot, Host on Wi-Fi, and SIGKILL orphan-free cleanup')
 else
   print('SKIP Test 7: link/neoquest-link not built yet')
+end
+
+-- Test 8: started as `neoquest duel`, "Return Home" opens the dashboard, not an empty editor.
+do
+  local home = require('neoquest.arcade.home')
+  local real_open, opened = home.open, 0
+  home.open = function() opened = opened + 1 end
+  vim.g.neoquest_standalone = true
+  duel.open({ nick = 'HomeTest', prompt_nick = false })
+  feed('q')
+  assert_eq(opened, 1, 'standalone duel returns to the dashboard')
+  vim.g.neoquest_standalone = nil
+  duel.open({ nick = 'HomeTest', prompt_nick = false })
+  feed('q')
+  assert_eq(opened, 1, 'inside the user\'s own Neovim, duel only closes')
+  home.open = real_open
+  print('PASS Test 8: Return Home')
 end
 
 fn.delete(tmpdir, 'rf')
