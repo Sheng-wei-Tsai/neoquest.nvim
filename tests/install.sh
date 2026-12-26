@@ -640,3 +640,22 @@ env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR
 env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" uninstall >/dev/null 2>&1
 [ ! -e "$H17C/.local/bin/neoquest" ] || fail "Test 17c: uninstall did not remove launcher symlink"
 printf 'PASS Test 17: Duel helper optional install (unpinned, bad checksum fallback, valid file://, update, uninstall)\n'
+
+# -------------------------------------------------------------------------
+# Test 18 (Item 4): neoquest serve --lan propagates failure exit code; duel --server without value exits 2
+# -------------------------------------------------------------------------
+FAIL_LINK18="$TEST_ROOT/fail-link"
+cat > "$FAIL_LINK18" <<'EOF'
+#!/bin/sh
+echo "bad flag" >&2
+exit 2
+EOF
+chmod +x "$FAIL_LINK18"
+if env NEOQUEST_LINK_BIN="$FAIL_LINK18" "$REPO_ROOT/scripts/neoquest" serve --lan --bogus >/dev/null 2>&1; then
+  fail "Test 18a: neoquest serve --lan exited 0 when helper failed"
+fi
+RC18B=0
+OUT18B=$("$REPO_ROOT/scripts/neoquest" duel --server 2>&1) || RC18B=$?
+[ "$RC18B" -eq 2 ] || fail "Test 18b: neoquest duel --server without value exited $RC18B, want 2"
+printf '%s' "$OUT18B" | grep -q 'Usage:' || fail "Test 18b: neoquest duel --server without value did not print usage"
+printf 'PASS Test 18 (Item 4): serve --lan returns real exit code and duel --server requires value\n'

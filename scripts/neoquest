@@ -167,8 +167,25 @@ case "$CMD" in
       if [ "$_sa" = "--lan" ]; then SERVE_LAN=1; fi
     done
     if [ "$SERVE_LAN" -eq 1 ]; then
-      # Print the invite and exact friend command as soon as the server emits it.
-      "$LINK_BIN" serve "$@" | while IFS= read -r _line; do
+      # Use a FIFO instead of a pipe so we return the real exit status of neoquest-link
+      # and forward SIGINT/SIGTERM cleanly to stop the server.
+      _fifo_dir=$(mktemp -d)
+      _fifo="$_fifo_dir/out"
+      mkfifo "$_fifo"
+      _srv_pid=""
+      # shellcheck disable=SC2329
+      cleanup_serve() {
+        if [ -n "$_srv_pid" ] && kill -0 "$_srv_pid" 2>/dev/null; then
+          kill -TERM "$_srv_pid" 2>/dev/null || true
+          wait "$_srv_pid" 2>/dev/null || true
+        fi
+        rm -rf "$_fifo_dir"
+      }
+      trap 'cleanup_serve; exit 130' INT
+      trap 'cleanup_serve; exit 143' TERM
+      "$LINK_BIN" serve "$@" >"$_fifo" &
+      _srv_pid=$!
+      while IFS= read -r _line; do
         printf '%s\n' "$_line"
         case "$_line" in
           "invite: "*)
@@ -176,8 +193,11 @@ case "$CMD" in
             printf 'Friend command: neoquest duel %s\n' "$_inv"
             ;;
         esac
-      done
-      exit 0
+      done <"$_fifo"
+      _rc=0
+      wait "$_srv_pid" || _rc=$?
+      rm -rf "$_fifo_dir"
+      exit "$_rc"
     fi
     exec "$LINK_BIN" serve "$@"
     ;;
@@ -187,7 +207,11 @@ case "$CMD" in
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --server)
-          DUEL_SERVER="${2:-}"
+          if [ "$#" -lt 2 ] || [ -z "${2:-}" ]; then
+            usage >&2
+            exit 2
+          fi
+          DUEL_SERVER="$2"
           shift 2
           ;;
         -h|--help)
