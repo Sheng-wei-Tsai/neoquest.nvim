@@ -141,12 +141,13 @@ type clientConn struct {
 }
 
 type seatSlot struct {
-	client  *clientConn
-	name    string
-	cleared []string
-	token   string
-	ready   bool
-	rematch bool
+	client    *clientConn
+	name      string
+	cleared   []string
+	token     string
+	prevToken string
+	ready     bool
+	rematch   bool
 }
 
 type room struct {
@@ -155,15 +156,16 @@ type room struct {
 	mode    duel.Mode
 	lessons []string
 
-	mu          sync.Mutex
-	seats       [2]seatSlot
-	pending     *clientConn
-	createdAt   time.Time
-	lastActive  time.Time
-	emptySince  time.Time
-	inCountdown bool
+	mu                 sync.Mutex
+	seats              [2]seatSlot
+	pending            *clientConn
+	createdAt          time.Time
+	lastActive         time.Time
+	emptySince         time.Time
+	inCountdown        bool
 	match              *duel.Match
 	matchID            string
+	lastMatchEnd       [2]*proto.ServerMessage
 	seq                int
 	lastStateBroadcast time.Time
 	closed             bool
@@ -581,7 +583,15 @@ func (c *clientConn) handleMessage(msg proto.ClientMessage) {
 		return
 	}
 
+	// Any post-hello message on a resumed seat confirms receipt of the rotated token,
+	// immediately invalidating prevToken.
+	if rm != nil && seat >= 0 {
+		rm.confirmToken(seat, c)
+	}
+
 	switch msg.Type {
+	case "ack":
+		return
 	case "create":
 		if rm != nil {
 			c.sendErr("in_room", "already in a room")
@@ -853,11 +863,19 @@ func (s *Server) handleResume(c *clientConn, token string) {
 			continue
 		}
 		matchedSeat := -1
+		matchedPrev := false
 		for seat := 0; seat < 2; seat++ {
 			if rm.seats[seat].token != "" &&
 				len(rm.seats[seat].token) == len(tokBytes) &&
 				subtle.ConstantTimeCompare([]byte(rm.seats[seat].token), tokBytes) == 1 {
 				matchedSeat = seat
+				break
+			}
+			if rm.seats[seat].prevToken != "" &&
+				len(rm.seats[seat].prevToken) == len(tokBytes) &&
+				subtle.ConstantTimeCompare([]byte(rm.seats[seat].prevToken), tokBytes) == 1 {
+				matchedSeat = seat
+				matchedPrev = true
 				break
 			}
 		}
@@ -866,8 +884,12 @@ func (s *Server) handleResume(c *clientConn, token string) {
 			continue
 		}
 
-		// Rotate token immediately so the old token cannot be reused.
+		// Rotate token while keeping prevToken valid until the client confirms receipt
+		// (via `ack` or its first message on the new connection).
 		newToken := randomToken()
+		if !matchedPrev {
+			rm.seats[matchedSeat].prevToken = rm.seats[matchedSeat].token
+		}
 		rm.seats[matchedSeat].token = newToken
 		oldClient := rm.seats[matchedSeat].client
 		rm.seats[matchedSeat].client = c
@@ -908,6 +930,9 @@ func (s *Server) handleResume(c *clientConn, token string) {
 			rm.sendDealLocked(matchedSeat, st.CurrentRep)
 			rm.sendDealLocked(matchedSeat, st.NextRep)
 			rm.sendStateToLocked(matchedSeat)
+		} else if rm.match != nil && rm.match.Finished() && rm.lastMatchEnd[matchedSeat] != nil {
+			// Item 6: resend match_end with the same match_id when returning after match end.
+			c.enqueue(*rm.lastMatchEnd[matchedSeat])
 		}
 
 		rm.mu.Unlock()
@@ -915,6 +940,14 @@ func (s *Server) handleResume(c *clientConn, token string) {
 	}
 
 	c.sendErr("invalid_token", "invalid resume token")
+}
+
+func (rm *room) confirmToken(seat int, c *clientConn) {
+	rm.mu.Lock()
+	if !rm.closed && seat >= 0 && seat < 2 && rm.seats[seat].client == c && rm.seats[seat].prevToken != "" {
+		rm.seats[seat].prevToken = ""
+	}
+	rm.mu.Unlock()
 }
 
 func (rm *room) handleAccept(yes bool) {
@@ -997,6 +1030,13 @@ func (rm *room) handleRematch(seat int) {
 	if rm.closed || rm.match == nil || !rm.match.Finished() || rm.inCountdown {
 		return
 	}
+	// Item 5: do not allow rematch when a seat is empty.
+	if rm.seats[0].client == nil || rm.seats[1].client == nil {
+		if rm.seats[seat].client != nil {
+			rm.seats[seat].client.sendErr("not_ready", "opponent is not connected")
+		}
+		return
+	}
 	rm.seats[seat].rematch = true
 	rm.lastActive = time.Now()
 	if rm.seats[0].rematch && rm.seats[1].rematch {
@@ -1039,9 +1079,17 @@ func (rm *room) startCountdownLocked() {
 		rm.inCountdown = false
 		seed := randomUint64()
 		rm.matchID = randomToken()
-		rm.seq = 0
-		rm.match = duel.New(rm.mode, seed, rm.lessons, time.Now())
+		rm.lastMatchEnd = [2]*proto.ServerMessage{}
+		now := time.Now()
+		rm.match = duel.New(rm.mode, seed, rm.lessons, now)
 		rm.emitOutsLocked(rm.match.InitialDeals())
+		// Item 5: treat any seat absent at match start as disconnected immediately.
+		for i := 0; i < 2; i++ {
+			if rm.seats[i].client == nil {
+				outs, _ := rm.match.Apply(duel.Player(i), duel.Event{Kind: duel.EvDisconnect}, now)
+				rm.emitOutsLocked(outs)
+			}
+		}
 		rm.broadcastStateLocked(true)
 		stopCh := make(chan struct{})
 		rm.stopTick = stopCh
@@ -1105,6 +1153,8 @@ func (rm *room) handleSeatDisconnect(seat int, c *clientConn) {
 		return
 	}
 	rm.seats[seat].client = nil
+	rm.seats[seat].ready = false
+	rm.seats[seat].rematch = false
 	rm.lastActive = time.Now()
 
 	if rm.match != nil && !rm.match.Finished() {
@@ -1250,14 +1300,17 @@ func (rm *room) emitOutsLocked(outs []duel.Out) {
 		case duel.OutMatchEnd:
 			rm.srv.logf("match finished")
 			for i := 0; i < 2; i++ {
+				endMsg := proto.ServerMessage{
+					Type:    "match_end",
+					Result:  winnerLabel(o.Winner, i),
+					Reason:  o.Reason,
+					Stats:   statsForSeat(o.Stats, i),
+					MatchID: rm.matchID,
+				}
+				cp := endMsg
+				rm.lastMatchEnd[i] = &cp
 				if rm.seats[i].client != nil {
-					rm.seats[i].client.enqueue(proto.ServerMessage{
-						Type:    "match_end",
-						Result:  winnerLabel(o.Winner, i),
-						Reason:  o.Reason,
-						Stats:   statsForSeat(o.Stats, i),
-						MatchID: rm.matchID,
-					})
+					rm.seats[i].client.enqueue(endMsg)
 				}
 			}
 			if rm.stopTick != nil {
