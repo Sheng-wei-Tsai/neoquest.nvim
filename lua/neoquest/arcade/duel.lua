@@ -1,0 +1,1420 @@
+-- NeoQuest Duel: Lobby, Match, and Result screens in Neovim.
+-- All game rules (HP, energy, damage, time, results) come strictly from the server.
+-- Every byte from the helper is treated as untrusted data.
+local M = {}
+if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
+
+local api = vim.api
+local fn = vim.fn
+local uv = vim.uv or vim.loop
+
+local canvas = require('neoquest.arcade.canvas')
+local editbox = require('neoquest.arcade.editbox')
+local link = require('neoquest.arcade.link')
+local session = require('neoquest.arcade.session')
+local store = require('neoquest.arcade.store')
+
+local BG_NS = api.nvim_create_namespace('neoquest_duel_bg')
+local ROOM_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+
+local active = nil
+local cached_deck = nil
+
+local ERROR_MESSAGES = {
+  version = 'Protocol version mismatch. Please update NeoQuest to play Duel.',
+  rejected = 'The host declined your join request.',
+  not_found = 'Room not found or expired.',
+  room_full = 'That room is already full.',
+  rate_limit = 'Too many requests. Please wait a moment and try again.',
+  invalid_token = 'Session expired and could not be resumed.',
+  server_full = 'Server is full right now. Please try again later.',
+  forbidden = 'Only the host machine can create a room on a LAN server.',
+  protocol_violation = 'Connection closed: received invalid data from server.',
+  missing = 'Duel helper (neoquest-link) not found. Build it with `make link` or install a release with Duel.',
+  crashed = 'Connection helper stopped unexpectedly.',
+  offline = 'Lost connection to the Duel server.',
+  invalid_target = 'Invalid server URL or invite code.',
+  unknown_rep = 'Connection closed: server sent an unknown exercise ID.',
+}
+
+local function plugin_root()
+  if vim.env.NEOQUEST_ROOT and vim.env.NEOQUEST_ROOT ~= '' then
+    return vim.env.NEOQUEST_ROOT
+  end
+  local src = debug.getinfo(1, 'S').source
+  if type(src) == 'string' and src:sub(1, 1) == '@' then
+    return fn.fnamemodify(src:sub(2), ':h:h:h:h')
+  end
+  return fn.getcwd()
+end
+
+function M.load_deck()
+  if cached_deck then return cached_deck end
+  local path = plugin_root() .. '/link/internal/deck/deck.json'
+  local f = io.open(path, 'rb')
+  if not f then
+    error('NeoQuest Duel: local deck.json not found at ' .. path)
+  end
+  local raw = f:read('*a')
+  f:close()
+  local ok, arr = pcall(vim.json.decode, raw)
+  if not ok or type(arr) ~= 'table' then
+    error('NeoQuest Duel: invalid local deck.json')
+  end
+  local map = {}
+  for i = 1, #arr do
+    local r = arr[i]
+    if type(r) == 'table' and type(r.id) == 'string' then
+      map[r.id] = r
+    end
+  end
+  cached_deck = map
+  return cached_deck
+end
+
+local function sanitize_text(s, max_len)
+  if type(s) ~= 'string' then return '' end
+  local clean = s:gsub('[%z\1-\31\127]', '')
+  if max_len and #clean > max_len then
+    clean = clean:sub(1, max_len)
+  end
+  return clean
+end
+
+function M.valid_nickname(s)
+  if type(s) ~= 'string' or #s < 1 or #s > 16 then return false end
+  if not s:match('^[A-Za-z0-9 _%-]+$') then return false end
+  if not s:match('%S') then return false end
+  return true
+end
+
+function M.normalize_code(s)
+  if type(s) ~= 'string' then return nil end
+  local u = s:upper():gsub('%s+', '')
+  if #u ~= 6 then return nil end
+  for i = 1, 6 do
+    local ch = u:sub(i, i)
+    if not ROOM_ALPHA:find(ch, 1, true) then return nil end
+  end
+  return u
+end
+
+local function space_code(code)
+  if type(code) ~= 'string' or #code == 0 then return '' end
+  local parts = {}
+  for i = 1, #code do
+    parts[i] = code:sub(i, i)
+  end
+  return table.concat(parts, ' ')
+end
+
+local function setup_highlights(colour)
+  if colour == false then
+    local mono = {
+      NeoQuestArcadeBorder = {},
+      NeoQuestArcadeTitle = { bold = true },
+      NeoQuestArcadeAccent = { bold = true },
+      NeoQuestArcadeGood = { bold = true },
+      NeoQuestArcadeWarn = { bold = true, underline = true },
+      NeoQuestArcadeErr = { bold = true, reverse = true },
+      NeoQuestArcadeDim = {},
+      NeoQuestArcadeCrit = { bold = true, reverse = true },
+      NeoQuestArcadeCritBanner = { bold = true, reverse = true },
+      NeoQuestArcadePhaseBanner = { bold = true, reverse = true },
+      NeoQuestArcadeTarget = { bold = true, reverse = true },
+      NeoQuestArcadeKey = { bold = true, underline = true },
+    }
+    for k, v in pairs(mono) do api.nvim_set_hl(0, k, v) end
+    return
+  end
+  local defs = {
+    NeoQuestArcadeBorder = { fg = '#5c6a72', ctermfg = 244 },
+    NeoQuestArcadeTitle = { fg = '#7aa2f7', ctermfg = 111, bold = true },
+    NeoQuestArcadeAccent = { fg = '#bb9af7', ctermfg = 177, bold = true },
+    NeoQuestArcadeGood = { fg = '#9ece6a', ctermfg = 149, bold = true },
+    NeoQuestArcadeWarn = { fg = '#e0af68', ctermfg = 179, bold = true },
+    NeoQuestArcadeErr = { fg = '#f7768e', ctermfg = 204, bold = true },
+    NeoQuestArcadeDim = { fg = '#6b7394', ctermfg = 242 },
+    NeoQuestArcadeCrit = { fg = '#ff9e64', ctermfg = 215, bold = true },
+    NeoQuestArcadeCritBanner = { fg = '#1a1b26', bg = '#ff9e64', ctermfg = 16, ctermbg = 215, bold = true },
+    NeoQuestArcadePhaseBanner = { fg = '#1a1b26', bg = '#bb9af7', ctermfg = 16, ctermbg = 177, bold = true },
+    NeoQuestArcadeTarget = { fg = '#1a1b26', bg = '#e0af68', ctermfg = 16, ctermbg = 179, bold = true },
+    NeoQuestArcadeKey = { fg = '#7dcfff', ctermfg = 117, bold = true },
+  }
+  for k, v in pairs(defs) do api.nvim_set_hl(0, k, v) end
+end
+
+local function clip_width(s, w)
+  if w <= 0 then return '' end
+  if fn.strdisplaywidth(s) <= w then return s end
+  local out = ''
+  local n = fn.strchars(s)
+  for i = 0, n - 1 do
+    local ch = fn.strcharpart(s, i, 1)
+    if fn.strdisplaywidth(out .. ch) > w then break end
+    out = out .. ch
+  end
+  return out
+end
+
+local function pad_right(s, w)
+  local clipped = clip_width(s, w)
+  local dw = fn.strdisplaywidth(clipped)
+  if dw < w then
+    return clipped .. string.rep(' ', w - dw)
+  end
+  return clipped
+end
+
+local function bar_str(cur, maxv, width, ascii)
+  local ratio = maxv > 0 and math.max(0, math.min(1, cur / maxv)) or 0
+  local filled = math.floor(ratio * width + 0.5)
+  local empty = width - filled
+  if ascii then
+    return '[' .. string.rep('#', filled) .. string.rep('-', empty) .. ']'
+  end
+  return '[' .. string.rep('█', filled) .. string.rep('░', empty) .. ']'
+end
+
+local function shield_str(cur, maxv, ascii)
+  local on = ascii and '#' or '◆'
+  local off = ascii and '.' or '◇'
+  return string.rep(on, math.max(0, cur)) .. string.rep(off, math.max(0, maxv - cur))
+end
+
+local function stop_timer(t)
+  if t then
+    pcall(function() t:stop() end)
+    pcall(function() t:close() end)
+  end
+end
+
+local function close_win_safe(w)
+  if w and api.nvim_win_is_valid(w) then
+    pcall(api.nvim_win_close, w, true)
+  end
+end
+
+local function delete_buf_safe(b)
+  if b and api.nvim_buf_is_valid(b) then
+    pcall(api.nvim_buf_delete, b, { force = true })
+  end
+end
+
+local function cleared_lessons(st)
+  local out = { '1.1', '1.2' }
+  local seen = { ['1.1'] = true, ['1.2'] = true }
+  for _, lid in ipairs(store.LESSON_ORDER) do
+    local rec = st.lessons and st.lessons[lid]
+    if rec and (rec.clears or 0) > 0 and not seen[lid] then
+      seen[lid] = true
+      out[#out + 1] = lid
+    end
+  end
+  return out
+end
+
+local function deck_has_lockable(lessons, deck_map)
+  local allowed = {}
+  for _, l in ipairs(lessons or {}) do allowed[l] = true end
+  for _, r in pairs(deck_map) do
+    if allowed[r.lesson] and r.locks and next(r.locks) ~= nil then
+      return true
+    end
+  end
+  return false
+end
+
+local render
+local layout
+local stop_fog_blink
+local show_error
+local return_to_lobby
+local start_connection
+local cleanup
+
+stop_fog_blink = function(s)
+  stop_timer(s.fog_timer)
+  s.fog_timer = nil
+end
+
+local function start_fog_blink(s)
+  stop_fog_blink(s)
+  if not s.box or s.mode ~= 'hardcore' then return end
+  -- Hardcore FOG: target blinks visible for 500ms every 3000ms.
+  local visible = true
+  s.box.set_fog_visible(true)
+  local function schedule_next()
+    if s.closing or s.screen ~= 'match' or not s.cur_rep or s.cur_rep.curse ~= 'FOG' then
+      stop_fog_blink(s)
+      return
+    end
+    local delay = visible and 500 or 2500
+    local t = uv.new_timer()
+    s.fog_timer = t
+    t:start(delay, 0, vim.schedule_wrap(function()
+      if s.closing or s.fog_timer ~= t then return end
+      stop_timer(t)
+      s.fog_timer = nil
+      visible = not visible
+      if s.box then s.box.set_fog_visible(visible) end
+      schedule_next()
+    end))
+  end
+  schedule_next()
+end
+
+local function flash_hit(s, text, hl)
+  s.fx_text = sanitize_text(text, 60)
+  s.fx_hl = hl or 'NeoQuestArcadeCritBanner'
+  stop_timer(s.fx_timer)
+  s.fx_timer = nil
+  render(s)
+  if s.motion then
+    local t = uv.new_timer()
+    s.fx_timer = t
+    t:start(320, 0, vim.schedule_wrap(function()
+      if s.closing or s.fx_timer ~= t then return end
+      stop_timer(t)
+      s.fx_timer = nil
+      s.fx_text = nil
+      s.fx_hl = nil
+      render(s)
+    end))
+  end
+end
+
+local function leave_insert_and_cmd()
+  local mode = api.nvim_get_mode().mode
+  if mode ~= 'n' then
+    pcall(vim.cmd, 'stopinsert')
+    if api.nvim_get_mode().mode ~= 'n' then
+      pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
+    end
+  end
+end
+
+local function stop_helper(s)
+  if s.helper then
+    local h = s.helper
+    s.helper = nil
+    pcall(h.stop)
+  end
+end
+
+cleanup = function(s)
+  if not s or s.closing then return end
+  s.closing = true
+  active = nil
+  session.clear_quit_handler(s.quit_handler)
+  stop_timer(s.fx_timer)
+  stop_fog_blink(s)
+  stop_helper(s)
+  if s.box then
+    s.box.close()
+    s.box = nil
+  end
+  if s.augroup then
+    pcall(api.nvim_del_augroup_by_id, s.augroup)
+    s.augroup = nil
+  end
+  session.stop_recording()
+  close_win_safe(s.ui_win)
+  close_win_safe(s.bg_win)
+  s.ui_win = nil
+  s.bg_win = nil
+  delete_buf_safe(s.ui_buf)
+  delete_buf_safe(s.bg_buf)
+  s.ui_buf = nil
+  s.bg_buf = nil
+
+  if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
+    pcall(api.nvim_set_current_win, s.orig_win)
+    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) then
+      pcall(api.nvim_win_set_buf, s.orig_win, s.orig_buf)
+    end
+  end
+  if s.on_exit then
+    local cb = s.on_exit
+    s.on_exit = nil
+    cb()
+  end
+  session.leave()
+end
+
+local function close_match_box(s)
+  stop_fog_blink(s)
+  if s.box then
+    s.box.close()
+    s.box = nil
+  end
+  s.spell_armed = false
+  s.confirm_forfeit = false
+  leave_insert_and_cmd()
+end
+
+local function focus_ui_buf(s, keymaps_fn)
+  leave_insert_and_cmd()
+  local old = s.ui_buf
+  local ub = api.nvim_create_buf(false, true)
+  vim.bo[ub].buftype = 'nofile'
+  vim.bo[ub].bufhidden = 'wipe'
+  vim.bo[ub].swapfile = false
+  vim.bo[ub].modifiable = false
+  s.ui_buf = ub
+
+  if not s.ui_win or not api.nvim_win_is_valid(s.ui_win) then
+    s.ui_win = api.nvim_open_win(ub, true, {
+      relative = 'editor',
+      row = math.max(1, vim.o.lines - 2),
+      col = math.max(1, vim.o.columns - 2),
+      width = 1,
+      height = 1,
+      style = 'minimal',
+      border = 'none',
+      zindex = 55,
+    })
+  else
+    api.nvim_win_set_buf(s.ui_win, ub)
+    api.nvim_set_current_win(s.ui_win)
+  end
+  delete_buf_safe(old)
+
+  local opts = { buffer = ub, silent = true, nowait = true }
+  -- Swallow editing keys so stray typing never leaks or raises E21
+  for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
+    vim.keymap.set('n', ek, '<Nop>', opts)
+  end
+  local function quit_fn()
+    if s.helper then
+      s.helper.send({ t = 'leave' })
+    end
+    cleanup(s)
+  end
+  s.quit_handler = quit_fn
+  session.attach_quit_guard(ub, quit_fn)
+  if keymaps_fn then
+    keymaps_fn(ub, opts)
+  end
+end
+
+local function load_current_rep(s)
+  if not s.cur_rep or not s.box then return end
+  local local_rep = s.deck[s.cur_rep.id]
+  if not local_rep then
+    show_error(s, 'unknown_rep')
+    return
+  end
+  local eff_par = s.cur_rep.par or local_rep.par
+  local overrun = 2 * eff_par + 6
+  local blocked = {}
+  if s.cur_rep.curse == 'LOCK' and s.cur_rep.lock_key and s.cur_rep.lock_key ~= '' then
+    blocked = { s.cur_rep.lock_key }
+  end
+  local is_fog = (s.cur_rep.curse == 'FOG')
+  s.box.load(local_rep, blocked, {
+    overrun_limit = overrun,
+    fog = is_fog,
+    hide_target = false,
+  })
+  if is_fog and s.mode == 'hardcore' then
+    start_fog_blink(s)
+  else
+    stop_fog_blink(s)
+  end
+  layout(s)
+end
+
+local function ensure_match_box(s)
+  if s.box then return end
+  local function on_quit_match()
+    if s.closing or s.screen ~= 'match' then return end
+    if not s.confirm_forfeit then
+      s.confirm_forfeit = true
+      s.flash_msg = 'Press Q or :q again to forfeit the match.'
+      render(s)
+      return
+    end
+    s.confirm_forfeit = false
+    if s.helper then
+      s.helper.send({ t = 'forfeit' })
+    end
+  end
+
+  local function cast_spell(kind)
+    if s.closing or s.screen ~= 'match' or s.too_small then return end
+    if api.nvim_get_mode().mode ~= 'n' then return end
+    s.spell_armed = false
+    if kind == 'LOCK' and not s.has_lockable then
+      s.flash_msg = 'LOCK unavailable for current lesson set.'
+      render(s)
+      return
+    end
+    if (s.you.energy or 0) < 100 then
+      s.flash_msg = 'Need 100 energy to cast a spell.'
+      render(s)
+      return
+    end
+    s.cast_seq = s.cast_seq + 1
+    if s.helper then
+      s.helper.send({ t = 'cast', kind = kind, seq = s.cast_seq })
+    end
+    s.flash_msg = 'Cast ' .. kind .. '!'
+    render(s)
+  end
+
+  s.box = editbox.open({
+    ascii = s.ascii,
+    extra_ignored_keys = { ['\t'] = true },
+    on_quit = on_quit_match,
+    on_blocked = function(key)
+      s.flash_msg = string.format('LOCKED! Key "%s" is disabled on this rep.', sanitize_text(key, 8))
+      render(s)
+    end,
+    on_flash = function(msg)
+      s.flash_msg = msg
+      render(s)
+    end,
+    on_mode_change = function()
+      s.spell_armed = false
+      render(s)
+    end,
+    on_key = function(_, rep_keys)
+      s.rep_keys = rep_keys
+      s.confirm_forfeit = false
+      s.spell_armed = false
+      s.flash_msg = nil
+      render(s)
+    end,
+    on_solve = function(keys)
+      if not s.cur_rep then return end
+      local solved = s.cur_rep
+      if s.helper then
+        s.helper.send({
+          t = 'solve',
+          round = solved.round,
+          idx = solved.idx,
+          rep = solved.id,
+          keys = keys,
+        })
+      end
+      -- Swap to look-ahead rep IMMEDIATELY before any server reply!
+      s.cur_rep = s.next_rep
+      s.next_rep = nil
+      s.rep_keys = 0
+      if s.cur_rep then
+        load_current_rep(s)
+      else
+        render(s)
+      end
+    end,
+    on_overrun = function(keys)
+      if not s.cur_rep then return end
+      if s.helper then
+        s.helper.send({
+          t = 'miss',
+          round = s.cur_rep.round,
+          idx = s.cur_rep.idx,
+          rep = s.cur_rep.id,
+          keys = keys,
+        })
+      end
+      s.flash_msg = 'Over par! Rep reset.'
+      s.rep_keys = 0
+      load_current_rep(s)
+    end,
+    keymaps_fn = function(buf)
+      local kopts = { buffer = buf, silent = true, nowait = true }
+      s.quit_handler = on_quit_match
+      session.attach_quit_guard(buf, on_quit_match, { visual = true })
+
+      -- Tab then 1/2/3 casts in Normal mode only (does nothing in Insert mode, never counted as keys)
+      vim.keymap.set('n', '<Tab>', function()
+        if s.too_small or s.screen ~= 'match' then return end
+        s.spell_armed = not s.spell_armed
+        render(s)
+      end, kopts)
+      vim.keymap.set('n', '1', function()
+        if s.spell_armed then cast_spell('FOG') else api.nvim_feedkeys('1', 'n', false) end
+      end, kopts)
+      vim.keymap.set('n', '2', function()
+        if s.spell_armed then cast_spell('LOCK') else api.nvim_feedkeys('2', 'n', false) end
+      end, kopts)
+      vim.keymap.set('n', '3', function()
+        if s.spell_armed then cast_spell('SURGE') else api.nvim_feedkeys('3', 'n', false) end
+      end, kopts)
+      -- Disable '?' in Hardcore mode
+      if s.mode == 'hardcore' then
+        vim.keymap.set('n', '?', function()
+          s.flash_msg = 'Hints disabled in Hardcore mode.'
+          render(s)
+        end, kopts)
+      end
+    end,
+  })
+end
+
+show_error = function(s, code, return_lobby)
+  if s.closing then return end
+  close_match_box(s)
+  stop_helper(s)
+  s.screen = 'error'
+  s.error_msg = ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
+  s.error_can_lobby = (return_lobby ~= false)
+  focus_ui_buf(s, function(ub, opts)
+    vim.keymap.set('n', 'q', function() cleanup(s) end, opts)
+    vim.keymap.set('n', 'Q', function() cleanup(s) end, opts)
+    vim.keymap.set('n', '<CR>', function()
+      if s.error_can_lobby then return_to_lobby(s) else cleanup(s) end
+    end, opts)
+    vim.keymap.set('n', 'l', function() return_to_lobby(s) end, opts)
+    vim.keymap.set('n', '<Esc>', function() cleanup(s) end, opts)
+  end)
+  layout(s)
+end
+
+return_to_lobby = function(s)
+  if s.closing then return end
+  close_match_box(s)
+  stop_helper(s)
+  s.screen = 'lobby'
+  s.code = nil
+  s.players = { s.nick, '' }
+  s.pending_joiner = nil
+  s.peer_status = nil
+  s.cur_rep = nil
+  s.next_rep = nil
+  s.result = nil
+  s.flash_msg = nil
+  s.link_status = 'idle'
+  focus_ui_buf(s, function(ub, opts)
+    vim.keymap.set('n', '1', function()
+      s.pending_action = { kind = 'create', mode = 'normal' }
+      start_connection(s)
+    end, opts)
+    vim.keymap.set('n', '2', function()
+      s.pending_action = { kind = 'create', mode = 'hardcore' }
+      start_connection(s)
+    end, opts)
+    vim.keymap.set('n', 'j', function()
+      local input = fn.input('Room code or LAN invite: ')
+      if not input or input == '' then return end
+      if link.valid_invite(input) then
+        s.target = input
+        local code = input:match('%.([A-Za-z2-9]+)$')
+        s.pending_action = { kind = 'join', code = code }
+        start_connection(s)
+      else
+        local norm = M.normalize_code(input)
+        if not norm then
+          s.flash_msg = 'Invalid room code (6 chars) or LAN invite.'
+          render(s)
+          return
+        end
+        s.pending_action = { kind = 'join', code = norm }
+        start_connection(s)
+      end
+    end, opts)
+    vim.keymap.set('n', 'n', function()
+      local nn = fn.input('Nickname (1-16 A-Z, 0-9, space, - _): ')
+      if M.valid_nickname(nn) then
+        s.nick = nn
+        if store.save_duel_nick then store.save_duel_nick(nn) end
+        s.flash_msg = 'Nickname updated.'
+      else
+        s.flash_msg = 'Invalid nickname (use 1-16 letters, numbers, space, - or _).'
+      end
+      render(s)
+    end, opts)
+    vim.keymap.set('n', 'q', function() cleanup(s) end, opts)
+    vim.keymap.set('n', 'Q', function() cleanup(s) end, opts)
+    vim.keymap.set('n', '<Esc>', function() cleanup(s) end, opts)
+  end)
+  layout(s)
+end
+
+local function show_room_screen(s)
+  close_match_box(s)
+  s.screen = 'room'
+  focus_ui_buf(s, function(ub, opts)
+    vim.keymap.set('n', 'y', function()
+      if s.pending_joiner and s.helper then
+        s.helper.send({ t = 'accept', yes = true })
+        s.pending_joiner = nil
+        render(s)
+      end
+    end, opts)
+    vim.keymap.set('n', 'n', function()
+      if s.pending_joiner and s.helper then
+        s.helper.send({ t = 'accept', yes = false })
+        s.pending_joiner = nil
+        render(s)
+      end
+    end, opts)
+    local function do_ready()
+      if s.players[1] ~= '' and s.players[2] ~= '' and not s.pending_joiner and s.helper then
+        s.ready_sent = true
+        s.helper.send({ t = 'ready' })
+        render(s)
+      end
+    end
+    vim.keymap.set('n', '<CR>', do_ready, opts)
+    vim.keymap.set('n', '<Space>', do_ready, opts)
+    vim.keymap.set('n', 'l', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      return_to_lobby(s)
+    end, opts)
+    vim.keymap.set('n', 'q', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      cleanup(s)
+    end, opts)
+    vim.keymap.set('n', 'Q', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      cleanup(s)
+    end, opts)
+  end)
+  layout(s)
+end
+
+local function show_result_screen(s, msg)
+  close_match_box(s)
+  s.screen = 'result'
+  s.rematch_sent = false
+  local res_str = tostring(msg.result or 'draw')
+  local reason_str = tostring(msg.reason or '')
+  local match_id = sanitize_text(msg.match_id, 64)
+  local stats = type(msg.stats) == 'table' and msg.stats or {}
+  local best_combo = tonumber(stats.best_combo) or 0
+
+  local xp_gain = 0
+  if store.save_duel and match_id ~= '' then
+    local _, _, _, gained = store.save_duel({
+      match_id = match_id,
+      result = res_str,
+      reason = reason_str,
+      best_combo = best_combo,
+    })
+    xp_gain = gained or 0
+  end
+
+  s.result = {
+    result = res_str,
+    reason = reason_str,
+    match_id = match_id,
+    stats = stats,
+    xp_gain = xp_gain,
+  }
+
+  focus_ui_buf(s, function(ub, opts)
+    vim.keymap.set('n', 'r', function()
+      if s.helper and not s.rematch_sent then
+        s.rematch_sent = true
+        s.helper.send({ t = 'rematch' })
+        render(s)
+      end
+    end, opts)
+    vim.keymap.set('n', 'l', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      return_to_lobby(s)
+    end, opts)
+    vim.keymap.set('n', '<CR>', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      cleanup(s)
+    end, opts)
+    vim.keymap.set('n', 'q', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      cleanup(s)
+    end, opts)
+    vim.keymap.set('n', 'Q', function()
+      if s.helper then s.helper.send({ t = 'leave' }) end
+      cleanup(s)
+    end, opts)
+  end)
+  layout(s)
+end
+
+local function handle_server_msg(s, msg)
+  if s.closing or type(msg) ~= 'table' or type(msg.t) ~= 'string' then return end
+  local t = msg.t
+
+  if t == 'welcome' then
+    if s.pending_action and s.helper then
+      local act = s.pending_action
+      s.pending_action = nil
+      if act.kind == 'create' then
+        s.helper.send({ t = 'create', mode = act.mode })
+      elseif act.kind == 'join' then
+        s.helper.send({ t = 'join', code = act.code })
+      end
+    end
+  elseif t == 'room' then
+    s.code = sanitize_text(msg.code, 6)
+    s.seat = tonumber(msg.you) or 0
+    s.mode = (msg.mode == 'hardcore') and 'hardcore' or 'normal'
+    s.lessons = type(msg.lessons) == 'table' and msg.lessons or { '1.1', '1.2' }
+    s.has_lockable = deck_has_lockable(s.lessons, s.deck)
+    local p = type(msg.players) == 'table' and msg.players or {}
+    local p1 = M.valid_nickname(p[1]) and p[1] or sanitize_text(p[1], 16)
+    local p2 = M.valid_nickname(p[2]) and p[2] or sanitize_text(p[2], 16)
+    s.players = { p1, p2 }
+    s.pending_joiner = nil
+    s.peer_status = nil
+    if s.screen ~= 'match' then
+      s.ready_sent = false
+      show_room_screen(s)
+    else
+      render(s)
+    end
+  elseif t == 'peer' then
+    local st = tostring(msg.status or '')
+    if st == 'join_request' then
+      local name = M.valid_nickname(msg.name) and msg.name or sanitize_text(msg.name, 16)
+      s.pending_joiner = name
+      s.peer_status = nil
+      render(s)
+    elseif st == 'disconnected' then
+      s.peer_status = 'disconnected'
+      s.peer_grace_ms = tonumber(msg.grace_ms) or 15000
+      if s.box then s.box.pause(true) end
+      render(s)
+    elseif st == 'reconnected' then
+      s.peer_status = nil
+      s.peer_grace_ms = 0
+      if s.box and not s.too_small then s.box.pause(false) end
+      render(s)
+    elseif st == 'left' then
+      s.pending_joiner = nil
+      s.peer_status = 'left'
+      s.flash_msg = 'Opponent left the room.'
+      render(s)
+    end
+  elseif t == 'countdown' then
+    close_match_box(s)
+    s.screen = 'countdown'
+    s.round = tonumber(msg.round) or 1
+    s.countdown_ms = tonumber(msg.ms) or 3000
+    s.cur_rep = nil
+    s.next_rep = nil
+    s.you = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.foe = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.incoming = {}
+    s.sudden_ms = 90000
+    render(s)
+  elseif t == 'deal' then
+    local rep_id = msg.rep
+    if type(rep_id) ~= 'string' or not s.deck[rep_id] then
+      show_error(s, 'unknown_rep')
+      return
+    end
+    local item = {
+      round = tonumber(msg.round) or 1,
+      idx = tonumber(msg.idx) or 1,
+      id = rep_id,
+      curse = (msg.curse == 'FOG' or msg.curse == 'LOCK' or msg.curse == 'SURGE') and msg.curse or '',
+      lock_key = type(msg.lock_key) == 'string' and sanitize_text(msg.lock_key, 8) or '',
+      par = tonumber(msg.par) or s.deck[rep_id].par,
+    }
+    -- If a new round started, flush stale reps from the previous round
+    if s.cur_rep and s.cur_rep.round ~= item.round then
+      s.cur_rep = nil
+      s.next_rep = nil
+    end
+    if s.screen ~= 'match' then
+      s.screen = 'match'
+      s.peer_status = nil
+      ensure_match_box(s)
+    end
+    if not s.cur_rep then
+      s.cur_rep = item
+      load_current_rep(s)
+    elseif not s.next_rep then
+      s.next_rep = item
+      render(s)
+    else
+      -- Replace look-ahead if server re-dealt
+      s.next_rep = item
+      render(s)
+    end
+  elseif t == 'state' then
+    local seq = tonumber(msg.seq) or 0
+    -- Ignore out-of-order state messages; last_state_seq is never reset on rematch.
+    if seq <= s.last_state_seq then
+      return
+    end
+    s.last_state_seq = seq
+    local prev_hp = s.you and s.you.hp or 100
+    local prev_foe_hp = s.foe and s.foe.hp or 100
+    if type(msg.you) == 'table' then
+      s.you = {
+        hp = math.max(0, math.min(100, tonumber(msg.you.hp) or 0)),
+        energy = math.max(0, math.min(100, tonumber(msg.you.energy) or 0)),
+        combo = math.max(0, tonumber(msg.you.combo) or 0),
+        shields = math.max(0, tonumber(msg.you.shields) or 0),
+        round_wins = math.max(0, tonumber(msg.you.round_wins) or 0),
+      }
+    end
+    if type(msg.foe) == 'table' then
+      s.foe = {
+        hp = math.max(0, math.min(100, tonumber(msg.foe.hp) or 0)),
+        energy = math.max(0, math.min(100, tonumber(msg.foe.energy) or 0)),
+        combo = math.max(0, tonumber(msg.foe.combo) or 0),
+        shields = math.max(0, tonumber(msg.foe.shields) or 0),
+        round_wins = math.max(0, tonumber(msg.foe.round_wins) or 0),
+      }
+    end
+    s.round = tonumber(msg.round) or s.round
+    s.incoming = type(msg.incoming) == 'table' and msg.incoming or {}
+    s.sudden_ms = math.max(0, tonumber(msg.sudden_ms) or 0)
+    if s.you.hp < prev_hp then
+      flash_hit(s, string.format('HIT! -%d HP', prev_hp - s.you.hp), 'NeoQuestArcadeErr')
+    elseif s.foe.hp < prev_foe_hp then
+      flash_hit(s, string.format('STRIKE! Foe -%d HP', prev_foe_hp - s.foe.hp), 'NeoQuestArcadeCritBanner')
+    else
+      render(s)
+    end
+  elseif t == 'event' then
+    local kind = tostring(msg.kind or '')
+    local val = tonumber(msg.value) or 0
+    if kind == 'cancel' and val > 0 then
+      flash_hit(s, string.format('COUNTER! Cancelled %d dmg', val), 'NeoQuestArcadeGood')
+    elseif kind == 'cast' then
+      local c = sanitize_text(msg.curse, 8)
+      if tonumber(msg.by) ~= s.seat then
+        flash_hit(s, string.format('INCOMING SPELL: %s!', c), 'NeoQuestArcadePhaseBanner')
+      end
+    end
+  elseif t == 'round_end' then
+    -- Exit insert/visual mode cleanly between rounds
+    leave_insert_and_cmd()
+    s.cur_rep = nil
+    s.next_rep = nil
+    flash_hit(s, string.format('ROUND %d: %s', tonumber(msg.round) or 1, string.upper(sanitize_text(msg.winner, 12))), 'NeoQuestArcadePhaseBanner')
+  elseif t == 'match_end' then
+    show_result_screen(s, msg)
+  elseif t == 'error' then
+    local code = sanitize_text(msg.code, 32)
+    if code == 'rejected' or code == 'not_found' or code == 'room_full' then
+      show_error(s, code, true)
+    elseif code == 'version' or code == 'protocol_violation' or code == 'invalid_token' then
+      show_error(s, code, false)
+    else
+      s.flash_msg = ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
+      render(s)
+    end
+  end
+end
+
+start_connection = function(s)
+  if s.closing then return end
+  if not s.target or s.target == '' then
+    s.flash_msg = 'Public server not available yet. Run `neoquest serve` (local) or `neoquest serve --lan` (Wi-Fi).'
+    render(s)
+    return
+  end
+  stop_helper(s)
+  s.screen = 'connecting'
+  s.link_status = 'connecting'
+  s.was_reconnecting = false
+  render(s)
+
+  local h, err = link.start(s.target, {
+    bin = s.link_bin,
+    on_msg = function(msg)
+      handle_server_msg(s, msg)
+    end,
+    on_status = function(status, rtt)
+      if s.closing then return end
+      s.link_status = status
+      s.rtt_ms = rtt or 0
+      if status == 'online' then
+        if s.was_reconnecting then
+          -- Protocol requirement: after reconnect, reload BOTH reps from server `deal`.
+          s.was_reconnecting = false
+          s.cur_rep = nil
+          s.next_rep = nil
+        else
+          if s.helper then
+            s.helper.send({
+              t = 'hello',
+              v = 1,
+              name = s.nick,
+              cleared = s.cleared,
+            })
+          end
+        end
+        render(s)
+      elseif status == 'reconnecting' then
+        s.was_reconnecting = true
+        if s.box then s.box.pause(true) end
+        render(s)
+      elseif status == 'missing' or status == 'crashed' or status == 'offline' or status == 'protocol_violation' or status == 'invalid_target' then
+        show_error(s, status, true)
+      end
+    end,
+  })
+  if not h then
+    show_error(s, err or 'missing', true)
+    return
+  end
+  s.helper = h
+end
+
+render = function(s)
+  if not s or s.closing or not s.bg_buf or not api.nvim_buf_is_valid(s.bg_buf) then return end
+  local cols = vim.o.columns
+  local rows = math.max(1, vim.o.lines - vim.o.cmdheight)
+  local ascii = s.ascii
+  local tl, tr, bl, br = ascii and '+' or '╭', ascii and '+' or '╮', ascii and '+' or '╰', ascii and '+' or '╯'
+  local hz, vt = ascii and '-' or '─', ascii and '|' or '│'
+  local ml, mr = ascii and '+' or '├', ascii and '+' or '┤'
+  local inner = math.max(1, cols - 2)
+
+  local lines = {}
+  local hls = {}
+
+  local function set_row(r, content, hl)
+    if r < 1 or r > rows then return end
+    local clean = sanitize_text(content)
+    lines[r] = vt .. pad_right(clean, inner) .. vt
+    if hl then
+      hls[#hls + 1] = { r - 1, #vt, #lines[r] - #vt, hl }
+    end
+  end
+
+  local function set_rule(r, lch, rch, label)
+    if r < 1 or r > rows then return end
+    if label and fn.strdisplaywidth(label) + 4 < inner then
+      local fill = inner - fn.strdisplaywidth(label) - 2
+      local left_n = math.floor(fill / 2)
+      local right_n = fill - left_n
+      lines[r] = lch .. string.rep(hz, left_n) .. ' ' .. label .. ' ' .. string.rep(hz, right_n) .. rch
+    else
+      lines[r] = lch .. string.rep(hz, inner) .. rch
+    end
+    hls[#hls + 1] = { r - 1, 0, #lines[r], 'NeoQuestArcadeBorder' }
+  end
+
+  for r = 1, rows do
+    lines[r] = vt .. string.rep(' ', inner) .. vt
+  end
+
+  if s.too_small then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL')
+    local mid = math.max(2, math.floor(rows / 2))
+    set_row(mid - 1, string.format('  Terminal too small (%dx%d). Resize to at least 80x24.', cols, vim.o.lines), 'NeoQuestArcadeWarn')
+    set_row(mid, '  Display paused — the match is still running!', 'NeoQuestArcadeErr')
+    set_row(mid + 1, '  Widen your terminal to resume immediately.', 'NeoQuestArcadeDim')
+    set_rule(rows, bl, br)
+  elseif s.screen == 'lobby' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL :: LOBBY')
+    local drec = s.duel_record or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
+    set_row(3, string.format('  Player   : %s', s.nick), 'NeoQuestArcadeTitle')
+    set_row(4, string.format('  Record   : %dW - %dL - %dD   (Best Combo x%d)', drec.wins or 0, drec.losses or 0, drec.draws or 0, drec.best_combo or 0), 'NeoQuestArcadeAccent')
+    set_row(5, string.format('  Lessons  : %s', table.concat(s.cleared or { '1.1', '1.2' }, ', ')), 'NeoQuestArcadeDim')
+    set_rule(7, ml, mr)
+    set_row(9, '  [1] Create Normal Room     (1 round, 3 shields, hints on)', 'NeoQuestArcadeKey')
+    set_row(10, '  [2] Create Hardcore Room   (Bo3 up to 5 rounds, no shields/hints)', 'NeoQuestArcadeKey')
+    set_row(11, '  [j] Join Room / LAN Invite', 'NeoQuestArcadeKey')
+    set_row(12, '  [n] Change Nickname', 'NeoQuestArcadeDim')
+    set_row(13, '  [q] Return Home', 'NeoQuestArcadeDim')
+    if not s.target or s.target == '' then
+      set_row(15, '  Public server is not available yet. Local & LAN play:', 'NeoQuestArcadeWarn')
+      set_row(16, '    Local : neoquest serve        then neoquest duel --server ws://127.0.0.1:8787/v1/duel', 'NeoQuestArcadeDim')
+      set_row(17, '    LAN   : neoquest serve --lan  then share the nq1.<ip:port>.<pin>.<code> invite', 'NeoQuestArcadeDim')
+    end
+    if s.flash_msg then
+      set_row(rows - 2, '  ' .. s.flash_msg, 'NeoQuestArcadeWarn')
+    end
+    set_rule(rows, bl, br)
+  elseif s.screen == 'connecting' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL')
+    set_row(math.floor(rows / 2), '  Connecting to Duel server...', 'NeoQuestArcadeTitle')
+    set_row(rows - 2, '  [q] Cancel', 'NeoQuestArcadeDim')
+    set_rule(rows, bl, br)
+  elseif s.screen == 'room' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL :: ROOM')
+    set_row(3, '  ROOM CODE :  ' .. space_code(s.code or ''), 'NeoQuestArcadeCrit')
+    set_row(4, string.format('  Mode      :  %s   Lessons: %s', string.upper(s.mode or 'normal'), table.concat(s.lessons or {}, ', ')), 'NeoQuestArcadeTitle')
+    set_row(6, string.format('  Host      :  %s', s.players[1] ~= '' and s.players[1] or '(waiting)'), 'NeoQuestArcadeGood')
+    set_row(7, string.format('  Challenger:  %s', s.players[2] ~= '' and s.players[2] or '(waiting for friend...)'), 'NeoQuestArcadeAccent')
+    if s.pending_joiner then
+      set_row(10, string.format('  JOIN REQUEST from "%s"!', s.pending_joiner), 'NeoQuestArcadeCritBanner')
+      set_row(11, '  [y] Accept challenger    [n] Decline', 'NeoQuestArcadeKey')
+    elseif s.peer_status == 'left' then
+      set_row(10, '  Opponent left the room.', 'NeoQuestArcadeWarn')
+      set_row(11, '  [l] Back to Lobby    [q] Return Home', 'NeoQuestArcadeKey')
+    elseif s.players[1] ~= '' and s.players[2] ~= '' then
+      if s.ready_sent then
+        set_row(10, '  You are READY! Waiting for opponent...', 'NeoQuestArcadeGood')
+      else
+        set_row(10, '  Both players seated! Press [Enter] or [Space] when READY.', 'NeoQuestArcadeKey')
+      end
+    else
+      set_row(10, '  Share the room code with your friend to begin.', 'NeoQuestArcadeDim')
+    end
+    set_row(rows - 2, '  [l] Lobby    [q] Leave', 'NeoQuestArcadeDim')
+    set_rule(rows, bl, br)
+  elseif s.screen == 'countdown' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL :: GET READY')
+    local mid = math.max(3, math.floor(rows / 2))
+    set_row(mid - 1, string.format('  ROUND %d — %s vs %s', s.round or 1, s.players[1] or '', s.players[2] or ''), 'NeoQuestArcadeTitle')
+    set_row(mid + 1, '  STARTING SOON... HANDS ON h j k l !', 'NeoQuestArcadeCritBanner')
+    set_rule(rows, bl, br)
+  elseif s.screen == 'match' then
+    local mode_tag = (s.mode == 'hardcore') and string.format('HARDCORE R%d (%d-%d)', s.round or 1, s.you.round_wins or 0, s.foe.round_wins or 0) or 'ROUND 1'
+    local sd_tag
+    if (s.sudden_ms or 0) <= 0 then
+      sd_tag = 'SUDDEN DEATH!'
+    else
+      local sec = math.ceil(s.sudden_ms / 1000)
+      sd_tag = string.format('SD IN %d:%02d', math.floor(sec / 60), sec % 60)
+    end
+    set_rule(1, tl, tr, mode_tag .. ' - ' .. sd_tag)
+
+    local my_name = (s.seat == 0) and (s.players[1] or s.nick) or (s.players[2] or s.nick)
+    local foe_name = (s.seat == 0) and (s.players[2] or 'Foe') or (s.players[1] or 'Foe')
+    local e_icon = ascii and 'E' or '⚡'
+    local you_bar = bar_str(s.you.hp, 100, 16, ascii)
+    local foe_bar = bar_str(s.foe.hp, 100, 16, ascii)
+
+    local you_line = string.format(' YOU %-10s HP %s %3d x%-2d %s%3d/100 %s',
+      clip_width(my_name, 10), you_bar, s.you.hp, s.you.combo, e_icon, s.you.energy,
+      s.mode == 'normal' and shield_str(s.you.shields, 3, ascii) or '')
+    local foe_line = string.format(' FOE %-10s HP %s %3d x%-2d %s%3d/100',
+      clip_width(foe_name, 10), foe_bar, s.foe.hp, s.foe.combo, e_icon, s.foe.energy)
+    set_row(2, you_line, s.you.hp <= 25 and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeGood')
+    set_row(3, foe_line, 'NeoQuestArcadeErr')
+
+    -- Row 4: Incoming warning / hit banner / peer pause
+    if s.link_status == 'reconnecting' then
+      set_row(4, '  RECONNECTING... hold tight (up to 15s)', 'NeoQuestArcadeWarn')
+    elseif s.peer_status == 'disconnected' then
+      set_row(4, string.format('  PAUSED: Opponent disconnected (grace %ds)', math.ceil((s.peer_grace_ms or 15000) / 1000)), 'NeoQuestArcadeWarn')
+    elseif s.fx_text then
+      set_row(4, '  ' .. s.fx_text, s.fx_hl or 'NeoQuestArcadeCritBanner')
+    elseif #s.incoming > 0 then
+      local first = s.incoming[1]
+      local dmg = tonumber(first.damage) or 0
+      local in_s = (tonumber(first.in_ms) or 0) / 1000
+      local arrow = ascii and '>>' or '▶▶'
+      set_row(4, string.format('  INCOMING %s %d dmg in %.1fs  (Combo x3+ cancels!)', arrow, dmg, in_s), 'NeoQuestArcadeWarn')
+    else
+      local rep_info = ''
+      if s.cur_rep then
+        local par = s.cur_rep.par or 1
+        rep_info = string.format('  Rep #%d   Keys: %d / Par %d', s.cur_rep.idx or 1, s.rep_keys or 0, par)
+        if s.cur_rep.curse ~= '' then
+          rep_info = rep_info .. '   CURSE: ' .. s.cur_rep.curse
+          if s.cur_rep.curse == 'LOCK' and s.cur_rep.lock_key ~= '' then
+            rep_info = rep_info .. ' [' .. s.cur_rep.lock_key .. ']'
+          end
+        end
+      end
+      set_row(4, rep_info, (s.cur_rep and s.cur_rep.curse ~= '') and 'NeoQuestArcadePhaseBanner' or 'NeoQuestArcadeTitle')
+    end
+    set_rule(5, ml, mr)
+
+    -- Wanted line for edit reps
+    local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
+    if local_rep and local_rep.goal and local_rep.goal.lines then
+      local want_row = rows - 4
+      if want_row > 6 then
+        local tline = local_rep.goal.lines[3] or local_rep.goal.lines[1] or ''
+        set_row(want_row, '  WANTED: ' .. tline, 'NeoQuestArcadeGood')
+      end
+    end
+
+    set_rule(rows - 3, ml, mr)
+    -- Coach / flash line (hidden under FOG or Hardcore)
+    local coach_line = ''
+    local coach_hl = 'NeoQuestArcadeGood'
+    if s.flash_msg then
+      coach_line = '  ' .. s.flash_msg
+      coach_hl = 'NeoQuestArcadeWarn'
+    elseif s.spell_armed then
+      local lock_lbl = s.has_lockable and '2 LOCK' or '2 (LOCK n/a)'
+      coach_line = '  SPELL ARMED -> Press: 1 FOG   ' .. lock_lbl .. '   3 SURGE   (Esc to cancel)'
+      coach_hl = 'NeoQuestArcadePhaseBanner'
+    elseif s.mode == 'normal' and local_rep and (not s.cur_rep or s.cur_rep.curse ~= 'FOG') then
+      coach_line = '  Coach: ' .. (local_rep.coach or '')
+    elseif s.cur_rep and s.cur_rep.curse == 'FOG' then
+      coach_line = '  FOG active: hints hidden!'
+      coach_hl = 'NeoQuestArcadeDim'
+    end
+    set_row(rows - 2, coach_line, coach_hl)
+
+    local mlabel = editbox.mode_display()
+    local spell_hint = (s.you.energy >= 100) and '[Tab] CAST READY (1 FOG 2 LOCK 3 SURGE)' or '[Tab] Spell (100 E)'
+    set_row(rows - 1, string.format('  [%s]  %s   [Q] Forfeit', mlabel, spell_hint),
+      (s.you.energy >= 100) and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeDim')
+    set_rule(rows, bl, br)
+  elseif s.screen == 'result' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL :: RESULT')
+    local r = s.result or {}
+    local banner = 'DRAW'
+    local bhl = 'NeoQuestArcadeWarn'
+    if r.result == 'win' then
+      banner = 'VICTORY!'
+      bhl = 'NeoQuestArcadeGood'
+    elseif r.result == 'loss' then
+      banner = 'DEFEAT'
+      bhl = 'NeoQuestArcadeErr'
+    elseif r.result == 'void' then
+      banner = 'MATCH VOID (NO XP)'
+      bhl = 'NeoQuestArcadeDim'
+    end
+    local st = r.stats or {}
+    local mid = math.max(3, math.floor(rows / 2) - 4)
+    set_row(mid, '    ' .. banner .. (r.reason ~= '' and ('  (' .. r.reason .. ')') or ''), bhl)
+    set_row(mid + 2, string.format('    Damage dealt : %d   (Foe: %d)', tonumber(st.your_damage) or 0, tonumber(st.foe_damage) or 0), 'NeoQuestArcadeTitle')
+    set_row(mid + 3, string.format('    Crits        : %d   Best Combo: x%d', tonumber(st.your_crits) or 0, tonumber(st.best_combo) or 0), 'NeoQuestArcadeAccent')
+    set_row(mid + 4, string.format('    Keystrokes   : %d   XP earned: +%d XP', tonumber(st.your_keys) or 0, r.xp_gain or 0), 'NeoQuestArcadeCrit')
+    if s.peer_status == 'left' then
+      set_row(mid + 6, '    Opponent left the room.', 'NeoQuestArcadeWarn')
+      set_row(mid + 8, '    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
+    elseif s.rematch_sent then
+      set_row(mid + 6, '    Rematch requested — waiting for opponent...', 'NeoQuestArcadeGood')
+      set_row(mid + 8, '    [l] Lobby    [q] Return Home', 'NeoQuestArcadeDim')
+    else
+      set_row(mid + 7, '    [r] Rematch    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
+    end
+    set_rule(rows, bl, br)
+  elseif s.screen == 'error' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL')
+    local mid = math.max(3, math.floor(rows / 2) - 1)
+    set_row(mid, '  ' .. (s.error_msg or 'Connection error.'), 'NeoQuestArcadeErr')
+    if s.error_can_lobby then
+      set_row(mid + 2, '  [Enter / l] Back to Lobby    [q] Return Home', 'NeoQuestArcadeKey')
+    else
+      set_row(mid + 2, '  [Enter / q] Return Home', 'NeoQuestArcadeKey')
+    end
+    set_rule(rows, bl, br)
+  end
+
+  vim.bo[s.bg_buf].modifiable = true
+  api.nvim_buf_set_lines(s.bg_buf, 0, -1, false, lines)
+  vim.bo[s.bg_buf].modifiable = false
+  api.nvim_buf_clear_namespace(s.bg_buf, BG_NS, 0, -1)
+  for _, h in ipairs(hls) do
+    pcall(api.nvim_buf_add_highlight, s.bg_buf, BG_NS, h[4], h[1], h[2], h[3])
+  end
+end
+
+layout = function(s)
+  if not s or s.closing then return end
+  local cols = vim.o.columns
+  local total_lines = vim.o.lines
+  local rows = math.max(1, total_lines - vim.o.cmdheight)
+  local was_small = s.too_small
+  s.too_small = (cols < 80 or total_lines < 24)
+
+  if s.bg_win and api.nvim_win_is_valid(s.bg_win) then
+    api.nvim_win_set_config(s.bg_win, {
+      relative = 'editor',
+      row = 0,
+      col = 0,
+      width = cols,
+      height = rows,
+    })
+  end
+
+  if s.box then
+    if s.too_small then
+      if not was_small then
+        s.box.pause(true)
+      end
+      s.box.set_win_config({
+        relative = 'editor',
+        row = math.max(1, rows - 2),
+        col = math.max(1, cols - 2),
+        width = 1,
+        height = 1,
+        border = 'none',
+      })
+    else
+      if was_small and s.peer_status ~= 'disconnected' and s.link_status ~= 'reconnecting' then
+        s.box.pause(false)
+      end
+      local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
+      local avail_h = math.max(4, rows - 12)
+      local want_h = local_rep and math.min(avail_h, math.max(4, #local_rep.lines)) or 6
+      local edit_w = math.min(cols - 6, 72)
+      local edit_col = math.max(2, math.floor((cols - edit_w) / 2))
+      local edit_row = 6
+      s.box.set_win_config({
+        relative = 'editor',
+        row = edit_row,
+        col = edit_col,
+        width = edit_w,
+        height = want_h,
+        border = s.ascii and 'single' or 'rounded',
+        title = ' Duel Arena ',
+        title_pos = 'center',
+      })
+    end
+  end
+
+  render(s)
+end
+
+-- Opens the NeoQuest Duel UI.
+-- opts: { code?, invite?, url?, nick?, ascii?, colour?, link_bin?, on_exit?, no_standalone_quit? }
+function M.open(opts)
+  opts = opts or {}
+  if not session.can_open() then
+    return false
+  end
+  if active then
+    cleanup(active)
+  end
+
+  local st = store.load()
+  local gfx_mode, colour = canvas.mode(st.settings)
+  if opts.ascii ~= nil then gfx_mode = opts.ascii and 'ascii' or gfx_mode end
+  if opts.colour ~= nil then colour = opts.colour end
+
+  local nick = opts.nick or st.duel_nick
+  if not M.valid_nickname(nick) then
+    if opts.prompt_nick ~= false and #api.nvim_list_uis() > 0 then
+      local entered = fn.input('Choose a Duel nickname (1-16 A-Z, 0-9, space, - _): ')
+      if M.valid_nickname(entered) then
+        nick = entered
+        if store.save_duel_nick then store.save_duel_nick(nick) end
+      end
+    end
+    if not M.valid_nickname(nick) then
+      nick = 'Player'
+    end
+  end
+
+  local target = opts.invite or opts.url or vim.env.NEOQUEST_DUEL_SERVER or ''
+  local auto_join_code = nil
+  if opts.invite and link.valid_invite(opts.invite) then
+    auto_join_code = opts.invite:match('%.([A-Za-z2-9]+)$')
+  elseif opts.code then
+    if link.valid_invite(opts.code) then
+      target = opts.code
+      auto_join_code = opts.code:match('%.([A-Za-z2-9]+)$')
+    else
+      auto_join_code = M.normalize_code(opts.code)
+    end
+  end
+
+  session.enter()
+
+  local s = {
+    deck = M.load_deck(),
+    nick = nick,
+    cleared = cleared_lessons(st),
+    duel_record = st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 },
+    target = target,
+    link_bin = opts.link_bin,
+    ascii = (gfx_mode == 'ascii'),
+    colour = colour,
+    motion = st.settings.motion ~= false,
+    on_exit = opts.on_exit,
+    no_standalone_quit = opts.no_standalone_quit == true,
+    orig_win = api.nvim_get_current_win(),
+    orig_buf = api.nvim_get_current_buf(),
+    screen = 'lobby',
+    mode = 'normal',
+    lessons = { '1.1', '1.2' },
+    players = { nick, '' },
+    seat = 0,
+    round = 1,
+    you = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    foe = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    incoming = {},
+    sudden_ms = 90000,
+    rep_keys = 0,
+    last_state_seq = 0,
+    cast_seq = 0,
+    too_small = false,
+    closing = false,
+  }
+
+  local ok_init, init_err = pcall(function()
+    setup_highlights(colour)
+    local bg_buf = api.nvim_create_buf(false, true)
+    vim.bo[bg_buf].buftype = 'nofile'
+    vim.bo[bg_buf].bufhidden = 'wipe'
+    vim.bo[bg_buf].swapfile = false
+    vim.bo[bg_buf].modifiable = false
+    s.bg_buf = bg_buf
+
+    local cols = vim.o.columns
+    local rows = math.max(1, vim.o.lines - vim.o.cmdheight)
+    s.bg_win = api.nvim_open_win(bg_buf, false, {
+      relative = 'editor',
+      row = 0,
+      col = 0,
+      width = cols,
+      height = rows,
+      style = 'minimal',
+      focusable = false,
+      zindex = 40,
+    })
+    vim.wo[s.bg_win].wrap = false
+    vim.wo[s.bg_win].cursorline = false
+    vim.wo[s.bg_win].winhighlight = 'NormalFloat:Normal'
+
+    s.augroup = api.nvim_create_augroup('NeoQuestDuel', { clear = true })
+    api.nvim_create_autocmd('VimResized', {
+      group = s.augroup,
+      callback = function()
+        if not s.closing then layout(s) end
+      end,
+    })
+
+    active = s
+    if auto_join_code and target ~= '' then
+      s.pending_action = { kind = 'join', code = auto_join_code }
+      start_connection(s)
+    else
+      return_to_lobby(s)
+    end
+  end)
+
+  if not ok_init then
+    cleanup(s)
+    error(init_err)
+  end
+  return true
+end
+
+function M.close()
+  if active then
+    cleanup(active)
+  end
+end
+
+function M.is_open()
+  return active ~= nil and not active.closing
+end
+
+function M.debug_bg_lines()
+  if not active or not active.bg_buf or not api.nvim_buf_is_valid(active.bg_buf) then return {} end
+  return api.nvim_buf_get_lines(active.bg_buf, 0, -1, false)
+end
+
+function M.debug_state()
+  if not active then return nil end
+  return {
+    screen = active.screen,
+    code = active.code,
+    hp = active.you and active.you.hp or 0,
+    foe_hp = active.foe and active.foe.hp or 0,
+    energy = active.you and active.you.energy or 0,
+    combo = active.you and active.you.combo or 0,
+    rep_keys = active.rep_keys,
+    cur_rep_id = active.cur_rep and active.cur_rep.id or nil,
+    next_rep_id = active.next_rep and active.next_rep.id or nil,
+    too_small = active.too_small,
+    confirm_forfeit = active.confirm_forfeit == true,
+    last_state_seq = active.last_state_seq,
+    cast_seq = active.cast_seq,
+    error_msg = active.error_msg,
+  }
+end
+
+return M

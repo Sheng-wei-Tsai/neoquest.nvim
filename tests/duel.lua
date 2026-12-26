@@ -1,0 +1,423 @@
+-- Headless Neovim test suite for NeoQuest Duel (Task 5 & Task 6)
+-- Run via: make test-duel
+
+local root = vim.fn.getcwd()
+vim.opt.runtimepath:prepend(root)
+
+local api = vim.api
+local fn = vim.fn
+local uv = vim.uv or vim.loop
+
+local function fail(msg)
+  io.stderr:write('FAIL: ' .. tostring(msg) .. '\n')
+  os.exit(1)
+end
+
+local function assert_eq(got, want, label)
+  if got ~= want then
+    fail(string.format('%s: got %s, want %s', label, vim.inspect(got), vim.inspect(want)))
+  end
+end
+
+local function assert_true(cond, label)
+  if not cond then
+    fail(label)
+  end
+end
+
+local function wait_for(pred, timeout_ms, label)
+  local ok = vim.wait(timeout_ms or 3000, pred, 15)
+  if not ok then
+    fail('timed out waiting for: ' .. (label or 'condition'))
+  end
+end
+
+local function feed(keys)
+  local tc = api.nvim_replace_termcodes(keys, true, false, true)
+  api.nvim_feedkeys(tc, 'mx', false)
+end
+
+-- Create a fake helper script that communicates via JSON lines over stdin/stdout
+-- and reads scripted server messages from a control FIFO/file.
+local tmpdir = fn.tempname()
+fn.mkdir(tmpdir, 'p')
+
+local fake_bin = tmpdir .. '/fake-link'
+local log_in = tmpdir .. '/client_sent.jsonl'
+local script_in = tmpdir .. '/server_send.jsonl'
+
+local function write_file(path, text)
+  local f = assert(io.open(path, 'wb'))
+  f:write(text)
+  f:close()
+end
+
+local function append_file(path, text)
+  local f = assert(io.open(path, 'ab'))
+  f:write(text)
+  f:close()
+end
+
+local function read_file(path)
+  local f = io.open(path, 'rb')
+  if not f then return '' end
+  local d = f:read('*a')
+  f:close()
+  return d
+end
+
+-- Fake helper: Python script that echoes link online, logs every client line to log_in,
+-- and tails script_in to emit server lines on stdout.
+write_file(fake_bin, [[#!/usr/bin/env python3
+import json, os, sys, threading, time
+
+log_path = os.environ['FAKE_LOG_IN']
+script_path = os.environ['FAKE_SCRIPT_IN']
+crash_mode = os.environ.get('FAKE_CRASH', '')
+
+def emit(line):
+    sys.stdout.write(line.rstrip('\n') + '\n')
+    sys.stdout.flush()
+
+# Read target line
+target = sys.stdin.readline()
+if not target:
+    sys.exit(0)
+with open(log_path, 'a') as f:
+    f.write(target)
+
+if crash_mode == 'immediate':
+    sys.exit(1)
+
+emit('{"t":"link","status":"connecting","rtt_ms":0}')
+emit('{"t":"link","status":"online","rtt_ms":3}')
+
+stop = threading.Event()
+def tail_script():
+    pos = 0
+    while not stop.is_set():
+        if os.path.exists(script_path):
+            with open(script_path, 'r') as f:
+                f.seek(pos)
+                for line in f:
+                    if line.strip() == '__CRASH__':
+                        os._exit(2)
+                    if line.strip():
+                        emit(line)
+                pos = f.tell()
+        time.sleep(0.01)
+
+t = threading.Thread(target=tail_script, daemon=True)
+t.start()
+
+for line in sys.stdin:
+    with open(log_path, 'a') as f:
+        f.write(line)
+stop.set()
+]])
+fn.setfperm(fake_bin, 'rwxr-xr-x')
+
+vim.env.FAKE_LOG_IN = log_in
+vim.env.FAKE_SCRIPT_IN = script_in
+vim.env.NEOQUEST_LINK_BIN = fake_bin
+
+local function reset_fake()
+  write_file(log_in, '')
+  write_file(script_in, '')
+  vim.env.FAKE_CRASH = ''
+end
+
+local function server_push(tbl_or_raw)
+  if type(tbl_or_raw) == 'string' then
+    append_file(script_in, tbl_or_raw .. '\n')
+  else
+    append_file(script_in, vim.json.encode(tbl_or_raw) .. '\n')
+  end
+end
+
+local function client_sent_lines()
+  local raw = read_file(log_in)
+  local out = {}
+  for line in raw:gmatch('[^\n]+') do
+    local ok, obj = pcall(vim.json.decode, line)
+    if ok then out[#out + 1] = obj end
+  end
+  return out
+end
+
+local duel = require('neoquest.arcade.duel')
+local link = require('neoquest.arcade.link')
+assert_true(type(duel.open) == 'function', 'duel.open exists')
+assert_true(type(link.start) == 'function', 'link.start exists')
+
+-- Helper to get rendered bg lines
+local function bg_text()
+  local lines = duel.debug_bg_lines()
+  return table.concat(lines or {}, '\n')
+end
+
+-- Set terminal to 80x24
+vim.o.columns = 80
+vim.o.lines = 24
+
+-- =========================================================================
+-- Test 1: Lobby create, spaced uppercase code, join_request, accept, ready,
+--         countdown, immediate look-ahead swap on solve, state-only HP,
+--         out-of-order seq ignored, Tab+1..3 cast (no key count, inert in Insert),
+--         LOCK key inert in Normal/Visual/op-pending, FOG, Q confirm-once forfeit
+-- =========================================================================
+reset_fake()
+local ok_open = duel.open({
+  url = 'ws://127.0.0.1:8787/v1/duel',
+  nick = 'Ann',
+  no_standalone_quit = true,
+})
+assert_true(ok_open, 'duel.open succeeded')
+
+-- Press 1 in lobby to create normal room
+feed('1')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'hello' then return true end
+  end
+  return false
+end, 2000, 'hello sent')
+
+server_push({ t = 'welcome', v = 1 })
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'create' and m.mode == 'normal' then return true end
+  end
+  return false
+end, 2000, 'create normal sent')
+server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', '' }, mode = 'normal', lessons = { '1.1', '1.2', '1.4' } })
+wait_for(function() return bg_text():find('X K 7 F 2 A', 1, true) ~= nil end, 2000, 'spaced uppercase room code shown')
+
+-- Join request & accept
+server_push({ t = 'peer', status = 'join_request', name = 'Ben' })
+wait_for(function() return bg_text():find('Ben', 1, true) ~= nil end, 2000, 'join_request shows Ben')
+feed('y')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'accept' and m.yes == true then return true end
+  end
+  return false
+end, 2000, 'accept yes sent')
+
+server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1', '1.2', '1.4' } })
+wait_for(function() return bg_text():find('Both players seated', 1, true) ~= nil end, 2000, 'room screen both seated')
+
+-- Ready & countdown
+feed('<CR>')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'ready' then return true end
+  end
+  return false
+end, 2000, 'ready sent')
+
+server_push({ t = 'countdown', round = 1, ms = 3000 })
+wait_for(function() return duel.debug_state().screen == 'countdown' end, 2000, 'countdown screen')
+
+-- Deal two reps (1.1-01 current, 1.4-01 look-ahead with LOCK on w)
+local deck = duel.load_deck()
+local rep1 = deck['1.1-01']
+local rep2 = nil
+for id, r in pairs(deck) do
+  if r.locks and next(r.locks) ~= nil then
+    rep2 = r
+    break
+  end
+end
+assert_true(rep1 ~= nil and rep2 ~= nil, 'found rep1 and lockable rep2 in local deck')
+local lock_key = next(rep2.locks)
+local lock_par = rep2.locks[lock_key]
+
+server_push({ t = 'deal', round = 1, idx = 1, rep = rep1.id, par = rep1.par })
+server_push({ t = 'deal', round = 1, idx = 2, rep = rep2.id, curse = 'LOCK', lock_key = lock_key, par = lock_par })
+server_push({
+  t = 'state', seq = 5, round = 1,
+  you = { hp = 88, energy = 100, combo = 3, shields = 3, round_wins = 0 },
+  foe = { hp = 64, energy = 20, combo = 1, shields = 2, round_wins = 0 },
+  incoming = { { damage = 8, in_ms = 1100 } },
+  sudden_ms = 42000,
+})
+wait_for(function()
+  local st = duel.debug_state()
+  return st.screen == 'match' and st.hp == 88 and st.foe_hp == 64
+end, 2000, 'match screen shows state HP')
+
+-- Out-of-order state seq (seq=3 < 5) MUST be ignored
+server_push({
+  t = 'state', seq = 3, round = 1,
+  you = { hp = 12, energy = 0, combo = 0, shields = 0, round_wins = 0 },
+  foe = { hp = 99, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+  incoming = {},
+  sudden_ms = 90000,
+})
+vim.wait(100, function() return false end, 20)
+assert_eq(duel.debug_state().hp, 88, 'out-of-order seq ignored')
+
+-- Tab then 1 casts FOG without counting as keys and with increasing seq=1
+local keys_before_cast = duel.debug_state().rep_keys
+feed('<Tab>1')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'cast' and m.kind == 'FOG' and m.seq == 1 then return true end
+  end
+  return false
+end, 2000, 'Tab+1 sent cast FOG seq=1')
+assert_eq(duel.debug_state().rep_keys, keys_before_cast, 'Tab+1 did not count as rep keys')
+
+-- Solve rep1: look-ahead rep2 MUST appear immediately BEFORE any server reply!
+feed(rep1.solution)
+wait_for(function() return duel.debug_state().cur_rep_id == rep2.id end, 200, 'look-ahead rep2 shown immediately on solve')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'solve' and m.rep == rep1.id then return true end
+  end
+  return false
+end, 2000, 'solve sent to helper')
+
+-- Locked key MUST be inert in Normal, Visual, and operator-pending modes, and name the lock
+local cur_before = api.nvim_win_get_cursor(0)
+feed(lock_key)
+local cur_after = api.nvim_win_get_cursor(0)
+assert_eq(cur_after[1], cur_before[1], 'locked key inert row in Normal')
+assert_eq(cur_after[2], cur_before[2], 'locked key inert col in Normal')
+assert_true(bg_text():find(lock_key, 1, true) ~= nil, 'locked key named on screen')
+feed('v' .. lock_key .. '<Esc>')
+assert_eq(api.nvim_get_mode().mode, 'n', 'back to normal after visual locked key')
+feed('d' .. lock_key .. '<Esc>')
+assert_eq(api.nvim_get_mode().mode, 'n', 'back to normal after op-pending locked key')
+
+-- 80x24 fit check
+for idx, line in ipairs(duel.debug_bg_lines()) do
+  assert_true(fn.strdisplaywidth(line) <= 80, string.format('line %d exceeds 80 cols: %d', idx, fn.strdisplaywidth(line)))
+end
+
+-- Resize below 80x24 pauses display only and says match is still running
+vim.o.columns = 70
+vim.o.lines = 20
+api.nvim_exec_autocmds('VimResized', {})
+assert_true(duel.debug_state().too_small == true, 'too_small set on <80x24')
+assert_true(bg_text():lower():find('still running', 1, true) ~= nil, 'resize screen says match is still running')
+vim.o.columns = 80
+vim.o.lines = 24
+api.nvim_exec_autocmds('VimResized', {})
+assert_true(duel.debug_state().too_small == false, 'resumed on 80x24')
+
+-- Q asks once before forfeiting
+feed('Q')
+assert_true(duel.debug_state().confirm_forfeit == true, 'first Q asks confirmation')
+assert_true(duel.debug_state().screen == 'match', 'still in match after first Q')
+feed('Q')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do
+    if m.t == 'forfeit' then return true end
+  end
+  return false
+end, 2000, 'second Q sends forfeit')
+
+-- Round/match end while in Insert mode: typed text must NOT leak into result or player buffers
+local orig_buf = api.nvim_create_buf(false, true)
+api.nvim_buf_set_lines(orig_buf, 0, -1, false, { 'player-file-untouched' })
+server_push({ t = 'match_end', result = 'loss', reason = 'forfeit', match_id = 'm_test_1', stats = { your_damage = 8, foe_damage = 0, your_crits = 1, foe_crits = 0, your_keys = 2, foe_keys = 0, best_combo = 1, your_wins = 0, foe_wins = 1, rounds = 1 } })
+wait_for(function() return duel.debug_state().screen == 'result' end, 2000, 'result screen shown')
+assert_eq(api.nvim_get_mode().mode, 'n', 'normal mode on result screen')
+feed('xyz_should_go_nowhere')
+assert_eq(api.nvim_buf_get_lines(orig_buf, 0, -1, false)[1], 'player-file-untouched', 'player buffer untouched')
+duel.close()
+print('PASS Test 1: lobby, code, accept, ready, look-ahead, state seq, Tab cast, LOCK, resize, Q forfeit, result')
+
+-- =========================================================================
+-- Test 2: Hostile helper messages (control chars, unknown rep ID, Lua/Ex injection)
+-- =========================================================================
+reset_fake()
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+feed('1')
+server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1', '1.2' } })
+-- Unknown rep ID must trigger clean local error without crashing or executing anything
+server_push({ t = 'deal', round = 1, idx = 1, rep = ':!echo pwned | lua vim.g.pwned=1' })
+wait_for(function() return duel.debug_state().screen == 'error' end, 2000, 'unknown rep ID shows error screen')
+assert_true(vim.g.pwned == nil, 'hostile rep string was never executed')
+for _, l in ipairs(duel.debug_bg_lines()) do
+  assert_true(l:find('[%z\1-\31\127]') == nil, 'no raw control characters drawn')
+end
+duel.close()
+
+-- FOG in Normal (hides coach/label) and Hardcore (blinking target) + reconnect reloads both reps
+reset_fake()
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+feed('2')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do if m.t == 'hello' then return true end end
+  return false
+end, 2000, 'hello for fog test')
+server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'hardcore', lessons = { '1.1', '1.2' } })
+server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', curse = 'FOG', par = 1 })
+server_push({ t = 'deal', round = 1, idx = 2, rep = '1.1-02', par = 2 })
+wait_for(function() return duel.debug_state().screen == 'match' end, 2000, 'hardcore fog match')
+assert_true(bg_text():find('FOG active', 1, true) ~= nil, 'FOG hides coach text')
+-- Simulate reconnect: reconnecting -> online -> new deals reload both reps
+server_push({ t = 'link', status = 'reconnecting', rtt_ms = 0 })
+wait_for(function() return bg_text():find('RECONNECTING', 1, true) ~= nil end, 2000, 'reconnecting banner')
+server_push({ t = 'link', status = 'online', rtt_ms = 4 })
+server_push({ t = 'deal', round = 1, idx = 3, rep = '1.1-03', par = 3 })
+server_push({ t = 'deal', round = 1, idx = 4, rep = '1.1-04', par = 1 })
+wait_for(function() return duel.debug_state().cur_rep_id == '1.1-03' and duel.debug_state().next_rep_id == '1.1-04' end, 2000, 'both reps reloaded after reconnect')
+duel.close()
+
+-- Version error & helper crash & missing helper each show one plain sentence and a way home
+reset_fake()
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+feed('1')
+server_push({ t = 'error', code = 'version', msg = 'RAW_SERVER_TEXT_NEVER_SHOWN' })
+wait_for(function() return duel.debug_state().screen == 'error' end, 2000, 'version error screen')
+assert_true(bg_text():find('RAW_SERVER_TEXT_NEVER_SHOWN', 1, true) == nil, 'never shows raw server error text')
+assert_true(bg_text():lower():find('update', 1, true) ~= nil, 'local version sentence shown')
+duel.close()
+
+reset_fake()
+vim.env.FAKE_CRASH = 'immediate'
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+feed('1')
+wait_for(function() return duel.debug_state().screen == 'error' end, 2000, 'helper crash shows error screen')
+duel.close()
+
+vim.env.FAKE_CRASH = ''
+vim.env.NEOQUEST_LINK_BIN = tmpdir .. '/does-not-exist-link'
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+feed('1')
+wait_for(function() return duel.debug_state().screen == 'error' end, 2000, 'missing helper shows error screen')
+duel.close()
+vim.env.NEOQUEST_LINK_BIN = fake_bin
+
+-- =========================================================================
+-- Test 3: ASCII and no-colour modes + 10-match leak check
+-- =========================================================================
+local base_bufs = #api.nvim_list_bufs()
+local base_wins = #api.nvim_list_wins()
+for i = 1, 10 do
+  reset_fake()
+  duel.open({
+    url = 'ws://127.0.0.1:8787/v1/duel',
+    nick = 'Ann',
+    ascii = (i % 2 == 0),
+    colour = (i % 3 ~= 0),
+    no_standalone_quit = true,
+  })
+  feed('1')
+  server_push({ t = 'welcome', v = 1 })
+  server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1', '1.2' } })
+  wait_for(function() return duel.debug_state().screen == 'room' end, 2000, 'room ' .. i)
+  duel.close()
+end
+assert_eq(#api.nvim_list_wins(), base_wins, 'no window leak after 10 matches')
+assert_true(#api.nvim_list_bufs() <= base_bufs + 2, 'no buffer leak after 10 matches')
+print('PASS Test 2 & 3: hostile helper defense, errors, crash/missing helper, ASCII/no-colour, 10x leak check')
+
+fn.delete(tmpdir, 'rf')
+print('ALL DUEL HEADLESS TESTS PASSED')
