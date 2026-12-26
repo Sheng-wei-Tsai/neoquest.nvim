@@ -10,6 +10,7 @@
 #   make test FILE=combo   # run tests/neoquest/combo_spec.lua only
 
 NVIM       := nvim
+GO         := $(if $(GOROOT),$(GOROOT)/bin/go,go)
 INIT       := tests/minimal_init.lua
 TESTS_DIR  := tests/neoquest
 
@@ -50,3 +51,9 @@ test-arcade:
 .PHONY: test-install
 test-install:
 	@sh tests/install.sh
+
+.PHONY: test-deck
+test-deck:
+	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/deck.lua
+	@cd link && $(GO) test -v -race ./internal/deck/...
