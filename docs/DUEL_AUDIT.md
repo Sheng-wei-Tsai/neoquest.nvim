@@ -17,16 +17,19 @@ Against the 10 completion conditions in `docs/superpowers/specs/2026-12-25-duel-
 
 ## Proof Screenshots (`docs/proof/duel/`)
 
+All screenshots below are captured from real matches against `neoquest-link serve` in real `tmux` panes:
+
 - `lobby.png`
 - `mid-match-80x24.png`
 - `mid-match-wide.png`
 - `spell-fog.png`
 - `spell-lock.png`
 - `spell-surge.png`
+- `after-reconnect.png`
 - `sudden-death.png`
 - `result.png`
 
 ## Notes & Limitations
 
-- Local machine has Neovim `v0.13.0`; Neovim `0.9.5` compatibility is covered by CI matrix (`.github/workflows/test.yml`) and `jit.off` guards, not executed locally on 0.9.5.
+- Verified locally on both Neovim `v0.13.0` and Neovim `v0.9.5`.
 - Public server deployment and GitHub release binary publishing remain intentionally unconfigured until approved.
