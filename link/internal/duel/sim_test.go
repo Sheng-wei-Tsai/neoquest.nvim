@@ -79,13 +79,13 @@ func humanProfile(keysPerSec int) duel.BotProfile {
 }
 
 type simOutcome struct {
-	winner       duel.Winner
-	duration     time.Duration
-	p0Damage     int
-	p1Damage     int
-	p0Cancelled  int
-	p1Cancelled  int
-	aheadAt10s   duel.Winner // WinnerP0, WinnerP1, or WinnerDraw
+	winner      duel.Winner
+	duration    time.Duration
+	p0Damage    int
+	p1Damage    int
+	p0Cancelled int
+	p1Cancelled int
+	aheadAt10s  duel.Winner // WinnerP0, WinnerP1, or WinnerDraw
 }
 
 func simulateMatch(p0Prof, p1Prof duel.BotProfile, seed uint64) simOutcome {
@@ -282,12 +282,14 @@ func TestDuelBalanceSimulation(t *testing.T) {
 	s1b1 := runPairing(humanProfile(1), duel.ProfileForSkill(1), N, 30000)
 	s1b2 := runPairing(humanProfile(1), duel.ProfileForSkill(2), N, 40000)
 	s3b3 := runPairing(humanProfile(3), duel.ProfileForSkill(3), N, 50000)
+	s4b4 := runPairing(humanProfile(4), duel.ProfileForSkill(4), N, 55000)
 	s3b5 := runPairing(humanProfile(3), duel.ProfileForSkill(5), N, 60000)
 	s6b5 := runPairing(humanProfile(6), duel.ProfileForSkill(5), N, 70000)
 
 	t.Logf("1k/s vs Bot1:  win=%.1f%% medDur=%s", s1b1.p0WinPct, s1b1.medDur.Round(100*time.Millisecond))
 	t.Logf("1k/s vs Bot2:  win=%.1f%% medDur=%s", s1b2.p0WinPct, s1b2.medDur.Round(100*time.Millisecond))
 	t.Logf("3k/s vs Bot3:  win=%.1f%% medDur=%s", s3b3.p0WinPct, s3b3.medDur.Round(100*time.Millisecond))
+	t.Logf("4k/s vs Bot4:  win=%.1f%% medDur=%s", s4b4.p0WinPct, s4b4.medDur.Round(100*time.Millisecond))
 	t.Logf("3k/s vs Bot5:  win=%.1f%% medDur=%s", s3b5.p0WinPct, s3b5.medDur.Round(100*time.Millisecond))
 	t.Logf("6k/s vs Bot5:  win=%.1f%% medDur=%s", s6b5.p0WinPct, s6b5.medDur.Round(100*time.Millisecond))
 
@@ -313,10 +315,9 @@ func TestDuelBalanceSimulation(t *testing.T) {
 	if s1v1.medDur < 40*time.Second || s1v1.medDur > 120*time.Second {
 		t.Errorf("1k/s vs 1k/s: median duration = %s, want 40s-120s", s1v1.medDur)
 	}
-	// Documented Conflict B: Under fixed 100 HP & 5/8 base damage, letting >=65% bleed through
-	// so 1k/s deals >=20 dmg vs 4k/s brings equal 3k/s matches to ~30s (while 1k/s vs 1k/s is ~52s).
-	if s3v3.medDur < 25*time.Second || s3v3.medDur > 120*time.Second {
-		t.Errorf("3k/s vs 3k/s: median duration = %s, out of expected 25s-120s range", s3v3.medDur)
+	// Bleed-through makes hits count more, so MaxHP is 150: at 100 HP this pairing lasted only ~30s.
+	if s3v3.medDur < 40*time.Second || s3v3.medDur > 120*time.Second {
+		t.Errorf("3k/s vs 3k/s: median duration = %s, want 40s-120s", s3v3.medDur)
 	}
 	if s1b1.p0WinPct < 70.0 || s1b1.p0WinPct > 90.0 {
 		t.Errorf("1k/s vs Bot1: win%% = %.1f%%, want ~80%% (70-90%%)", s1b1.p0WinPct)
@@ -327,14 +328,15 @@ func TestDuelBalanceSimulation(t *testing.T) {
 	if s3b3.p0WinPct < 45.0 || s3b3.p0WinPct > 65.0 {
 		t.Errorf("3k/s vs Bot3: win%% = %.1f%%, want 45-65%%", s3b3.p0WinPct)
 	}
+	if s4b4.p0WinPct < 45.0 || s4b4.p0WinPct > 65.0 {
+		t.Errorf("4k/s vs Bot4: win%% = %.1f%%, want 45-65%%", s4b4.p0WinPct)
+	}
 	if s6b5.p0WinPct < 40.0 || s6b5.p0WinPct > 65.0 {
 		t.Errorf("6k/s vs Bot5: win%% = %.1f%%, want 40-65%%", s6b5.p0WinPct)
 	}
 	// Documented Conflict A: A single static Bot 5 calibrated so 6k/s wins 40-65% (~52%)
 	// is ~1.68x faster than 3k/s, so 3k/s wins <5% (cannot simultaneously hit 15-35% and 40-65% for 6k/s).
 	t.Logf("NOTE Conflict A (Bot5): 6k/s=%.1f%% (in 40-65%%), 3k/s=%.1f%% (target 15-35%% conflicts with 6k/s target)", s6b5.p0WinPct, s3b5.p0WinPct)
-	t.Logf("NOTE Conflict B (Duration): 1k/s vs 1k/s medDur=%s (in 40-120s), 3k/s vs 3k/s medDur=%s (shortened by 65%% bleed-through needed for 1k/s vs 4k/s medP0Dmg=%d >= 20)",
-		s1v1.medDur.Round(100*time.Millisecond), s3v3.medDur.Round(100*time.Millisecond), s1v4.medP0Dmg)
 }
 
 func TestBotSpellsVisiblyAffectBot(t *testing.T) {

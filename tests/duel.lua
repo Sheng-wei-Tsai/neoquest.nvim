@@ -563,6 +563,8 @@ assert_eq(duel.debug_state().clipped_count, 0, 'countdown screen has 0 clipped l
 server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', par = 1 })
 server_push({ t = 'state', seq = 1, round = 1, you = { hp = 72, energy = 100, combo = 6, shields = 3, round_wins = 1 }, foe = { hp = 41, energy = 80, combo = 3, shields = 2, round_wins = 1 }, incoming = { { damage = 12, in_ms = 1100 } }, sudden_ms = 42000 })
 wait_for(function() return duel.debug_state().screen == 'match' end, 2000, 'match 80x24')
+server_push({ t = 'state', seq = 2, round = 1, you = { hp = 150, energy = 100, combo = 6, shields = 3, round_wins = 1 }, foe = { hp = 75, energy = 80, combo = 3, shields = 2, round_wins = 1 }, incoming = { { damage = 12, in_ms = 1100 } }, sudden_ms = 42000 })
+wait_for(function() return bg_text():find('150', 1, true) ~= nil end, 2000, 'full 150 HP is shown, not clamped to 100')
 assert_eq(duel.debug_state().clipped_count, 0, 'match screen has 0 clipped lines at 80x24')
 assert_true(duel.debug_ui_win_config() == nil, 'ui_win closed during match')
 

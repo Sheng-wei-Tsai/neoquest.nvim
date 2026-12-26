@@ -15,6 +15,7 @@ local session = require('neoquest.arcade.session')
 local store = require('neoquest.arcade.store')
 
 local BG_NS = api.nvim_create_namespace('neoquest_duel_bg')
+local MAX_HP = 150 -- keep in step with MaxHP in link/internal/duel/rules.go
 local ROOM_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 local active = nil
@@ -1177,8 +1178,8 @@ local function handle_server_msg(s, msg)
     s.countdown_ms = tonumber(msg.ms) or 3000
     s.cur_rep = nil
     s.next_rep = nil
-    s.you = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
-    s.foe = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.you = { hp = MAX_HP, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.foe = { hp = MAX_HP, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
     s.incoming = {}
     s.sudden_ms = 90000
     render(s)
@@ -1224,11 +1225,11 @@ local function handle_server_msg(s, msg)
       return
     end
     s.last_state_seq = seq
-    local prev_hp = s.you and s.you.hp or 100
-    local prev_foe_hp = s.foe and s.foe.hp or 100
+    local prev_hp = s.you and s.you.hp or MAX_HP
+    local prev_foe_hp = s.foe and s.foe.hp or MAX_HP
     if type(msg.you) == 'table' then
       s.you = {
-        hp = math.max(0, math.min(100, tonumber(msg.you.hp) or 0)),
+        hp = math.max(0, math.min(MAX_HP, tonumber(msg.you.hp) or 0)),
         energy = math.max(0, math.min(100, tonumber(msg.you.energy) or 0)),
         combo = math.max(0, tonumber(msg.you.combo) or 0),
         shields = math.max(0, tonumber(msg.you.shields) or 0),
@@ -1237,7 +1238,7 @@ local function handle_server_msg(s, msg)
     end
     if type(msg.foe) == 'table' then
       s.foe = {
-        hp = math.max(0, math.min(100, tonumber(msg.foe.hp) or 0)),
+        hp = math.max(0, math.min(MAX_HP, tonumber(msg.foe.hp) or 0)),
         energy = math.max(0, math.min(100, tonumber(msg.foe.energy) or 0)),
         combo = math.max(0, tonumber(msg.foe.combo) or 0),
         shields = math.max(0, tonumber(msg.foe.shields) or 0),
@@ -1500,8 +1501,8 @@ render = function(s)
     local my_name = (s.seat == 0) and (s.players[1] or s.nick) or (s.players[2] or s.nick)
     local foe_name = (s.seat == 0) and (s.players[2] or 'Foe') or (s.players[1] or 'Foe')
     local e_icon = ascii and 'E' or '⚡'
-    local you_bar = bar_str(s.you.hp, 100, 16, ascii)
-    local foe_bar = bar_str(s.foe.hp, 100, 16, ascii)
+    local you_bar = bar_str(s.you.hp, MAX_HP, 16, ascii)
+    local foe_bar = bar_str(s.foe.hp, MAX_HP, 16, ascii)
 
     local you_line = string.format(' YOU %-10s HP %s %3d x%-2d %s%3d/100 %s',
       clip_width(my_name, 10), you_bar, s.you.hp, s.you.combo, e_icon, s.you.energy,
@@ -1778,8 +1779,8 @@ function M.open(opts)
     players = { nick, '' },
     seat = 0,
     round = 1,
-    you = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
-    foe = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    you = { hp = MAX_HP, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    foe = { hp = MAX_HP, energy = 0, combo = 0, shields = 3, round_wins = 0 },
     incoming = {},
     sudden_ms = 90000,
     rep_keys = 0,

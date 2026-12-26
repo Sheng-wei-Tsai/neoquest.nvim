@@ -4,7 +4,7 @@ import "time"
 
 // Binding game constants from docs/superpowers/specs/2026-12-25-duel-design.md.
 const (
-	MaxHP     = 100
+	MaxHP     = 150 // keep in step with MAX_HP in lua/neoquest/arcade/duel.lua
 	MaxEnergy = 100
 
 	BaseSolveDamage = 5
