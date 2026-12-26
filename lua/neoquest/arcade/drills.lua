@@ -83,7 +83,7 @@ M.lessons = {
     skills = { 'e', 'W', 'B', 'E' },
     desc = 'Jump to word ends with e and cross symbols with W B E',
     goal_seconds = 35,
-    goal_keys = 18,
+    goal_keys = 23,
   },
 }
 
@@ -606,43 +606,45 @@ end
 -- Lesson 1.5: Word Edges (e, W, B, E)
 -- =========================================================================
 local SPEC_1_5 = {
-  { skill = 'e', dist = 1 },
-  { skill = 'e', dist = 2 },
-  { skill = 'W', dist = 1 },
-  { skill = 'W', dist = 2 },
-  { skill = 'B', dist = 1 },
-  { skill = 'B', dist = 2 },
-  { skill = 'E', dist = 1 },
-  { skill = 'E', dist = 2 },
-  { skill = 'W', dist = 3 },
-  { skill = 'E', dist = 3 },
+  { kind = 'e',   dist = 1, skill = 'e' },
+  { kind = 'W',   dist = 2, skill = 'W' },
+  { kind = 'B',   dist = 2, skill = 'B' },
+  { kind = 'E',   dist = 2, skill = 'E' },
+  { kind = 'We',  dist = 1, skill = 'W' },
+  { kind = 'Be',  dist = 1, skill = 'B' },
+  { kind = 'jWW', dist = 2, skill = 'W' },
+  { kind = 'kEE', dist = 2, skill = 'E' },
+  { kind = 'WWe', dist = 2, skill = 'e' },
+  { kind = 'BBe', dist = 2, skill = 'e' },
 }
 
 local function gen_1_5(n, rng, force_skill)
   local slot = SPEC_1_5[((n - 1) % #SPEC_1_5) + 1]
+  local kind = force_skill or slot.kind
   local skill = force_skill or slot.skill
-  local dist = slot.dist
-  if force_skill then
-    dist = ((n - 1) % 3) + 1
-  end
+  local dist = force_skill and (((n - 1) % 3) + 1) or slot.dist
 
   local lines, starts, ends
-  local start_r, start_c, target_c
+  local start_r, target_r, start_c, target_c, sol, par
 
-  if skill == 'e' then
+  if kind == 'e' then
     lines, starts, ends = make_word_lines(rng, 5, 6)
     start_r = rng(1, 5)
+    target_r = start_r
     local wi = rng(1, 5 - dist)
     start_c = starts[start_r][wi]
     target_c = ends[start_r][wi + dist - 1]
-  else
+    sol = string.rep('e', dist)
+    par = dist
+  elseif kind == 'W' or kind == 'B' or kind == 'E' then
     lines, starts, ends = make_punct_lines(rng, 4, 5)
     start_r = rng(1, 4)
-    if skill == 'W' then
+    target_r = start_r
+    if kind == 'W' then
       local wi = rng(1, 4 - dist)
       start_c = starts[start_r][wi]
       target_c = starts[start_r][wi + dist]
-    elseif skill == 'B' then
+    elseif kind == 'B' then
       local wi = rng(1 + dist, 4)
       start_c = starts[start_r][wi]
       target_c = starts[start_r][wi - dist]
@@ -651,26 +653,55 @@ local function gen_1_5(n, rng, force_skill)
       start_c = starts[start_r][wi]
       target_c = ends[start_r][wi + dist - 1]
     end
+    sol = string.rep(kind, dist)
+    par = dist
+  elseif kind == 'We' or kind == 'WWe' then
+    lines, starts, ends = make_punct_lines(rng, 4, 5)
+    start_r = rng(1, 4)
+    target_r = start_r
+    local wi = rng(1, 4 - dist)
+    start_c = starts[start_r][wi]
+    target_c = starts[start_r][wi + dist] + 2
+    sol = string.rep('W', dist) .. 'e'
+    par = dist + 1
+  elseif kind == 'Be' or kind == 'BBe' then
+    lines, starts, ends = make_punct_lines(rng, 4, 5)
+    start_r = rng(1, 4)
+    target_r = start_r
+    local wi = rng(1 + dist, 4)
+    start_c = starts[start_r][wi]
+    target_c = starts[start_r][wi - dist] + 2
+    sol = string.rep('B', dist) .. 'e'
+    par = dist + 1
+  elseif kind == 'jWW' then
+    lines, starts, ends = make_punct_lines(rng, 4, 5)
+    start_r = rng(1, 3)
+    target_r = start_r + 1
+    start_c = 0
+    target_c = starts[target_r][1 + dist]
+    sol = 'j' .. string.rep('W', dist)
+    par = 1 + dist
+  else -- 'kEE'
+    lines, starts, ends = make_punct_lines(rng, 4, 5)
+    target_r = rng(1, 3)
+    start_r = target_r + 1
+    start_c = 0
+    target_c = ends[target_r][dist]
+    sol = 'k' .. string.rep('E', dist)
+    par = 1 + dist
   end
 
-  local sol = string.rep(skill, dist)
-  local ch = lines[start_r]:sub(target_c + 1, target_c + 1)
-  local kind_desc = ({
-    e = 'word end',
-    W = 'next WORD start',
-    B = 'previous WORD start',
-    E = 'WORD end',
-  })[skill]
+  local ch = lines[target_r]:sub(target_c + 1, target_c + 1)
 
   return {
     lines = lines,
     cursor = { start_r, start_c },
-    goal = { cursor = { start_r, target_c } },
+    goal = { cursor = { target_r, target_c } },
     mode = 'n',
     skill = skill,
-    par = dist,
+    par = par,
     solution = sol,
-    coach = string.format('Press %s (%dx) to jump to %s "%s" on line %d.', skill, dist, kind_desc, ch, start_r),
+    coach = string.format('Press %s to reach "%s" (L%d, C%d).', format_move_steps(sol), ch, target_r, target_c + 1),
   }
 end
 
@@ -801,39 +832,69 @@ end
 local function gen_boss_p3(n, rng)
   local tpl = BOSS_EDIT_POOL[((n - 1 + rng(0, #BOSS_EDIT_POOL - 1)) % #BOSS_EDIT_POOL) + 1]
   local before_line, ins_col, ins_text, after_line, word = tpl[1], tpl[2], tpl[3], tpl[4], tpl[5]
-  local lines = {
-    '-- Null Wyrm Core --',
-    'phase_three = "active_seal"',
-    before_line,
-    'wyrm_status = "vulnerable"',
-  }
-  local goal_lines = copy_lines(lines)
-  goal_lines[3] = after_line
 
-  local move = ''
-  local start_r, start_c = 3, ins_col
-  if n % 3 == 2 then
-    move = 'j'
-    start_r = 2
-  elseif n % 3 == 0 then
-    move = 'k'
-    start_r = 4
+  local variant = ((n - 1) % 4) + 1
+  local lines, target_r, start_r, start_c, move
+
+  if variant == 1 then
+    target_r = 3
+    lines = {
+      '-- Null Wyrm Core Seal --',
+      'phase_three = "active_seal"',
+      before_line,
+      'wyrm_status = "vulnerable!"',
+      'ward_matrix = "calibrated"',
+    }
+    start_r, start_c = 2, ins_col - 1
+    move = 'jl'
+  elseif variant == 2 then
+    target_r = 3
+    lines = {
+      '-- Null Wyrm Core Seal --',
+      'phase_three = "active_seal"',
+      before_line,
+      'wyrm_status = "vulnerable!"',
+      'ward_matrix = "calibrated"',
+    }
+    start_r, start_c = 4, ins_col + 1
+    move = 'kh'
+  elseif variant == 3 then
+    target_r = 4
+    lines = {
+      '-- Null Wyrm Core Seal --',
+      'phase_three = "active_seal"',
+      'ward_matrix = "calibrated"',
+      before_line,
+      'wyrm_status = "vulnerable!"',
+    }
+    start_r, start_c = 2, ins_col - 1
+    move = 'jjl'
+  else
+    target_r = 2
+    lines = {
+      '-- Null Wyrm Core Seal --',
+      before_line,
+      'phase_three = "active_seal"',
+      'wyrm_status = "vulnerable!"',
+      'ward_matrix = "calibrated"',
+    }
+    start_r, start_c = 2, ins_col - 3
+    move = 'lll'
   end
+
+  local goal_lines = copy_lines(lines)
+  goal_lines[target_r] = after_line
 
   local sol = move .. 'i' .. ins_text .. '<Esc>'
   local par = #move + 1 + #ins_text + 1
-  local coach
-  if move == '' then
-    coach = string.format('P3: Press i, type "%s", then <Esc> to patch "%s".', ins_text, word)
-  else
-    coach = string.format('P3: Press %s, i, type "%s", then <Esc> for "%s".', format_move_steps(move), ins_text, word)
-  end
+  local coach = string.format('P3: Press %s, i, type "%s", then <Esc> for "%s".',
+    format_move_steps(move), ins_text, word)
 
   return {
     lines = lines,
     cursor = { start_r, start_c },
     goal = { lines = goal_lines },
-    mark = { 3, ins_col },
+    mark = { target_r, ins_col },
     mode = 'n',
     skill = (n % 2 == 0) and '<Esc>' or 'i',
     par = par,
