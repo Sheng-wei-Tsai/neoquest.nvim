@@ -30,7 +30,7 @@ local ERROR_MESSAGES = {
   server_full = 'Server is full right now. Please try again later.',
   forbidden = 'Only the host machine can create a room on a LAN server.',
   protocol_violation = 'Connection closed: received invalid data from server.',
-  missing = 'Duel helper (neoquest-link) not found. Build it with `make link` or install a release with Duel.',
+  missing = 'Duel helper (neoquest-link) not found. Build with: make link',
   crashed = 'Connection helper stopped unexpectedly.',
   offline = 'Lost connection to the Duel server.',
   invalid_target = 'Invalid server URL or invite code.',
@@ -365,6 +365,18 @@ local function close_match_box(s)
   leave_insert_and_cmd()
 end
 
+local function close_ui_win(s)
+  close_win_safe(s.ui_win)
+  delete_buf_safe(s.ui_buf)
+  s.ui_win = nil
+  s.ui_buf = nil
+end
+
+local function clear_cmdline()
+  pcall(api.nvim_echo, { { '' } }, false, {})
+  pcall(vim.cmd, 'redraw')
+end
+
 local function focus_ui_buf(s, keymaps_fn)
   leave_insert_and_cmd()
   local old = s.ui_buf
@@ -376,16 +388,18 @@ local function focus_ui_buf(s, keymaps_fn)
   s.ui_buf = ub
 
   if not s.ui_win or not api.nvim_win_is_valid(s.ui_win) then
+    -- Place inside blank interior margin (row=1, col=1) so it NEVER clips the bottom-right border.
     s.ui_win = api.nvim_open_win(ub, true, {
       relative = 'editor',
-      row = math.max(1, vim.o.lines - 2),
-      col = math.max(1, vim.o.columns - 2),
+      row = 1,
+      col = 1,
       width = 1,
       height = 1,
       style = 'minimal',
       border = 'none',
       zindex = 55,
     })
+    vim.wo[s.ui_win].winhighlight = 'NormalFloat:Normal'
   else
     api.nvim_win_set_buf(s.ui_win, ub)
     api.nvim_set_current_win(s.ui_win)
@@ -448,6 +462,7 @@ end
 
 local function ensure_match_box(s)
   if s.box then return end
+  close_ui_win(s)
   local function on_quit_match()
     if s.closing or s.screen ~= 'match' then return end
     if not s.confirm_forfeit then
@@ -598,6 +613,10 @@ return_to_lobby = function(s)
   if s.closing then return end
   close_match_box(s)
   stop_helper(s)
+  -- Item 7: refresh record and cleared lessons from disk on every return to lobby.
+  local fresh_st = store.load()
+  s.duel_record = fresh_st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
+  s.cleared = cleared_lessons(fresh_st)
   s.screen = 'lobby'
   s.code = nil
   s.players = { s.nick, '' }
@@ -619,6 +638,7 @@ return_to_lobby = function(s)
     end, opts)
     vim.keymap.set('n', 'j', function()
       local input = fn.input('Room code or LAN invite: ')
+      clear_cmdline()
       if not input or input == '' then return end
       if link.valid_invite(input) then
         s.target = input
@@ -638,6 +658,7 @@ return_to_lobby = function(s)
     end, opts)
     vim.keymap.set('n', 'n', function()
       local nn = fn.input('Nickname (1-16 A-Z, 0-9, space, - _): ')
+      clear_cmdline()
       if M.valid_nickname(nn) then
         s.nick = nn
         if store.save_duel_nick then store.save_duel_nick(nn) end
@@ -996,10 +1017,14 @@ render = function(s)
 
   local lines = {}
   local hls = {}
+  s.clipped_count = 0
 
   local function set_row(r, content, hl)
     if r < 1 or r > rows then return end
     local clean = sanitize_text(content)
+    if fn.strdisplaywidth(clean) > inner then
+      s.clipped_count = s.clipped_count + 1
+    end
     lines[r] = vt .. pad_right(clean, inner) .. vt
     if hl then
       hls[#hls + 1] = { r - 1, #vt, #lines[r] - #vt, hl }
@@ -1043,9 +1068,9 @@ render = function(s)
     set_row(12, '  [n] Change Nickname', 'NeoQuestArcadeDim')
     set_row(13, '  [q] Return Home', 'NeoQuestArcadeDim')
     if not s.target or s.target == '' then
-      set_row(15, '  Public server is not available yet. Local & LAN play:', 'NeoQuestArcadeWarn')
-      set_row(16, '    Local : neoquest serve        then neoquest duel --server ws://127.0.0.1:8787/v1/duel', 'NeoQuestArcadeDim')
-      set_row(17, '    LAN   : neoquest serve --lan  then share the nq1.<ip:port>.<pin>.<code> invite', 'NeoQuestArcadeDim')
+      set_row(15, '  No public server configured yet. Local & LAN options:', 'NeoQuestArcadeWarn')
+      set_row(16, '    Local: neoquest serve  (ws://127.0.0.1:8787/v1/duel)', 'NeoQuestArcadeDim')
+      set_row(17, '    LAN  : neoquest serve --lan  (share the nq1 invite)', 'NeoQuestArcadeDim')
     end
     if s.flash_msg then
       set_row(rows - 2, '  ' .. s.flash_msg, 'NeoQuestArcadeWarn')
@@ -1298,6 +1323,7 @@ function M.open(opts)
   if not M.valid_nickname(nick) then
     if opts.prompt_nick ~= false and #api.nvim_list_uis() > 0 then
       local entered = fn.input('Choose a Duel nickname (1-16 A-Z, 0-9, space, - _): ')
+      clear_cmdline()
       if M.valid_nickname(entered) then
         nick = entered
         if store.save_duel_nick then store.save_duel_nick(nick) end
@@ -1423,6 +1449,11 @@ function M.debug_bg_lines()
   return api.nvim_buf_get_lines(active.bg_buf, 0, -1, false)
 end
 
+function M.debug_ui_win_config()
+  if not active or not active.ui_win or not api.nvim_win_is_valid(active.ui_win) then return nil end
+  return api.nvim_win_get_config(active.ui_win)
+end
+
 function M.debug_state()
   if not active then return nil end
   return {
@@ -1437,6 +1468,7 @@ function M.debug_state()
     next_rep_id = active.next_rep and active.next_rep.id or nil,
     too_small = active.too_small,
     box_paused = active.box and active.box.paused == true or false,
+    clipped_count = active.clipped_count or 0,
     confirm_forfeit = active.confirm_forfeit == true,
     last_state_seq = active.last_state_seq,
     cast_seq = active.cast_seq,
