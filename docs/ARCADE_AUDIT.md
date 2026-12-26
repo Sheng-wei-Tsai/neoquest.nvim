@@ -170,7 +170,18 @@ The fourth independent QA review of `35880bc` confirmed the lock-free installer 
 
 Gemini 4 Neon played from an empty save to the boss win at 80x24 and 160x45 with real keys, including wrong keys, a mid-lesson quit and one boss loss. No blocker was found. Two findings were fixed before merging, each with a regression test:
 
-- A stray edit on another line silently blocked the rep. The coach now names the changed line and says to press `u`.
+- A stray edit on another line silently blocked the rep. The coach now says what changed and to press `u`.
 - Weak-spot drills overwrote the lesson's fewest keys and history. They now keep XP, skill samples and practice time only. Drill rounds saved by earlier builds are not marked, so they stay in lesson records.
 
 Still open, by expected gain in fun: hide exact answers in later reps, vary the words in boss phase 3, mix keys in weak-spot drills, let short lessons reach the weak-spot threshold (five samples), centre the arena on wide screens, and buffer extra keys between reps.
+
+## Release check, 2026-12-26
+
+GPT-6.3 Astra tested independently: clean Ubuntu 22.04 (arm64, emulated amd64) and Debian 12 (arm64) containers installed the bundled Neovim as a normal user, played lesson 1.1 with real keys and kept progress after reopening. No blocker. Fixed before release:
+
+- Neovim 0.13 could stop at an E1568 "Press ENTER" prompt when the terminal answered slowly. The launcher now sets `NVIM_NOTTYFAST`.
+- An installer cut off mid-download now runs nothing and fails.
+- RPG mission text no longer shows the buffer behind it, and `q` on the standalone RPG dashboard leaves the game.
+- `neoquest uninstall` prints the right RPG save path, and several README statements were corrected.
+
+Known: on Alpine the installer stops with a clear message but leaves two empty folders, `~/.local/bin` and `~/.local/share`.

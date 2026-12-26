@@ -17,7 +17,7 @@ end, {
     return {
       "arcade", "learn", "start", "hint", "skip", "stats", "dashboard",
       "reset", "scan", "battle", "leaderboard", "login",
-      "chapter", "profile",
+      "chapter", "chapters", "coach", "create",
     }
   end,
   desc = "NeoQuest — Neovim learning game",
