@@ -118,6 +118,7 @@ type Server struct {
 	mu         sync.Mutex
 	rooms      map[string]*room
 	connsByIP  map[string]int
+	stopping   bool // set by Shutdown
 	joinsByIP  map[string][]time.Time
 	lanClaimed bool
 }
@@ -128,8 +129,8 @@ type clientConn struct {
 	ip        string
 	localHost bool
 	sendCh    chan []byte
-	closed  chan struct{}
-	closeMu sync.Once
+	closed    chan struct{}
+	closeMu   sync.Once
 
 	mu      sync.Mutex
 	greeted bool
@@ -268,8 +269,14 @@ func (s *Server) logf(format string, args ...any) {
 }
 
 func (s *Server) Shutdown(ctx context.Context) error {
+	// From here on handleWS takes no new connection, so wg cannot grow from zero during Wait.
+	s.mu.Lock()
+	s.stopping = true
+	s.mu.Unlock()
+
 	s.cancel()
-	err := s.httpSrv.Shutdown(ctx)
+	// Close, not Shutdown: a graceful stop waits seconds for connections that never send a request.
+	err := s.httpSrv.Close()
 
 	s.mu.Lock()
 	rooms := make([]*room, 0, len(s.rooms))
@@ -283,7 +290,16 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		r.closeAll()
 	}
 
-	s.wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		s.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 	s.logf("server stopped")
 	return err
 }
@@ -371,12 +387,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 
 	ip := s.clientIP(r)
 	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		http.Error(w, "server stopping", http.StatusServiceUnavailable)
+		return
+	}
 	if s.connsByIP[ip] >= s.cfg.MaxConnsPerIP {
 		s.mu.Unlock()
 		http.Error(w, "too many connections", http.StatusTooManyRequests)
 		return
 	}
 	s.connsByIP[ip]++
+	s.wg.Add(1) // before Accept: http.Server.Shutdown does not wait for upgraded connections
 	s.mu.Unlock()
 
 	releaseIP := func() {
@@ -394,6 +416,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil {
 		releaseIP()
+		s.wg.Done()
 		return
 	}
 	conn.SetReadLimit(s.cfg.MaxMessageBytes)
@@ -408,7 +431,6 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		seat:      -1,
 	}
 
-	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		defer releaseIP()
@@ -912,6 +934,14 @@ func (s *Server) handleResume(c *clientConn, token string) {
 			Lessons: rm.lessons,
 		})
 
+		// The host may have missed the request, so ask again.
+		if matchedSeat == 0 && rm.pending != nil {
+			rm.pending.mu.Lock()
+			joinerName := rm.pending.name
+			rm.pending.mu.Unlock()
+			c.enqueue(proto.ServerMessage{Type: "peer", Status: "join_request", Name: joinerName})
+		}
+
 		if rm.match != nil && !rm.match.Finished() {
 			outs, _ := rm.match.Apply(duel.Player(matchedSeat), duel.Event{Kind: duel.EvReconnect}, time.Now())
 			rm.emitOutsLocked(outs)
@@ -940,6 +970,16 @@ func (rm *room) confirmToken(seat int, c *clientConn) {
 	rm.mu.Unlock()
 }
 
+// turnAway frees a waiting joiner from the room and says why.
+func (c *clientConn) turnAway(code, msg string) {
+	c.mu.Lock()
+	c.room = nil
+	c.seat = -1
+	c.pending = false
+	c.mu.Unlock()
+	c.sendErr(code, msg)
+}
+
 func (rm *room) handleAccept(yes bool) {
 	rm.mu.Lock()
 	defer rm.mu.Unlock()
@@ -951,12 +991,7 @@ func (rm *room) handleAccept(yes bool) {
 	rm.lastActive = time.Now()
 
 	if !yes {
-		joiner.mu.Lock()
-		joiner.room = nil
-		joiner.seat = -1
-		joiner.pending = false
-		joiner.mu.Unlock()
-		joiner.sendErr("rejected", "host declined")
+		joiner.turnAway("rejected", "host declined")
 		return
 	}
 
@@ -1231,6 +1266,10 @@ func (rm *room) handleLeave(c *clientConn) {
 			})
 		}
 		if rm.seats[0].client == nil && rm.seats[1].client == nil {
+			if rm.pending != nil {
+				rm.pending.turnAway("not_found", "host left")
+				rm.pending = nil
+			}
 			rm.closeLocked()
 		}
 	}

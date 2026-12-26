@@ -43,12 +43,12 @@ type BotResult struct {
 }
 
 type botProfile struct {
-	thinkBase  time.Duration
-	perKey     time.Duration
-	jitter     time.Duration
-	critProb   float64
-	missProb   float64
-	castProb   float64
+	thinkBase time.Duration
+	perKey    time.Duration
+	jitter    time.Duration
+	critProb  float64
+	missProb  float64
+	castProb  float64
 }
 
 // Skill profiles calibrated so:

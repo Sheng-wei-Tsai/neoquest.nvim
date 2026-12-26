@@ -569,4 +569,3 @@ func TestBridgeRejectsHostileServerMessagesAndBotHardening(t *testing.T) {
 		}
 	})
 }
-
