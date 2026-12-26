@@ -51,6 +51,7 @@ jobs:
           go run golang.org/x/vuln/cmd/govulncheck@latest ./...
           go test -race ./...
           cd ..
+          make link
           make test-deck
           make test-duel
           sh scripts/duel-mitm.sh --prove

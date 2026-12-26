@@ -27,7 +27,7 @@ All screenshots below are captured from real matches against `neoquest-link serv
 - `spell-surge.png`
 - `after-reconnect.png`
 - `sudden-death.png`
-- `result.png`
+- `result.png` (practice match against the skill 5 bot, lost by KO)
 
 ## Notes & Limitations
 
