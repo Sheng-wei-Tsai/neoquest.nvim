@@ -341,7 +341,8 @@ function M.ring(pct, cols, rows, stops, mode, center_lines)
       local start_row = math.floor((rows - show_n) / 2) + 1
       for idx = 1, show_n do
         local txt = tostring(center_lines[idx] or '')
-        if #txt > hole_w then txt = txt:sub(1, hole_w) end
+        -- Drop the unit instead of cutting it: "26 keys" becomes "26", not "26 key"
+        if #txt > hole_w then txt = (txt:match('^(%S+)%s') or txt):sub(1, hole_w) end
         local row_i = start_row + idx - 1
         local start_col = math.floor((cols - #txt) / 2) + 1
         local lbl_hl = (idx == 1) and M.STOPS.center or M.STOPS.sub

@@ -1483,6 +1483,13 @@ do
     -- Clamping: -25 equals 0, 180 equals 100
     assert(vim.deep_equal(canvas.ring(-25, 16, 7, stops, 'full').lines, r0.lines), 'negative pct must clamp to 0')
     assert(vim.deep_equal(canvas.ring(180, 16, 7, stops, 'full').lines, r100.lines), '>100 pct must clamp to 100')
+
+    -- A label too long for the hole keeps whole words ("26"), never a cut one ("26 key")
+    local small = table.concat(canvas.ring(96, 18, 6, stops, 'full', { '96%', '26 keys', '/25 keys' }).lines, '\n')
+    assert(small:find('26', 1, true) and small:find('/25', 1, true), 'small ring lost its value:\n' .. small)
+    assert(not small:find('k', 1, true), 'small ring shows a cut word:\n' .. small)
+    local big = table.concat(canvas.ring(96, 30, 12, stops, 'full', { '96%', '26 keys', '/25 keys' }).lines, '\n')
+    assert(big:find('26 keys', 1, true) and big:find('/25 keys', 1, true), 'big ring must keep the unit:\n' .. big)
   end
 
   -- 3) Line chart tests: 0, 1, 20, and all-equal values across all 3 modes

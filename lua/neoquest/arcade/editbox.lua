@@ -453,6 +453,7 @@ function M.open(opts)
   vim.wo[box.win].relativenumber = false
   vim.wo[box.win].wrap = false
   vim.wo[box.win].signcolumn = 'no'
+  vim.wo[box.win].winhighlight = 'NormalFloat:Normal,FloatBorder:NeoQuestArcadeBorder,FloatTitle:NeoQuestArcadeTitle'
 
   local function check_state()
     if box.closing or box.paused or box.transitioning or not box.rep then return end

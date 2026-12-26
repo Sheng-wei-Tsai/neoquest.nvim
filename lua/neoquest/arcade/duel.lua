@@ -1647,6 +1647,12 @@ render = function(s)
   api.nvim_buf_set_lines(s.bg_buf, 0, -1, false, lines)
   vim.bo[s.bg_buf].modifiable = false
   api.nvim_buf_clear_namespace(s.bg_buf, BG_NS, 0, -1)
+  for r, line in ipairs(lines) do
+    if vim.startswith(line, vt) then
+      hls[#hls + 1] = { r - 1, 0, #vt, 'NeoQuestArcadeBorder' }
+      hls[#hls + 1] = { r - 1, #line - #vt, #line, 'NeoQuestArcadeBorder' }
+    end
+  end
   for _, h in ipairs(hls) do
     pcall(api.nvim_buf_add_highlight, s.bg_buf, BG_NS, h[4], h[1], h[2], h[3])
   end
