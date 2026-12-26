@@ -90,14 +90,24 @@ func LANTLSConfig(cert tls.Certificate) *tls.Config {
 	}
 }
 
-// DetectPrivateIP finds a non-loopback private IPv4 address on this host.
+// DetectPrivateIP finds the private IPv4 address a friend on the same network can reach.
+// It prefers the address of the default route, and skips VPN tunnels and container bridges.
 func DetectPrivateIP() (string, error) {
+	preferred := ""
+	// Connecting UDP sends no packet; it only asks the system which address it would use.
+	if c, err := net.Dial("udp4", "192.0.2.1:9"); err == nil {
+		if ua, ok := c.LocalAddr().(*net.UDPAddr); ok {
+			preferred = ua.IP.String()
+		}
+		_ = c.Close()
+	}
+	var candidates []string
 	ifaces, err := net.Interfaces()
 	if err != nil {
 		return "", err
 	}
 	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 || !sharedInterface(iface) {
 			continue
 		}
 		addrs, err := iface.Addrs()
@@ -111,9 +121,28 @@ func DetectPrivateIP() (string, error) {
 			}
 			ip4 := ipNet.IP.To4()
 			if ip4 != nil && ip4.IsPrivate() {
-				return ip4.String(), nil
+				if ip4.String() == preferred {
+					return preferred, nil
+				}
+				candidates = append(candidates, ip4.String())
 			}
 		}
 	}
+	if len(candidates) > 0 {
+		return candidates[0], nil
+	}
 	return "", errors.New("no private IPv4 address found")
+}
+
+// sharedInterface reports whether other machines on the local network can reach this interface.
+func sharedInterface(iface net.Interface) bool {
+	if iface.Flags&net.FlagPointToPoint != 0 {
+		return false
+	}
+	for _, p := range []string{"docker", "br-", "veth", "virbr", "vmnet", "vboxnet", "bridge", "utun", "tun", "tap", "wg", "tailscale"} {
+		if strings.HasPrefix(iface.Name, p) {
+			return false
+		}
+	}
+	return true
 }

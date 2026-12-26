@@ -63,9 +63,12 @@ test-duel:
 	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/duel.lua
 
+# No VCS stamp or debug info, so the same source always gives the same bytes.
+LINK_FLAGS := -trimpath -buildvcs=false -ldflags "-s -w"
+
 .PHONY: link
 link:
-	@cd link && CGO_ENABLED=0 $(GO) build -trimpath -o neoquest-link .
+	@cd link && CGO_ENABLED=0 $(GO) build $(LINK_FLAGS) -o neoquest-link .
 
 .PHONY: link-release
 link-release:
@@ -74,7 +77,16 @@ link-release:
 		os=$${pair%% *}; arch=$${pair##* }; \
 		out="dist/link/neoquest-link-$${os}-$${arch}"; \
 		echo "Building $$out..."; \
-		(cd link && CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" $(GO) build -trimpath -o "../$$out" .) || exit 1; \
+		(cd link && CGO_ENABLED=0 GOOS="$$os" GOARCH="$$arch" $(GO) build $(LINK_FLAGS) -o "../$$out" .) || exit 1; \
 	done
 	@cd dist/link && (command -v sha256sum >/dev/null 2>&1 && sha256sum neoquest-link-* || shasum -a 256 neoquest-link-*) > SHA256SUMS
 	@cat dist/link/SHA256SUMS
+
+# Rebuilds the helper for every platform and checks it against the SHA-256 pins in install.sh.
+.PHONY: check-link-pins
+check-link-pins: link-release
+	@while read -r sum name; do \
+		grep -A2 "LINK_ASSET=\"$$name\"" install.sh | grep -q "LINK_SHA256=\"$$sum\"" \
+			|| { echo "install.sh pin is wrong for $$name (built $$sum)"; exit 1; }; \
+	done < dist/link/SHA256SUMS
+	@echo "OK: install.sh pins match the source build"

@@ -37,7 +37,8 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
 
       - uses: rhysd/action-setup-vim@v1
         with:
@@ -56,8 +57,27 @@ jobs:
           make test-duel
           sh scripts/duel-mitm.sh --prove
 
-  # Clean machine, no Neovim: install from this commit with the bundled Neovim, then run it.
+  # Rebuild the Duel helper from source and prove it is byte-identical to the pins in install.sh.
+  helper:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: link/go.mod
+          cache-dependency-path: link/go.sum
+
+      - run: make check-link-pins
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: neoquest-link
+          path: dist/link/
+
+  # Clean machine, no Neovim: install from this commit with the bundled Neovim and Duel helper, then run it.
   install:
+    needs: helper
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -66,6 +86,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: neoquest-link
+          path: ${{ runner.temp }}/link
+
       - name: Install, update and uninstall
         env:
           NEOQUEST_FORCE_BUNDLED_NVIM: '1'
@@ -73,8 +98,13 @@ jobs:
           uname -sm
           git archive --format=tar.gz --prefix=neoquest/ -o "$RUNNER_TEMP/src.tar.gz" HEAD
           export NEOQUEST_SOURCE_URL="file://$RUNNER_TEMP/src.tar.gz"
+          case "$(uname -s)" in Darwin) os=darwin ;; *) os=linux ;; esac
+          case "$(uname -m)" in x86_64) arch=amd64 ;; *) arch=arm64 ;; esac
+          export NEOQUEST_LINK_URL="file://$RUNNER_TEMP/link/neoquest-link-$os-$arch"
           sh install.sh
           "$HOME/.local/bin/neoquest" --version
+          helper=$(find "$HOME/.local/share/neoquest/releases" -path '*/bin/neoquest-link' | head -n 1)
+          "$helper" version
           sh install.sh
           "$HOME/.local/bin/neoquest" --version
           "$HOME/.local/bin/neoquest" uninstall

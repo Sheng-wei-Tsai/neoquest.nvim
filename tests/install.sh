@@ -36,6 +36,9 @@ tree_digest() {
   )
 }
 
+# Never download the published Duel helper during tests; Test 17 covers it with local files.
+export NEOQUEST_LINK_VERSION=none
+
 REAL_NVIM=$(command -v nvim) || fail "nvim must be on PATH to run tests/install.sh"
 
 # Build a local source tarball of this repo
@@ -55,7 +58,7 @@ mkdir -p "$SRC_STAGE_V2/scripts" "$SRC_STAGE_V2/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE_V2/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE_V2/plugin"
 cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE_V2/link/internal/deck/deck.json"
-sed 's/NEOQUEST_VERSION="0.3.0"/NEOQUEST_VERSION="0.3.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
+sed 's/NEOQUEST_VERSION="0.4.0"/NEOQUEST_VERSION="0.4.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
 chmod +x "$SRC_STAGE_V2/scripts/neoquest"
 SRC_TAR_V2="$TEST_ROOT/neoquest-src-v2.tar.gz"
 tar -czf "$SRC_TAR_V2" -C "$TEST_ROOT/src-stage-v2" "neoquest.nvim-master"
@@ -119,7 +122,7 @@ BUNDLED_NVIM=$(find "$H1/data/neoquest/releases" -maxdepth 3 -path '*/nvim-v0.12
 printf '%s\n' "$OUT1" | grep -q 'export PATH=' || fail "Test 1: expected PATH instruction"
 
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.3.0' || fail "Test 1: --version failed"
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.4.0' || fail "Test 1: --version failed"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 1: --self-test failed without system nvim"
 
@@ -187,7 +190,7 @@ if env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   fail "Test 5: truncated tarball should have failed"
 fi
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.3.0' || fail "Test 5: old install broke after failed update"
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.4.0' || fail "Test 5: old install broke after failed update"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 5: old install failed self-test"
 printf 'PASS Test 5: interrupted download keeps old version working\n'
@@ -201,7 +204,7 @@ env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   NEOQUEST_NVIM_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
   sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 6: update did not reuse installed bundled Neovim"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q '0.3.1-updated' || fail "Test 6: updated version not active"
+  "$H1/.local/bin/neoquest" --version | grep -q '0.4.1-updated' || fail "Test 6: updated version not active"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 6: updated install failed self-test"
 NVIM_DIRS=$(find "$H1/data/neoquest/releases" -mindepth 1 -maxdepth 1 -type d -name 'nvim-v0.12.7-*' | wc -l | tr -d ' ')
@@ -639,6 +642,26 @@ env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR
   sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
 env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" uninstall >/dev/null 2>&1
 [ ! -e "$H17C/.local/bin/neoquest" ] || fail "Test 17c: uninstall did not remove launcher symlink"
+
+# A failed download, a helper that cannot run, and an unknown platform all keep single-player working
+printf '#!/bin/sh\nexit 126\n' > "$TEST_ROOT/broken-link"
+SHIM17="$TEST_ROOT/shim17"
+mkdir -p "$SHIM17"
+printf '#!/bin/sh\necho Plan9\n' > "$SHIM17/uname"
+chmod +x "$SHIM17/uname"
+for case17 in "download failed|$PATH|file:///nonexistent/link|$LINK17_SHA" \
+  "cannot run|$PATH|file://$TEST_ROOT/broken-link|$(sha256_file "$TEST_ROOT/broken-link")" \
+  "no Duel helper for this platform|$SHIM17:$PATH|file://$FAKE_LINK17|$LINK17_SHA"; do
+  want17=${case17%%|*}; rest17=${case17#*|}
+  path17=${rest17%%|*}; rest17=${rest17#*|}
+  H17D=$(mktemp -d "$TEST_ROOT/h17d.XXXXXX")
+  OUT17D=$(env HOME="$H17D" XDG_DATA_HOME="$H17D/data" PATH="$path17" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+    NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="${rest17%%|*}" NEOQUEST_LINK_SHA256="${rest17#*|}" \
+    sh "$REPO_ROOT/install.sh" 2>&1) || fail "Test 17d ($want17): install failed"
+  printf '%s' "$OUT17D" | grep -q "$want17" || fail "Test 17d: expected '$want17', got: $OUT17D"
+  "$H17D/.local/bin/neoquest" --version >/dev/null || fail "Test 17d ($want17): single-player broken"
+  if find "$H17D/data" -name neoquest-link | grep -q .; then fail "Test 17d ($want17): unusable helper installed"; fi
+done
 printf 'PASS Test 17: Duel helper optional install (unpinned, bad checksum fallback, valid file://, update, uninstall)\n'
 
 # -------------------------------------------------------------------------

@@ -20,13 +20,30 @@ Open NeoQuest (`neoquest` or `:NeoQuest arcade`) and press **`d`** for Duel (or 
 4. Your friend runs `neoquest duel nq1.<ip:port>.<pin>.<code>` (or presses **`j`** in their Duel lobby and pastes the invite).
 5. You see your friend's nickname and press **`y`** to accept, then both press **`Enter`** to start!
 
-## Building the Helper
+### If your friend cannot connect
 
-Until a release with prebuilt `neoquest-link` binaries is published, build the helper locally:
+- Both computers must be on the same Wi-Fi. Guest networks often block computers from seeing each other.
+- Allow the connection if the host's firewall asks about `neoquest-link`. On macOS, also allow your terminal app under **System Settings > Privacy & Security > Local Network**, on both computers.
+- Invites stop working when the host leaves the room. Ask for a new one.
+
+## The Helper Program
+
+Duel uses a small helper, `neoquest-link`. The installer downloads the version pinned in `install.sh` and checks its SHA-256. If that fails, single-player still works; run the installer again to retry.
+
+From a checkout, or to build it yourself (Go 1.26 or newer):
 
 ```sh
-make link
+make link              # build for this computer
+make check-link-pins   # rebuild every platform and compare with the pins in install.sh
 ```
+
+Any change under `link/` changes those bytes, so it needs a new helper version: bump `buildVersion` in `link/main.go` and the version and SHA-256 pins in `install.sh`, then publish the files as release `link-v<version>`.
+
+## Security
+
+- LAN matches use TLS 1.3. The invite carries the host's full certificate fingerprint, so nobody on the network can read or change the match without it. Send invites over a chat you trust.
+- The host must accept each player, and the server decides damage, health and results.
+- The server trusts each player's own game to report solved reps, within speed limits. A modified game can cheat, so play with friends.
 
 ## Advanced: Manual CLI Server
 

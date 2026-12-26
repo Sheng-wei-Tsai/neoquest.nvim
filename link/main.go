@@ -16,7 +16,7 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
 
-const buildVersion = "0.1.0-dev"
+const buildVersion = "0.1.0"
 
 func main() {
 	if len(os.Args) < 2 {
