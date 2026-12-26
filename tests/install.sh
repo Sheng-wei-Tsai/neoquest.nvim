@@ -40,19 +40,21 @@ REAL_NVIM=$(command -v nvim) || fail "nvim must be on PATH to run tests/install.
 
 # Build a local source tarball of this repo
 SRC_STAGE="$TEST_ROOT/src-stage/neoquest.nvim-master"
-mkdir -p "$SRC_STAGE/scripts"
+mkdir -p "$SRC_STAGE/scripts" "$SRC_STAGE/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE/plugin"
 cp "$REPO_ROOT/scripts/neoquest" "$SRC_STAGE/scripts/neoquest"
+cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE/link/internal/deck/deck.json"
 cp "$REPO_ROOT/LICENSE" "$SRC_STAGE/LICENSE"
 SRC_TAR="$TEST_ROOT/neoquest-src.tar.gz"
 tar -czf "$SRC_TAR" -C "$TEST_ROOT/src-stage" "neoquest.nvim-master"
 
 # Build a second version source tarball for update testing
 SRC_STAGE_V2="$TEST_ROOT/src-stage-v2/neoquest.nvim-master"
-mkdir -p "$SRC_STAGE_V2/scripts"
+mkdir -p "$SRC_STAGE_V2/scripts" "$SRC_STAGE_V2/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE_V2/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE_V2/plugin"
+cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE_V2/link/internal/deck/deck.json"
 sed 's/NEOQUEST_VERSION="0.3.0"/NEOQUEST_VERSION="0.3.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
 chmod +x "$SRC_STAGE_V2/scripts/neoquest"
 SRC_TAR_V2="$TEST_ROOT/neoquest-src-v2.tar.gz"
@@ -582,3 +584,78 @@ chmod +x "$SHIM16/nvim"
 OUT16=$(env -u NVIM_NOTTYFAST PATH="$SHIM16:$PATH" "$REPO_ROOT/scripts/neoquest")
 [ "$OUT16" = "NOTTYFAST=1" ] || fail "Test 16: launcher did not set NVIM_NOTTYFAST: $OUT16"
 printf 'PASS Test 16: launcher avoids the E1568 startup prompt\n'
+
+# -------------------------------------------------------------------------
+# Test 17: Duel helper optional install (unpinned, valid file://, bad checksum, update, uninstall)
+# -------------------------------------------------------------------------
+H17="$TEST_ROOT/h17"
+mkdir -p "$H17"
+OUT17A=$(env HOME="$H17" XDG_DATA_HOME="$H17/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" 2>&1)
+printf '%s' "$OUT17A" | grep -q 'Duel helper is not included' || fail "Test 17a: missing unpinned Duel notice"
+[ -x "$H17/.local/bin/neoquest" ] || fail "Test 17a: single-player command missing"
+# Verify installed copy ships byte-identical deck.json and opens Duel lobby without helper
+INST_DECK17=$(find "$H17/data/neoquest/releases" -name deck.json | head -n 1)
+[ -n "$INST_DECK17" ] || fail "Test 17a: installed copy missing deck.json"
+cmp -s "$REPO_ROOT/link/internal/deck/deck.json" "$INST_DECK17" || fail "Test 17a: installed deck.json differs from source"
+env HOME="$H17" XDG_DATA_HOME="$H17/data" "$H17/.local/bin/neoquest" --self-test || fail "Test 17a: installed --self-test (Duel lobby without helper) failed"
+
+# Fake helper binary for file:// checksum tests
+FAKE_LINK17="$TEST_ROOT/fake-neoquest-link"
+printf '#!/bin/sh\necho fake-link\n' > "$FAKE_LINK17"
+chmod +x "$FAKE_LINK17"
+if command -v sha256sum >/dev/null 2>&1; then
+  LINK17_SHA=$(sha256sum "$FAKE_LINK17" | awk '{print $1}')
+else
+  LINK17_SHA=$(shasum -a 256 "$FAKE_LINK17" | awk '{print $1}')
+fi
+
+# Bad checksum must NOT break single-player install
+H17B="$TEST_ROOT/h17b"
+mkdir -p "$H17B"
+OUT17B=$(env HOME="$H17B" XDG_DATA_HOME="$H17B/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  sh "$REPO_ROOT/install.sh" 2>&1)
+printf '%s' "$OUT17B" | grep -q 'SHA-256 mismatch' || fail "Test 17b: expected bad checksum warning"
+"$H17B/.local/bin/neoquest" --version >/dev/null || fail "Test 17b: single-player broken after bad helper checksum"
+if find "$H17B/data/neoquest/releases" -name neoquest-link | grep -q .; then
+  fail "Test 17b: bad checksum helper should not be installed"
+fi
+
+# Valid pinned file:// helper installs, updates cleanly, and uninstalls cleanly
+H17C="$TEST_ROOT/h17c"
+mkdir -p "$H17C"
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="$LINK17_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
+find "$H17C/data/neoquest/releases" -name neoquest-link | grep -q . || fail "Test 17c: valid helper not installed"
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" --self-test || fail "Test 17c: installed --self-test (Duel lobby with helper) failed"
+# Update
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="$LINK17_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" uninstall >/dev/null 2>&1
+[ ! -e "$H17C/.local/bin/neoquest" ] || fail "Test 17c: uninstall did not remove launcher symlink"
+printf 'PASS Test 17: Duel helper optional install (unpinned, bad checksum fallback, valid file://, update, uninstall)\n'
+
+# -------------------------------------------------------------------------
+# Test 18 (Item 4): neoquest serve --lan propagates failure exit code; duel --server without value exits 2
+# -------------------------------------------------------------------------
+FAIL_LINK18="$TEST_ROOT/fail-link"
+cat > "$FAIL_LINK18" <<'EOF'
+#!/bin/sh
+echo "bad flag" >&2
+exit 2
+EOF
+chmod +x "$FAIL_LINK18"
+if env NEOQUEST_LINK_BIN="$FAIL_LINK18" "$REPO_ROOT/scripts/neoquest" serve --lan --bogus >/dev/null 2>&1; then
+  fail "Test 18a: neoquest serve --lan exited 0 when helper failed"
+fi
+RC18B=0
+OUT18B=$("$REPO_ROOT/scripts/neoquest" duel --server 2>&1) || RC18B=$?
+[ "$RC18B" -eq 2 ] || fail "Test 18b: neoquest duel --server without value exited $RC18B, want 2"
+printf '%s' "$OUT18B" | grep -q 'Usage:' || fail "Test 18b: neoquest duel --server without value did not print usage"
+printf 'PASS Test 18 (Item 4): serve --lan returns real exit code and duel --server requires value\n'
