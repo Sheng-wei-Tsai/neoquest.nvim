@@ -37,6 +37,8 @@ local ERROR_MESSAGES = {
   unknown_rep = 'Connection closed: server sent an unknown exercise ID.',
   deck_missing = 'Duel exercise deck is missing. Please reinstall NeoQuest.',
   deck_corrupt = 'Duel exercise deck is damaged. Please reinstall NeoQuest.',
+  no_lan = 'No private Wi-Fi/LAN network found on this machine.',
+  srv_failed = 'Could not start the local Duel server.',
 }
 
 local function plugin_root()
@@ -314,6 +316,53 @@ local function stop_helper(s)
   end
 end
 
+local function stop_job(jid)
+  if type(jid) == 'number' and jid > 0 then
+    pcall(fn.chanclose, jid, 'stdin')
+    pcall(fn.jobstop, jid)
+  end
+end
+
+local function stop_managed_procs(s)
+  if s.bot_jid then
+    stop_job(s.bot_jid)
+    s.bot_jid = nil
+  end
+  if s.local_srv_jid then
+    stop_job(s.local_srv_jid)
+    s.local_srv_jid = nil
+    s.local_srv_pid = nil
+  end
+end
+
+local function copy_to_clipboard(text)
+  if fn.executable('pbcopy') == 1 then
+    fn.system({ 'pbcopy' }, text)
+    if vim.v.shell_error == 0 then return true end
+  elseif fn.executable('wl-copy') == 1 then
+    fn.system({ 'wl-copy' }, text)
+    if vim.v.shell_error == 0 then return true end
+  elseif fn.executable('xclip') == 1 then
+    fn.system({ 'xclip', '-selection', 'clipboard' }, text)
+    if vim.v.shell_error == 0 then return true end
+  end
+  if fn.has('clipboard') == 1 then
+    local ok = pcall(fn.setreg, '+', text)
+    if ok then return true end
+  end
+  return false
+end
+
+local function wrap_chunks(text, max_w)
+  local out = {}
+  local i = 1
+  while i <= #text do
+    out[#out + 1] = text:sub(i, i + max_w - 1)
+    i = i + max_w
+  end
+  return out
+end
+
 cleanup = function(s)
   if not s or s.closing then return end
   s.closing = true
@@ -322,6 +371,7 @@ cleanup = function(s)
   stop_timer(s.fx_timer)
   stop_fog_blink(s)
   stop_helper(s)
+  stop_managed_procs(s)
   if s.box then
     s.box.close()
     s.box = nil
@@ -594,6 +644,9 @@ show_error = function(s, code, return_lobby)
   if s.closing then return end
   close_match_box(s)
   stop_helper(s)
+  stop_managed_procs(s)
+  s.is_practice = false
+  s.lan_invite = nil
   s.screen = 'error'
   s.error_msg = ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
   s.error_can_lobby = (return_lobby ~= false)
@@ -609,15 +662,165 @@ show_error = function(s, code, return_lobby)
   layout(s)
 end
 
+local start_practice_bot
+local start_wifi_host
+local show_bot_skill_picker
+
+start_practice_bot = function(s, skill)
+  if s.closing then return end
+  local bin = link.find_bin(s.link_bin)
+  if not bin then
+    show_error(s, 'missing', true)
+    return
+  end
+  close_match_box(s)
+  stop_helper(s)
+  stop_managed_procs(s)
+  s.is_practice = true
+  s.practice_skill = skill
+  s.lan_invite = nil
+  s.screen = 'connecting'
+  s.flash_msg = nil
+  render(s)
+
+  local srv_buf = ''
+  local started = false
+  local jid = fn.jobstart({ bin, 'serve', '--addr', '127.0.0.1:0', '--exit-on-stdin-eof' }, {
+    stdout_buffered = false,
+    stderr_buffered = false,
+    on_stdout = function(_, data)
+      if s.closing or started or type(data) ~= 'table' then return end
+      for i = 1, #data do
+        srv_buf = srv_buf .. data[i] .. '\n'
+        local ws_url = srv_buf:match('listening:%s*(ws://127%.0%.0%.1:%d+/v1/duel)')
+        if ws_url then
+          started = true
+          vim.schedule(function()
+            if s.closing or not s.local_srv_jid then return end
+            s.target = ws_url
+            s.practice_url = ws_url
+            s.pending_action = { kind = 'create', mode = 'normal' }
+            start_connection(s)
+          end)
+          return
+        end
+      end
+    end,
+    on_exit = function()
+      vim.schedule(function()
+        if not s.closing and not started and s.local_srv_jid then
+          s.local_srv_jid = nil
+          show_error(s, 'srv_failed', true)
+        end
+      end)
+    end,
+  })
+  if type(jid) ~= 'number' or jid <= 0 then
+    show_error(s, 'srv_failed', true)
+    return
+  end
+  s.local_srv_jid = jid
+  pcall(function() s.local_srv_pid = fn.jobpid(jid) end)
+end
+
+start_wifi_host = function(s)
+  if s.closing then return end
+  local bin = link.find_bin(s.link_bin)
+  if not bin then
+    show_error(s, 'missing', true)
+    return
+  end
+  close_match_box(s)
+  stop_helper(s)
+  stop_managed_procs(s)
+  s.is_practice = false
+  s.lan_invite = nil
+  s.screen = 'connecting'
+  s.flash_msg = nil
+  render(s)
+
+  local srv_buf = ''
+  local err_buf = ''
+  local started = false
+  local jid = fn.jobstart({ bin, 'serve', '--lan', '--addr', 'auto:0', '--exit-on-stdin-eof' }, {
+    stdout_buffered = false,
+    stderr_buffered = false,
+    on_stdout = function(_, data)
+      if s.closing or started or type(data) ~= 'table' then return end
+      for i = 1, #data do
+        srv_buf = srv_buf .. data[i] .. '\n'
+        local inv = srv_buf:match('invite:%s*(nq1%.%S+)')
+        if inv and link.valid_invite(inv) then
+          started = true
+          vim.schedule(function()
+            if s.closing or not s.local_srv_jid then return end
+            s.lan_invite = inv
+            s.target = inv
+            s.pending_action = { kind = 'create', mode = 'normal' }
+            start_connection(s)
+          end)
+          return
+        end
+      end
+    end,
+    on_stderr = function(_, data)
+      if type(data) == 'table' then
+        err_buf = err_buf .. table.concat(data, '\n')
+      end
+    end,
+    on_exit = function()
+      vim.schedule(function()
+        if not s.closing and not started and s.local_srv_jid then
+          s.local_srv_jid = nil
+          if err_buf:lower():find('no private', 1, true) then
+            show_error(s, 'no_lan', true)
+          else
+            show_error(s, 'srv_failed', true)
+          end
+        end
+      end)
+    end,
+  })
+  if type(jid) ~= 'number' or jid <= 0 then
+    show_error(s, 'srv_failed', true)
+    return
+  end
+  s.local_srv_jid = jid
+  pcall(function() s.local_srv_pid = fn.jobpid(jid) end)
+end
+
+show_bot_skill_picker = function(s)
+  if s.closing then return end
+  if not link.find_bin(s.link_bin) then
+    show_error(s, 'missing', true)
+    return
+  end
+  s.screen = 'bot_skill'
+  focus_ui_buf(s, function(ub, opts)
+    for sk = 1, 5 do
+      vim.keymap.set('n', tostring(sk), function()
+        start_practice_bot(s, sk)
+      end, opts)
+    end
+    vim.keymap.set('n', '<Esc>', function() return_to_lobby(s) end, opts)
+    vim.keymap.set('n', 'q', function() return_to_lobby(s) end, opts)
+    vim.keymap.set('n', 'l', function() return_to_lobby(s) end, opts)
+  end)
+  layout(s)
+end
+
 return_to_lobby = function(s)
   if s.closing then return end
   close_match_box(s)
   stop_helper(s)
+  stop_managed_procs(s)
   -- Item 7: refresh record and cleared lessons from disk on every return to lobby.
   local fresh_st = store.load()
   s.duel_record = fresh_st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
   s.cleared = cleared_lessons(fresh_st)
   s.screen = 'lobby'
+  s.is_practice = false
+  s.lan_invite = nil
   s.code = nil
   s.players = { s.nick, '' }
   s.pending_joiner = nil
@@ -628,11 +831,21 @@ return_to_lobby = function(s)
   s.flash_msg = nil
   s.link_status = 'idle'
   focus_ui_buf(s, function(ub, opts)
+    vim.keymap.set('n', 'b', function()
+      show_bot_skill_picker(s)
+    end, opts)
+    vim.keymap.set('n', 'w', function()
+      start_wifi_host(s)
+    end, opts)
     vim.keymap.set('n', '1', function()
+      s.is_practice = false
+      s.lan_invite = nil
       s.pending_action = { kind = 'create', mode = 'normal' }
       start_connection(s)
     end, opts)
     vim.keymap.set('n', '2', function()
+      s.is_practice = false
+      s.lan_invite = nil
       s.pending_action = { kind = 'create', mode = 'hardcore' }
       start_connection(s)
     end, opts)
@@ -702,6 +915,17 @@ local function show_room_screen(s)
     end
     vim.keymap.set('n', '<CR>', do_ready, opts)
     vim.keymap.set('n', '<Space>', do_ready, opts)
+    vim.keymap.set('n', 'c', function()
+      if s.lan_invite then
+        local cmd = 'neoquest duel ' .. s.lan_invite
+        if copy_to_clipboard(cmd) then
+          s.flash_msg = 'Copied friend command to clipboard!'
+        else
+          s.flash_msg = 'Clipboard unavailable - select & copy the command above.'
+        end
+        render(s)
+      end
+    end, opts)
     vim.keymap.set('n', 'l', function()
       if s.helper then s.helper.send({ t = 'leave' }) end
       return_to_lobby(s)
@@ -729,7 +953,7 @@ local function show_result_screen(s, msg)
   local best_combo = tonumber(stats.best_combo) or 0
 
   local xp_gain = 0
-  if store.save_duel and match_id ~= '' then
+  if not s.is_practice and store.save_duel and match_id ~= '' then
     local _, _, _, gained = store.save_duel({
       match_id = match_id,
       result = res_str,
@@ -745,10 +969,15 @@ local function show_result_screen(s, msg)
     match_id = match_id,
     stats = stats,
     xp_gain = xp_gain,
+    is_practice = s.is_practice == true,
   }
 
   focus_ui_buf(s, function(ub, opts)
     vim.keymap.set('n', 'r', function()
+      if s.is_practice then
+        start_practice_bot(s, s.practice_skill or 2)
+        return
+      end
       if s.helper and not s.rematch_sent then
         s.rematch_sent = true
         s.helper.send({ t = 'rematch' })
@@ -801,8 +1030,26 @@ local function handle_server_msg(s, msg)
     s.players = { p1, p2 }
     s.pending_joiner = nil
     s.peer_status = nil
+    -- Practice vs Bot: once our room is created, spawn the bot and auto-ready when both seated.
+    if s.is_practice and s.code ~= '' and s.players[2] == '' and not s.bot_jid then
+      local bin = link.find_bin(s.link_bin)
+      if bin and s.practice_url then
+        local sk = s.practice_skill or 2
+        local bjid = fn.jobstart({ bin, 'bot', '--skill', tostring(sk), '--name', 'Bot_' .. sk }, {
+          stdout_buffered = false,
+          stderr_buffered = false,
+        })
+        if type(bjid) == 'number' and bjid > 0 then
+          s.bot_jid = bjid
+          pcall(fn.chansend, bjid, vim.json.encode({ url = s.practice_url, code = s.code }) .. '\n')
+        end
+      end
+    elseif s.is_practice and s.players[1] ~= '' and s.players[2] ~= '' and not s.ready_sent and s.helper then
+      s.ready_sent = true
+      s.helper.send({ t = 'ready' })
+    end
     if s.screen ~= 'match' and s.screen ~= 'result' and s.screen ~= 'countdown' then
-      s.ready_sent = false
+      if not s.is_practice then s.ready_sent = false end
       show_room_screen(s)
     else
       render(s)
@@ -811,8 +1058,12 @@ local function handle_server_msg(s, msg)
     local st = tostring(msg.status or '')
     if st == 'join_request' then
       local name = M.valid_nickname(msg.name) and msg.name or sanitize_text(msg.name, 16)
-      s.pending_joiner = name
-      s.peer_status = nil
+      if s.is_practice and s.helper then
+        s.helper.send({ t = 'accept', yes = true })
+      else
+        s.pending_joiner = name
+        s.peer_status = nil
+      end
       render(s)
     elseif st == 'disconnected' then
       s.peer_status = 'disconnected'
@@ -1062,19 +1313,29 @@ render = function(s)
     set_row(4, string.format('  Record   : %dW - %dL - %dD   (Best Combo x%d)', drec.wins or 0, drec.losses or 0, drec.draws or 0, drec.best_combo or 0), 'NeoQuestArcadeAccent')
     set_row(5, string.format('  Lessons  : %s', table.concat(s.cleared or { '1.1', '1.2' }, ', ')), 'NeoQuestArcadeDim')
     set_rule(7, ml, mr)
-    set_row(9, '  [1] Create Normal Room     (1 round, 3 shields, hints on)', 'NeoQuestArcadeKey')
-    set_row(10, '  [2] Create Hardcore Room   (Bo3 up to 5 rounds, no shields/hints)', 'NeoQuestArcadeKey')
-    set_row(11, '  [j] Join Room / LAN Invite', 'NeoQuestArcadeKey')
-    set_row(12, '  [n] Change Nickname', 'NeoQuestArcadeDim')
-    set_row(13, '  [q] Return Home', 'NeoQuestArcadeDim')
+    set_row(9, '  [b] Practice vs Bot        (skill 1-5, no XP / no record)', 'NeoQuestArcadeGood')
+    set_row(10, '  [w] Host on this Wi-Fi     (LAN TLS 1.3 room + friend invite)', 'NeoQuestArcadeKey')
+    set_row(11, '  [j] Join by Room Code or LAN Invite', 'NeoQuestArcadeKey')
+    set_row(12, '  [1] Create Normal   [2] Create Hardcore  (custom server)', 'NeoQuestArcadeDim')
+    set_row(13, '  [n] Nickname        [q] Return Home', 'NeoQuestArcadeDim')
     if not s.target or s.target == '' then
-      set_row(15, '  No public server configured yet. Local & LAN options:', 'NeoQuestArcadeWarn')
-      set_row(16, '    Local: neoquest serve  (ws://127.0.0.1:8787/v1/duel)', 'NeoQuestArcadeDim')
-      set_row(17, '    LAN  : neoquest serve --lan  (share the nq1 invite)', 'NeoQuestArcadeDim')
+      set_row(15, '  No public server yet: use [b] Bot or [w] Host on this Wi-Fi.', 'NeoQuestArcadeWarn')
+      set_row(16, '  Or join a friend with [j] and paste their nq1 invite.', 'NeoQuestArcadeDim')
     end
     if s.flash_msg then
       set_row(rows - 2, '  ' .. s.flash_msg, 'NeoQuestArcadeWarn')
     end
+    set_rule(rows, bl, br)
+  elseif s.screen == 'bot_skill' then
+    set_rule(1, tl, tr, 'NEOQUEST DUEL :: PRACTICE VS BOT')
+    set_row(4, '  PRACTICE MODE — No XP and no win/loss record.', 'NeoQuestArcadeWarn')
+    set_row(6, '  Choose Bot Skill:', 'NeoQuestArcadeTitle')
+    set_row(8, '    [1] Beginner  (beatable right after Lesson 1.2)', 'NeoQuestArcadeGood')
+    set_row(9, '    [2] Casual', 'NeoQuestArcadeKey')
+    set_row(10, '    [3] Steady', 'NeoQuestArcadeKey')
+    set_row(11, '    [4] Fast', 'NeoQuestArcadeKey')
+    set_row(12, '    [5] Master', 'NeoQuestArcadeCrit')
+    set_row(rows - 2, '  [1-5] Start Practice    [Esc / q] Back to Lobby', 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
   elseif s.screen == 'connecting' then
     set_rule(1, tl, tr, 'NEOQUEST DUEL')
@@ -1087,7 +1348,24 @@ render = function(s)
     set_row(4, string.format('  Mode      :  %s   Lessons: %s', string.upper(s.mode or 'normal'), table.concat(s.lessons or {}, ', ')), 'NeoQuestArcadeTitle')
     set_row(6, string.format('  Host      :  %s', s.players[1] ~= '' and s.players[1] or '(waiting)'), 'NeoQuestArcadeGood')
     set_row(7, string.format('  Challenger:  %s', s.players[2] ~= '' and s.players[2] or '(waiting for friend...)'), 'NeoQuestArcadeAccent')
-    if s.pending_joiner then
+    if s.lan_invite then
+      set_row(9, '  Friend command ([c] Copy):', 'NeoQuestArcadeGood')
+      local full_cmd = 'neoquest duel ' .. s.lan_invite
+      local chunks = wrap_chunks(full_cmd, math.max(20, inner - 4))
+      for ci, ch in ipairs(chunks) do
+        set_row(9 + ci, '    ' .. ch, 'NeoQuestArcadeKey')
+      end
+      local next_r = 10 + #chunks + 1
+      if s.pending_joiner then
+        set_row(next_r, string.format('  JOIN REQUEST from "%s"!  [y] Accept  [n] Decline', s.pending_joiner), 'NeoQuestArcadeCritBanner')
+      elseif s.players[1] ~= '' and s.players[2] ~= '' then
+        set_row(next_r, s.ready_sent and '  You are READY! Waiting for opponent...' or '  Both seated! Press [Enter] or [Space] when READY.', 'NeoQuestArcadeKey')
+      elseif s.flash_msg then
+        set_row(next_r, '  ' .. s.flash_msg, 'NeoQuestArcadeWarn')
+      else
+        set_row(next_r, '  Waiting for friend to join on this Wi-Fi...', 'NeoQuestArcadeDim')
+      end
+    elseif s.pending_joiner then
       set_row(10, string.format('  JOIN REQUEST from "%s"!', s.pending_joiner), 'NeoQuestArcadeCritBanner')
       set_row(11, '  [y] Accept challenger    [n] Decline', 'NeoQuestArcadeKey')
     elseif s.peer_status == 'left' then
@@ -1102,7 +1380,7 @@ render = function(s)
     else
       set_row(10, '  Share the room code with your friend to begin.', 'NeoQuestArcadeDim')
     end
-    set_row(rows - 2, '  [l] Lobby    [q] Leave', 'NeoQuestArcadeDim')
+    set_row(rows - 2, s.lan_invite and '  [c] Copy invite    [l] Lobby    [q] Leave' or '  [l] Lobby    [q] Leave', 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
   elseif s.screen == 'countdown' then
     set_rule(1, tl, tr, 'NEOQUEST DUEL :: GET READY')
@@ -1111,7 +1389,14 @@ render = function(s)
     set_row(mid + 1, '  STARTING SOON... HANDS ON h j k l !', 'NeoQuestArcadeCritBanner')
     set_rule(rows, bl, br)
   elseif s.screen == 'match' then
-    local mode_tag = (s.mode == 'hardcore') and string.format('HARDCORE R%d (%d-%d)', s.round or 1, s.you.round_wins or 0, s.foe.round_wins or 0) or 'ROUND 1'
+    local mode_tag
+    if s.is_practice then
+      mode_tag = string.format('PRACTICE VS BOT (NO XP)')
+    elseif s.mode == 'hardcore' then
+      mode_tag = string.format('HARDCORE R%d (%d-%d)', s.round or 1, s.you.round_wins or 0, s.foe.round_wins or 0)
+    else
+      mode_tag = 'ROUND 1'
+    end
     local sd_tag
     if (s.sudden_ms or 0) <= 0 then
       sd_tag = 'SUDDEN DEATH!'
@@ -1199,8 +1484,8 @@ render = function(s)
       (s.you.energy >= 100) and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
   elseif s.screen == 'result' then
-    set_rule(1, tl, tr, 'NEOQUEST DUEL :: RESULT')
     local r = s.result or {}
+    set_rule(1, tl, tr, r.is_practice and 'NEOQUEST DUEL :: PRACTICE RESULT' or 'NEOQUEST DUEL :: RESULT')
     local banner = 'DRAW'
     local bhl = 'NeoQuestArcadeWarn'
     if r.result == 'win' then
@@ -1218,7 +1503,9 @@ render = function(s)
     set_row(mid, '    ' .. banner .. (r.reason ~= '' and ('  (' .. r.reason .. ')') or ''), bhl)
     set_row(mid + 2, string.format('    Damage dealt : %d   (Foe: %d)', tonumber(st.your_damage) or 0, tonumber(st.foe_damage) or 0), 'NeoQuestArcadeTitle')
     set_row(mid + 3, string.format('    Crits        : %d   Best Combo: x%d', tonumber(st.your_crits) or 0, tonumber(st.best_combo) or 0), 'NeoQuestArcadeAccent')
-    set_row(mid + 4, string.format('    Keystrokes   : %d   XP earned: +%d XP', tonumber(st.your_keys) or 0, r.xp_gain or 0), 'NeoQuestArcadeCrit')
+    set_row(mid + 4, r.is_practice
+      and string.format('    Keystrokes   : %d   Practice (No XP / No Record)', tonumber(st.your_keys) or 0)
+      or string.format('    Keystrokes   : %d   XP earned: +%d XP', tonumber(st.your_keys) or 0, r.xp_gain or 0), 'NeoQuestArcadeCrit')
     if s.peer_status == 'left' then
       set_row(mid + 6, '    Opponent left the room.', 'NeoQuestArcadeWarn')
       set_row(mid + 8, '    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
@@ -1415,6 +1702,13 @@ function M.open(opts)
         if not s.closing then layout(s) end
       end,
     })
+    api.nvim_create_autocmd('VimLeavePre', {
+      group = s.augroup,
+      callback = function()
+        stop_helper(s)
+        stop_managed_procs(s)
+      end,
+    })
 
     active = s
     if s.deck_err then
@@ -1473,6 +1767,9 @@ function M.debug_state()
     last_state_seq = active.last_state_seq,
     cast_seq = active.cast_seq,
     error_msg = active.error_msg,
+    is_practice = active.is_practice == true,
+    lan_invite = active.lan_invite,
+    local_srv_pid = active.local_srv_pid,
   }
 end
 

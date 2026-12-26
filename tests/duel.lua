@@ -576,5 +576,87 @@ assert_true(bg_text():find(string.format('%dW -', rec_before + 1), 1, true) ~= n
 duel.close()
 print('PASS Test 6 (Items 5, 7, 8): 80x24 zero clipping, lobby record refresh, no bottom-right border gap')
 
+-- =========================================================================
+-- Test 7 (Item 6): Practice vs Bot (no XP/record), Host on this Wi-Fi, and zero orphan processes (incl. SIGKILL)
+-- =========================================================================
+local real_bin = root .. '/link/neoquest-link'
+if fn.executable(real_bin) == 1 then
+  local function pid_alive(pid)
+    if type(pid) ~= 'number' or pid <= 0 then return false end
+    fn.system({ 'kill', '-0', tostring(pid) })
+    return vim.v.shell_error == 0
+  end
+
+  -- 7a. Practice vs Bot: skill 1 -> match -> forfeit -> no XP/record -> lobby stops server
+  local st_before = store.load()
+  local played_before = (st_before.duel and st_before.duel.played) or 0
+  local xp_before = st_before.xp or 0
+
+  duel.open({ link_bin = real_bin, nick = 'PracticeHero', prompt_nick = false, no_standalone_quit = true })
+  assert_eq(duel.debug_state().clipped_count, 0, 'new lobby 0 clipped lines at 80x24')
+  feed('b')
+  wait_for(function() return duel.debug_state().screen == 'bot_skill' end, 1000, 'bot skill picker')
+  assert_eq(duel.debug_state().clipped_count, 0, 'bot skill picker 0 clipped lines at 80x24')
+  feed('1')
+  wait_for(function() return duel.debug_state().screen == 'match' end, 8000, 'practice vs bot match started')
+  local srv_pid_bot = duel.debug_state().local_srv_pid
+  assert_true(pid_alive(srv_pid_bot), 'practice server running')
+  assert_true(bg_text():find('PRACTICE VS BOT', 1, true) ~= nil, 'practice banner shown in match')
+  assert_eq(duel.debug_state().clipped_count, 0, 'practice match 0 clipped lines at 80x24')
+
+  feed('Q')
+  feed('Q')
+  wait_for(function() return duel.debug_state().screen == 'result' end, 3000, 'practice result screen')
+  assert_true(bg_text():find('Practice (No XP / No Record)', 1, true) ~= nil, 'practice result says no XP')
+  local st_after = store.load()
+  assert_eq((st_after.duel and st_after.duel.played) or 0, played_before, 'practice did not add to duel record')
+  assert_eq(st_after.xp or 0, xp_before, 'practice did not award duel XP')
+
+  feed('l')
+  wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'back to lobby from practice')
+  wait_for(function() return not pid_alive(srv_pid_bot) end, 2000, 'practice server stopped on return to lobby')
+  duel.close()
+
+  -- 7b. Host on this Wi-Fi: starts serve --lan, creates room, shows wrapped friend command, stops on close
+  duel.open({ link_bin = real_bin, nick = 'WifiHost', prompt_nick = false, no_standalone_quit = true })
+  feed('w')
+  wait_for(function()
+    local st2 = duel.debug_state()
+    return st2.screen == 'room' or st2.screen == 'error'
+  end, 5000, 'wifi host room or no-lan error')
+  local st_wifi = duel.debug_state()
+  if st_wifi.screen == 'room' then
+    local srv_pid_lan = st_wifi.local_srv_pid
+    assert_true(st_wifi.lan_invite ~= nil and st_wifi.lan_invite:find('^nq1%.') ~= nil, 'wifi host got nq1 invite')
+    assert_true(bg_text():find('neoquest duel nq1.', 1, true) ~= nil, 'wifi room shows friend command')
+    assert_eq(st_wifi.clipped_count, 0, 'wifi host room 0 clipped lines at 80x24')
+    duel.close()
+    wait_for(function() return not pid_alive(srv_pid_lan) end, 2000, 'LAN server stopped on duel.close')
+  else
+    -- No private interface available -> must show one plain sentence
+    assert_true(bg_text():lower():find('network', 1, true) ~= nil, 'no-lan error shows plain sentence')
+    duel.close()
+  end
+
+  -- 7c. SIGKILL on Neovim leaves ZERO orphan neoquest-link serve processes
+  local pid_file = tmpdir .. '/sigkill_srv.pid'
+  local child_jid = fn.jobstart({
+    'nvim', '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-c',
+    string.format(
+      'lua vim.opt.runtimepath:prepend(%q); local d=require("neoquest.arcade.duel"); d.open({link_bin=%q, nick="KillTest", prompt_nick=false, no_standalone_quit=true}); vim.api.nvim_feedkeys("b1","mx",false); vim.wait(6000, function() return d.debug_state().local_srv_pid ~= nil end, 20); local f=io.open(%q,"w"); f:write(tostring(d.debug_state().local_srv_pid)); f:close(); vim.wait(30000, function() return false end, 100)',
+      root, real_bin, pid_file
+    ),
+  })
+  wait_for(function() return read_file(pid_file) ~= '' end, 6000, 'child nvim wrote server pid')
+  local orphan_pid = tonumber(read_file(pid_file))
+  local child_pid = fn.jobpid(child_jid)
+  assert_true(pid_alive(orphan_pid), 'child server alive before SIGKILL')
+  fn.system({ 'kill', '-9', tostring(child_pid) })
+  wait_for(function() return not pid_alive(orphan_pid) end, 3000, 'neoquest-link serve exited cleanly after parent Neovim SIGKILL')
+  print('PASS Test 7 (Item 6): Practice vs Bot, Host on Wi-Fi, and SIGKILL orphan-free cleanup')
+else
+  print('SKIP Test 7: link/neoquest-link not built yet')
+end
+
 fn.delete(tmpdir, 'rf')
 print('ALL DUEL HEADLESS TESTS PASSED')
