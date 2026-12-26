@@ -508,5 +508,26 @@ assert_true(type(old_st) == 'table', 'older Arcade release returned state table'
 assert_eq(read_file(jp), before_bytes, 'older Arcade release did not modify journal file')
 print('PASS Test 4 (Task 6): duel XP/cap/dedup, nick persistence, older Arcade reader compatibility')
 
+-- =========================================================================
+-- Test 5 (Item 2): missing or broken deck shows one plain sentence, never a Lua stack trace
+-- =========================================================================
+local bad_deck = tmpdir .. '/corrupt_deck.json'
+write_file(bad_deck, '{not valid json')
+local ok_miss = pcall(function()
+  duel.open({ deck_path = tmpdir .. '/nonexistent_deck.json', nick = 'Ann', prompt_nick = false, no_standalone_quit = true })
+end)
+assert_true(ok_miss, 'missing deck must not raise Lua error')
+assert_eq(duel.debug_state().screen, 'error', 'missing deck shows error screen')
+assert_true(bg_text():lower():find('deck', 1, true) ~= nil, 'missing deck shows plain sentence')
+duel.close()
+
+local ok_corrupt = pcall(function()
+  duel.open({ deck_path = bad_deck, nick = 'Ann', prompt_nick = false, no_standalone_quit = true })
+end)
+assert_true(ok_corrupt, 'corrupt deck must not raise Lua error')
+assert_eq(duel.debug_state().screen, 'error', 'corrupt deck shows error screen')
+duel.close()
+print('PASS Test 5 (Item 2): missing/corrupt deck handled cleanly without stack trace')
+
 fn.delete(tmpdir, 'rf')
 print('ALL DUEL HEADLESS TESTS PASSED')

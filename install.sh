@@ -253,6 +253,10 @@ chmod +x "$STAGE_DIR/scripts/neoquest"
 if [ -f "$TOP_DIR/LICENSE" ]; then
   cp "$TOP_DIR/LICENSE" "$STAGE_DIR/LICENSE"
 fi
+if [ -f "$TOP_DIR/link/internal/deck/deck.json" ]; then
+  mkdir -p "$STAGE_DIR/link/internal/deck"
+  cp "$TOP_DIR/link/internal/deck/deck.json" "$STAGE_DIR/link/internal/deck/deck.json"
+fi
 
 # 3b. Optional Duel helper (neoquest-link): only downloaded when version and SHA-256 are pinned.
 #     A failure here must NEVER break the single-player install.

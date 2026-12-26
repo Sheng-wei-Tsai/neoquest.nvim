@@ -221,7 +221,7 @@ case "$CMD" in
       exit 1
     }
     exec "$NVIM_BIN" --headless -u NONE -i NONE -n --noplugin \
-      -c 'lua local ok, err = pcall(function() vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT); vim.cmd("runtime plugin/neoquest.lua"); assert(vim.fn.exists(":NeoQuest") == 2, "missing :NeoQuest"); assert(require("neoquest.arcade")); assert(require("neoquest.arcade.home")); assert(require("neoquest.arcade.arena")); assert(require("neoquest.arcade.store")) end); if not ok then io.stderr:write(tostring(err) .. "\n"); os.exit(1) end; os.exit(0)'
+      -c 'lua local ok, err = pcall(function() vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT); vim.cmd("runtime plugin/neoquest.lua"); assert(vim.fn.exists(":NeoQuest") == 2, "missing :NeoQuest"); assert(require("neoquest.arcade")); assert(require("neoquest.arcade.home")); assert(require("neoquest.arcade.arena")); assert(require("neoquest.arcade.store")); local duel = require("neoquest.arcade.duel"); assert(duel.open({ nick = "SelfTest", prompt_nick = false, no_standalone_quit = true })); assert(duel.debug_state().screen == "lobby", "duel lobby failed: " .. tostring(duel.debug_state().error_msg)); duel.close() end); if not ok then io.stderr:write(tostring(err) .. "\n"); os.exit(1) end; os.exit(0)'
     ;;
   ""|arcade)
     if [ "$#" -gt 0 ]; then usage >&2; exit 2; fi
