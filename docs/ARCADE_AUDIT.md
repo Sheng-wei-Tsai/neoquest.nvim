@@ -165,3 +165,12 @@ The fourth independent QA review of `35880bc` confirmed the lock-free installer 
 - `make test-arcade` failed in a UTF-8 terminal: the 80x24 dashboard no longer showed percentages, and the test only passed where the locale selected ASCII mode. Compact titles now carry the percent and goal, and the dashboard test runs in `ascii`, `256` and `full`. `dashboard-80x24.png` predates this title change.
 - On Neovim 0.9.5 the suite failed at changing lines with impossible type errors. It passed 3 of 3 with the JIT off. Arcade modules now turn the JIT off for themselves on 0.9 only. Afterwards 0.9.5 passed 5 of 5 and 0.13.0 passed 2 of 2, in both C and UTF-8 locales.
 - Confirmed in a real terminal: with an unwritable save folder, `:q` warns and stays, and `s` saves the round once after permissions return.
+
+## Beginner playtest, 2026-12-26
+
+Gemini 4 Neon played from an empty save to the boss win at 80x24 and 160x45 with real keys, including wrong keys, a mid-lesson quit and one boss loss. No blocker was found. Two findings were fixed before merging, each with a regression test:
+
+- A stray edit on another line silently blocked the rep. The coach now names the changed line and says to press `u`.
+- Weak-spot drills overwrote the lesson's fewest keys and history. They now keep XP, skill samples and practice time only. Drill rounds saved by earlier builds are not marked, so they stay in lesson records.
+
+Still open, by expected gain in fun: hide exact answers in later reps, vary the words in boss phase 3, mix keys in weak-spot drills, let short lessons reach the weak-spot threshold (five samples), centre the arena on wide screens, and buffer extra keys between reps.

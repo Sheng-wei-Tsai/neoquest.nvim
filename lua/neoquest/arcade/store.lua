@@ -243,8 +243,14 @@ local function apply_round_fast(st, r, defer_streak)
     touch_streak(st, day)
   end
 
+  -- Weak-spot drills have their own reps and par, so they never touch a lesson's records.
+  if r.drill == true then
+    st.drill_ms = (st.drill_ms or 0) + ms
+  end
   local rec = st.lessons[id]
-  if not rec then
+  if r.drill == true then
+    rec = { clears = 0, sum_ms = 0, sum_keys = 0, rounds = {} }
+  elseif not rec then
     rec = { clears = 0, sum_ms = 0, sum_keys = 0, best_ms = nil, fewest_keys = nil, rounds = {} }
     st.lessons[id] = rec
   end
@@ -318,6 +324,7 @@ local function apply_event(st, ev, seen_ids, streak_days)
     if type(ev.lesson) ~= 'string' or ev.lesson == ''
       or not is_nonneg_num(ev.ms) or not is_nonneg_int(ev.keys)
       or not is_nonneg_int(ev.crits) or not is_nonneg_int(ev.kills)
+      or (ev.drill ~= nil and type(ev.drill) ~= 'boolean')
       or not valid_day_str(ev.day) or ev.day == '' then
       return false
     end
@@ -561,6 +568,7 @@ function M.save_round(r)
     day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str(),
   }
   if #reps > 0 then ev.reps = reps end
+  if r.drill == true then ev.drill = true end
   pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
   local st, ok, err = M.flush_pending()
   return st, ok, err, this_xp
@@ -668,7 +676,7 @@ function M.current_streak(st, today)
 end
 
 function M.total_seconds(st)
-  local ms = 0
+  local ms = st.drill_ms or 0
   for _, rec in pairs(st.lessons or {}) do
     ms = ms + (rec.sum_ms or 0)
   end
