@@ -335,6 +335,13 @@ function M.open(opts)
     if opts.on_key then
       opts.on_key(raw, box.rep_keys)
     end
+    if not box.flush_scheduled then
+      box.flush_scheduled = true
+      vim.schedule(function()
+        box.flush_scheduled = false
+        check_state()
+      end)
+    end
   end, ns)
 
   function box.load(rep, blocked_keys, load_opts)
