@@ -93,7 +93,7 @@ BAD_NVIM_SHA=$(sha256_file "$BAD_NVIM_TAR")
 # Create a minimal PATH directory that contains standard tools EXCEPT nvim
 NO_NVIM_BIN="$TEST_ROOT/no-nvim-bin"
 mkdir -p "$NO_NVIM_BIN"
-for tool in sh env cp mv rm rmdir mkdir mktemp tar chmod cat grep sed awk cut head printf ln readlink dirname basename uname sha256sum shasum date find sleep wc tr od du sort; do
+for tool in sh env cp mv rm rmdir mkdir mktemp tar gzip chmod cat grep sed awk cut head printf ln readlink dirname basename uname sha256sum shasum date find sleep wc tr od du sort; do
   _tp=$(command -v "$tool" 2>/dev/null || true)
   if [ -n "$_tp" ]; then
     ln -sf "$_tp" "$NO_NVIM_BIN/$tool"
