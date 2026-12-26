@@ -575,8 +575,8 @@ local function render(s)
     while #lines < rows - 3 do push_line('', nil) end
     if #lines < rows - 2 then push_rule(ml, mr) end
     local footer = compact
-      and '  [j/k] Nav [Enter] Play [h/l] Lesson [c] Map [g] Gfx [m] Motion [q] Quit'
-      or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Chapters  [g] Gfx  [m] Motion  [q] Quit'
+      and '  [j/k] Nav [Enter] Play [h/l] Lesson [c] Map [d] Duel [g] Gfx [m] Motion [q] Quit'
+      or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Chapters  [d] Duel  [g] Gfx  [m] Motion  [q] Quit'
     push_line(footer, 'NeoQuestHomeDim')
     push_rule(bl, br)
   end
@@ -772,6 +772,18 @@ function M.open(opts)
   map('c', function()
     s.view = (s.view == 'chapters') and 'main' or 'chapters'
     render(s)
+  end)
+
+  map('d', function()
+    local no_quit = s.no_standalone_quit
+    close_home(s, function()
+      require('neoquest.arcade.duel').open({
+        no_standalone_quit = no_quit,
+        on_exit = function()
+          M.open({ instant = true, no_standalone_quit = no_quit })
+        end,
+      })
+    end)
   end)
 
   map('g', function()

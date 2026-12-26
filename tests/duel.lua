@@ -419,5 +419,52 @@ assert_eq(#api.nvim_list_wins(), base_wins, 'no window leak after 10 matches')
 assert_true(#api.nvim_list_bufs() <= base_bufs + 2, 'no buffer leak after 10 matches')
 print('PASS Test 2 & 3: hostile helper defense, errors, crash/missing helper, ASCII/no-colour, 10x leak check')
 
+-- =========================================================================
+-- Test 4 (Task 6): store.record_duel, XP cap, dedup, nick, and Arcade-release backwards compat
+-- =========================================================================
+local store = require('neoquest.arcade.store')
+assert_true(type(store.record_duel) == 'function', 'store.record_duel exists')
+
+local st = store.default_state()
+assert_eq(store.record_duel(st, { match_id = 'm1', result = 'win', best_combo = 5, day = '2026-12-26' }), 60, 'win = 60 XP')
+assert_eq(store.record_duel(st, { match_id = 'm1', result = 'win', best_combo = 9, day = '2026-12-26' }), 0, 'duplicate match_id = 0 XP')
+assert_eq(st.duel.played, 1, 'duplicate match_id counts once')
+assert_eq(st.duel.best_combo, 5, 'duplicate match_id does not overwrite best_combo')
+assert_eq(store.record_duel(st, { match_id = 'm2', result = 'loss', best_combo = 3, day = '2026-12-26' }), 30, 'loss = 30 XP')
+assert_eq(store.record_duel(st, { match_id = 'm3', result = 'draw', best_combo = 7, day = '2026-12-26' }), 30, 'draw = 30 XP')
+assert_eq(store.record_duel(st, { match_id = 'm4', result = 'loss', reason = 'forfeit', best_combo = 2, day = '2026-12-26' }), 0, 'forfeit = 0 XP')
+assert_eq(store.record_duel(st, { match_id = 'm5', result = 'void', best_combo = 1, day = '2026-12-26' }), 0, 'void = 0 XP')
+assert_eq(st.duel.wins, 1, 'wins=1')
+assert_eq(st.duel.losses, 2, 'losses=2')
+assert_eq(st.duel.draws, 1, 'draws=1')
+assert_eq(st.duel.best_combo, 7, 'best_combo=7')
+
+-- Daily cap: 10 matches with XP per local day, 11th gets 0 XP
+local st_cap = store.default_state()
+for i = 1, 10 do
+  assert_eq(store.record_duel(st_cap, { match_id = 'day_' .. i, result = 'win', best_combo = 2, day = '2026-12-27' }), 60, 'match ' .. i .. ' gets 60 XP')
+end
+assert_eq(store.record_duel(st_cap, { match_id = 'day_11', result = 'win', best_combo = 4, day = '2026-12-27' }), 0, '11th match of day gets 0 XP')
+assert_eq(store.record_duel(st_cap, { match_id = 'nextday_1', result = 'win', best_combo = 4, day = '2026-12-28' }), 60, 'next day resets daily cap')
+
+-- Persist duel_nick and duel events to journal, then verify older Arcade release (11ce614) skips them cleanly
+store.save_duel_nick('DuelHero')
+store.save_duel({ match_id = 'persisted_1', result = 'win', best_combo = 6, day = '2026-12-26' })
+local loaded = store.load()
+assert_eq(loaded.duel_nick, 'DuelHero', 'duel_nick persisted')
+assert_eq(loaded.duel.wins, 1, 'duel win persisted')
+assert_eq(loaded.duel.best_combo, 6, 'duel best_combo persisted')
+
+local jp = store.path()
+local before_bytes = read_file(jp)
+local old_store_src = fn.system({ 'git', 'show', '11ce614:lua/neoquest/arcade/store.lua' })
+assert_eq(vim.v.shell_error, 0, 'git show 11ce614:store.lua succeeded')
+local old_store = assert(loadstring(old_store_src))()
+local old_st, old_err = old_store.load()
+assert_eq(old_err, nil, 'older Arcade release loaded journal with duel events without error')
+assert_true(type(old_st) == 'table', 'older Arcade release returned state table')
+assert_eq(read_file(jp), before_bytes, 'older Arcade release did not modify journal file')
+print('PASS Test 4 (Task 6): duel XP/cap/dedup, nick persistence, older Arcade reader compatibility')
+
 fn.delete(tmpdir, 'rf')
 print('ALL DUEL HEADLESS TESTS PASSED')

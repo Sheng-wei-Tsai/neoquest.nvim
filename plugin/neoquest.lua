@@ -15,7 +15,7 @@ end, {
   nargs = "*",
   complete = function()
     return {
-      "arcade", "learn", "start", "hint", "skip", "stats", "dashboard",
+      "arcade", "duel", "learn", "start", "hint", "skip", "stats", "dashboard",
       "reset", "scan", "battle", "leaderboard", "login",
       "chapter", "chapters", "coach", "create",
     }
