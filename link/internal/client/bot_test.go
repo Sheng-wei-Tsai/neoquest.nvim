@@ -12,6 +12,10 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
 
+// Bots think at half the real delay so 100 full matches fit in about a minute.
+// Match balance and real durations are covered by duel.TestDuelBalanceSimulation.
+const botTestTimeScale = 0.5
+
 func runBotPair(ctx context.Context, wsURL string, mode duel.Mode, skillA, skillB int, seed int64, lessonsA, lessonsB []string) (client.BotResult, client.BotResult, error) {
 	codeCh := make(chan string, 1)
 	var wg sync.WaitGroup
@@ -22,13 +26,14 @@ func runBotPair(ctx context.Context, wsURL string, mode duel.Mode, skillA, skill
 	go func() {
 		defer wg.Done()
 		resA, errA = client.RunBot(ctx, client.BotConfig{
-			URL:     wsURL,
-			Host:    true,
-			Mode:    mode,
-			Name:    "BotA",
-			Cleared: lessonsA,
-			Skill:   skillA,
-			Seed:    seed,
+			URL:       wsURL,
+			Host:      true,
+			Mode:      mode,
+			Name:      "BotA",
+			Cleared:   lessonsA,
+			Skill:     skillA,
+			TimeScale: botTestTimeScale,
+			Seed:      seed,
 			OnRoom: func(code string) {
 				select {
 				case codeCh <- code:
@@ -50,14 +55,15 @@ func runBotPair(ctx context.Context, wsURL string, mode duel.Mode, skillA, skill
 	go func() {
 		defer wg.Done()
 		resB, errB = client.RunBot(ctx, client.BotConfig{
-			URL:     wsURL,
-			Host:    false,
-			Code:    code,
-			Mode:    mode,
-			Name:    "BotB",
-			Cleared: lessonsB,
-			Skill:   skillB,
-			Seed:    seed + 10000,
+			URL:       wsURL,
+			Host:      false,
+			Code:      code,
+			Mode:      mode,
+			Name:      "BotB",
+			Cleared:   lessonsB,
+			Skill:     skillB,
+			TimeScale: botTestTimeScale,
+			Seed:      seed + 10000,
 		})
 	}()
 

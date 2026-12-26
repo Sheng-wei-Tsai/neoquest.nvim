@@ -11,14 +11,14 @@ import (
 // for a practice bot skill level (1..5). Both the real bot client and the
 // balance simulation use this exact profile.
 type BotProfile struct {
-	ThinkBase   time.Duration
-	PerKey      time.Duration
-	Jitter      time.Duration
-	CritProb    float64
-	MissProb    float64
-	CastProb    float64
-	FogPenalty  time.Duration
-	LockPenalty time.Duration
+	ThinkBase    time.Duration
+	PerKey       time.Duration
+	Jitter       time.Duration
+	CritProb     float64
+	MissProb     float64
+	CastProb     float64
+	FogPenalty   time.Duration
+	LockPenalty  time.Duration
 	SurgePenalty time.Duration
 }
 

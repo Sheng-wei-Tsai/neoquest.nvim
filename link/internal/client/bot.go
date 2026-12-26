@@ -42,9 +42,6 @@ type BotResult struct {
 	Stats    *proto.StatsPayload
 }
 
-	// Remove local botProfile; use shared duel.ProfileForSkill and duel.DecideBotRep
-	// so the live bot matches the balance simulation identically.
-
 // RunBotFromStdin reads the target from the first stdin line ({"url":...} or {"invite":...})
 // and runs the bot.
 func RunBotFromStdin(ctx context.Context, stdin io.Reader, cfg BotConfig) (BotResult, error) {
