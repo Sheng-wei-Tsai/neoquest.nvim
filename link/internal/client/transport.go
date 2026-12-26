@@ -105,6 +105,9 @@ func Dial(ctx context.Context, cfg DialConfig) (*websocket.Conn, error) {
 		if u.Scheme != "wss" {
 			return nil, errors.New("pinned connections require wss://")
 		}
+		if !proto.IsPrivateOrLoopbackIP(u.Hostname()) {
+			return nil, errors.New("pinned connections require a literal private or loopback IP address")
+		}
 		if len(cfg.Pin) != proto.PinBase64URLLen {
 			return nil, errors.New("invalid pin length")
 		}
