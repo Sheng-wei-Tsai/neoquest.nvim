@@ -110,9 +110,18 @@ type State struct {
 	NextRep    DealtRep
 }
 
+type RoundScore struct {
+	Round    int
+	P0Damage int
+	P1Damage int
+	Winner   Winner
+}
+
 type MatchStats struct {
 	P0Damage    int
 	P1Damage    int
+	P0Cancelled int
+	P1Cancelled int
 	P0Crits     int
 	P1Crits     int
 	P0Keys      int
@@ -122,6 +131,7 @@ type MatchStats struct {
 	P0Wins      int
 	P1Wins      int
 	Rounds      int
+	RoundScores []RoundScore
 	ForfeitedBy Player // -1 if none
 }
 
@@ -164,9 +174,10 @@ type playerState struct {
 	lastCastSeq    int
 
 	// Match-wide stats
-	totalDamage int
-	totalCrits  int
-	totalKeys   int
+	totalDamage    int
+	totalCancelled int
+	totalCrits     int
+	totalKeys      int
 
 	// Disconnect tracking
 	disconnected      bool
@@ -190,6 +201,7 @@ type Match struct {
 	winner      Winner
 	endReason   string
 	forfeitedBy Player
+	roundScores []RoundScore
 
 	players [2]playerState
 }
@@ -320,9 +332,13 @@ func (m *Match) Mode() Mode        { return m.mode }
 func (m *Match) HasLockable() bool { return m.dealer.HasLockable() }
 
 func (m *Match) Stats() MatchStats {
+	rs := make([]RoundScore, len(m.roundScores))
+	copy(rs, m.roundScores)
 	return MatchStats{
 		P0Damage:    m.players[0].totalDamage,
 		P1Damage:    m.players[1].totalDamage,
+		P0Cancelled: m.players[0].totalCancelled,
+		P1Cancelled: m.players[1].totalCancelled,
 		P0Crits:     m.players[0].totalCrits,
 		P1Crits:     m.players[1].totalCrits,
 		P0Keys:      m.players[0].totalKeys,
@@ -332,6 +348,7 @@ func (m *Match) Stats() MatchStats {
 		P0Wins:      m.players[0].roundWins,
 		P1Wins:      m.players[1].roundWins,
 		Rounds:      m.round,
+		RoundScores: rs,
 		ForfeitedBy: m.forfeitedBy,
 	}
 }
@@ -523,6 +540,13 @@ func (m *Match) resolveRoundEnd() []Out {
 	case WinnerP1:
 		p1.roundWins++
 	}
+
+	m.roundScores = append(m.roundScores, RoundScore{
+		Round:    m.round,
+		P0Damage: p0.roundDamage,
+		P1Damage: p1.roundDamage,
+		Winner:   rw,
+	})
 
 	outs := []Out{{
 		Kind:   OutRoundEnd,
@@ -770,6 +794,7 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 		}
 		ps.incoming = kept
 		if cancelled > 0 {
+			ps.totalCancelled += cancelled
 			outs = append(outs, Out{
 				Kind:      OutEvent,
 				EventKind: "cancel",
