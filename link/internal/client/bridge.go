@@ -166,7 +166,17 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 			emitStatus("offline", 0)
 			return nil
 		}
-		// Never reconnect if server sent malformed/hostile payload.
+		// Never reconnect if server version mismatches or sent malformed/hostile payload.
+		if errors.Is(sessionErr, proto.ErrVersionMismatch) {
+			writeJSON(map[string]any{
+				"t":    "error",
+				"code": "version",
+				"msg":  "protocol version mismatch",
+			})
+			emitStatus("offline", 0)
+			fmt.Fprintf(stderr, "disconnected: protocol version mismatch\n")
+			return sessionErr
+		}
 		if errors.Is(sessionErr, errHostileServer) {
 			writeJSON(map[string]any{
 				"t":    "error",
@@ -262,7 +272,11 @@ func runSession(
 			}
 			sanitized, tok, err := proto.SanitizeServerMessage(data)
 			if err != nil {
-				errCh <- fmt.Errorf("%w: %v", errHostileServer, err)
+				if errors.Is(err, proto.ErrVersionMismatch) {
+					errCh <- err
+				} else {
+					errCh <- fmt.Errorf("%w: %v", errHostileServer, err)
+				}
 				return
 			}
 			if tok != "" {

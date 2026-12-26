@@ -94,13 +94,13 @@ func TestHitLandsAt1500msNot1499ms(t *testing.T) {
 	}
 
 	m.Tick(t1.Add(1499 * time.Millisecond))
-	if hp := m.Snapshot(duel.P1).You.HP; hp != 100 {
-		t.Fatalf("at 1499ms: P1 HP = %d, want 100", hp)
+	if hp := m.Snapshot(duel.P1).You.HP; hp != duel.MaxHP {
+		t.Fatalf("at 1499ms: P1 HP = %d, want %d", hp, duel.MaxHP)
 	}
 
 	m.Tick(t1.Add(1500 * time.Millisecond))
-	if hp := m.Snapshot(duel.P1).You.HP; hp != 92 {
-		t.Fatalf("at 1500ms: P1 HP = %d, want 92", hp)
+	if hp := m.Snapshot(duel.P1).You.HP; hp != duel.MaxHP-8 {
+		t.Fatalf("at 1500ms: P1 HP = %d, want MaxHP-8", hp)
 	}
 }
 
@@ -164,12 +164,29 @@ func TestCancelAtCombo3NotCombo2(t *testing.T) {
 	if err != nil {
 		t.Fatalf("combo 3 solve err: %v", err)
 	}
-	if len(m2.Snapshot(duel.P0).Incoming) != 0 {
-		t.Fatalf("expected P0 incoming cancelled, got %+v", m2.Snapshot(duel.P0).Incoming)
+	// With CancelMaxPercent=35 and CancelCostMult=2:
+	// On an 8-dmg incoming hit, MinBleedDamage(8) = 6, so at most 2 dmg is cancelled
+	// (spending 2*2=4 of P0's 10 dmg), leaving 6 dmg to bleed through to P0 and 6 residual dmg sent to P1.
+	inc0 := m2.Snapshot(duel.P0).Incoming
+	if len(inc0) != 1 || inc0[0].Damage != 6 {
+		t.Fatalf("expected 6 bleed-through dmg remaining on P0 incoming, got %+v", inc0)
 	}
 	s1 := m2.Snapshot(duel.P1)
-	if len(s1.Incoming) != 1 || s1.Incoming[0].Damage != 2 {
-		t.Fatalf("expected 2 residual dmg sent to P1, got %+v (outs=%+v)", s1.Incoming, outs)
+	if len(s1.Incoming) != 1 || s1.Incoming[0].Damage != 6 {
+		t.Fatalf("expected 6 residual dmg sent to P1, got %+v (outs=%+v)", s1.Incoming, outs)
+	}
+	// A second rapid solve by P0 while the same hit is still in flight must NOT cancel below MinDamage (6).
+	now = now.Add(200 * time.Millisecond)
+	r0b := currentRep(m2, duel.P0)
+	if _, err := m2.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r0b.Idx, RepID: r0b.ID, Keys: r0b.EffectivePar}, now); err != nil {
+		t.Fatalf("combo 4 solve err: %v", err)
+	}
+	inc0After := m2.Snapshot(duel.P0).Incoming
+	if len(inc0After) != 1 || inc0After[0].Damage != 6 {
+		t.Fatalf("second cancel must not reduce hit below MinDamage=6, got %+v", inc0After)
+	}
+	if m2.Stats().P0Cancelled != 2 {
+		t.Fatalf("expected P0Cancelled=2, got %d", m2.Stats().P0Cancelled)
 	}
 }
 
@@ -286,21 +303,21 @@ func TestMissShieldsNormalAndHardcore(t *testing.T) {
 			t.Fatalf("miss %d err: %v", i, err)
 		}
 		s := mn.Snapshot(duel.P0).You
-		if s.HP != 100 || s.Shields != 3-i {
-			t.Fatalf("after miss %d: HP=%d Shields=%d, want 100 & %d", i, s.HP, s.Shields, 3-i)
+		if s.HP != duel.MaxHP || s.Shields != 3-i {
+			t.Fatalf("after miss %d: HP=%d Shields=%d, want %d & %d", i, s.HP, s.Shields, duel.MaxHP, 3-i)
 		}
 	}
 	_, _ = mn.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: r.Idx, RepID: r.ID, Keys: 20}, t0.Add(4*time.Second))
-	if hp := mn.Snapshot(duel.P0).You.HP; hp != 95 {
-		t.Fatalf("after 4th miss in Normal: HP=%d, want 95", hp)
+	if hp := mn.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-5 {
+		t.Fatalf("after 4th miss in Normal: HP=%d, want MaxHP-5", hp)
 	}
 
 	// Hardcore mode: 0 shields, 1st miss costs 8 HP
 	mh := duel.New(duel.ModeHardcore, 1, allLessons(), t0)
 	rh := currentRep(mh, duel.P0)
 	_, _ = mh.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rh.Idx, RepID: rh.ID, Keys: 20}, t0.Add(time.Second))
-	if hp := mh.Snapshot(duel.P0).You.HP; hp != 92 {
-		t.Fatalf("after 1st miss in Hardcore: HP=%d, want 92", hp)
+	if hp := mh.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-8 {
+		t.Fatalf("after 1st miss in Hardcore: HP=%d, want %d", hp, duel.MaxHP-8)
 	}
 }
 
@@ -323,16 +340,16 @@ func TestSuddenDeathMultipliersAndIdleEnd(t *testing.T) {
 	t0 := time.Date(2026, 12, 25, 0, 0, 0, 0, time.UTC)
 	m := duel.New(duel.ModeNormal, 1, allLessons(), t0)
 	m.Tick(t0.Add(95 * time.Second))
-	if hp := m.Snapshot(duel.P0).You.HP; hp != 98 {
-		t.Fatalf("at 95s: HP=%d, want 98", hp)
+	if hp := m.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-2 {
+		t.Fatalf("at 95s: HP=%d, want MaxHP-2", hp)
 	}
 	m.Tick(t0.Add(100 * time.Second))
-	if hp := m.Snapshot(duel.P0).You.HP; hp != 96 {
-		t.Fatalf("at 100s: HP=%d, want 96", hp)
+	if hp := m.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-4 {
+		t.Fatalf("at 100s: HP=%d, want MaxHP-4", hp)
 	}
 	m.Tick(t0.Add(105 * time.Second))
-	if hp := m.Snapshot(duel.P0).You.HP; hp != 92 {
-		t.Fatalf("at 105s: HP=%d, want 92", hp)
+	if hp := m.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-8 {
+		t.Fatalf("at 105s: HP=%d, want %d", hp, duel.MaxHP-8)
 	}
 
 	// Advance until finished
@@ -419,7 +436,7 @@ func TestStaleAndDuplicateIgnoredWithoutPenalty(t *testing.T) {
 			t.Fatalf("expected stale/wrong event ignored without error, got %v", err)
 		}
 	}
-	if m.Snapshot(duel.P0).You.Shields != 3 || m.Snapshot(duel.P0).You.HP != 100 {
+	if m.Snapshot(duel.P0).You.Shields != 3 || m.Snapshot(duel.P0).You.HP != duel.MaxHP {
 		t.Fatalf("stale events should not penalize")
 	}
 
@@ -478,18 +495,18 @@ func TestDisconnectGraceResumeThirdDisconnectAndBothVoid(t *testing.T) {
 	if m.Finished() {
 		t.Fatalf("match ended at 14.9s disconnect")
 	}
-	if hp := m.Snapshot(duel.P1).You.HP; hp != 100 {
+	if hp := m.Snapshot(duel.P1).You.HP; hp != duel.MaxHP {
 		t.Fatalf("hit landed while paused: HP=%d", hp)
 	}
 	_, _ = m.Apply(duel.P1, duel.Event{Kind: duel.EvReconnect}, tRec)
 
 	// Hit should land 1000ms after reconnect (not 999ms).
 	m.Tick(tRec.Add(999 * time.Millisecond))
-	if hp := m.Snapshot(duel.P1).You.HP; hp != 100 {
+	if hp := m.Snapshot(duel.P1).You.HP; hp != duel.MaxHP {
 		t.Fatalf("hit landed 1ms early after resume: HP=%d", hp)
 	}
 	m.Tick(tRec.Add(1000 * time.Millisecond))
-	if hp := m.Snapshot(duel.P1).You.HP; hp != 92 {
+	if hp := m.Snapshot(duel.P1).You.HP; hp != duel.MaxHP-8 {
 		t.Fatalf("hit did not land at 1000ms after resume: HP=%d", hp)
 	}
 
@@ -529,7 +546,7 @@ func TestDisconnectGraceResumeThirdDisconnectAndBothVoid(t *testing.T) {
 	_, _ = mSame.Apply(duel.P0, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: rSame.Idx, RepID: rSame.ID, Keys: rSame.EffectivePar}, tHitStart)
 	tExact := tHitStart.Add(1500 * time.Millisecond)
 	_, _ = mSame.Apply(duel.P1, duel.Event{Kind: duel.EvDisconnect}, tExact)
-	if mSame.Snapshot(duel.P1).You.HP != 92 || mSame.Snapshot(duel.P0).Foe.HP != 92 {
+	if mSame.Snapshot(duel.P1).You.HP != duel.MaxHP-8 || mSame.Snapshot(duel.P0).Foe.HP != duel.MaxHP-8 {
 		t.Fatalf("hit on same tick as disconnect should land identically for both views: P1=%d P0.Foe=%d",
 			mSame.Snapshot(duel.P1).You.HP, mSame.Snapshot(duel.P0).Foe.HP)
 	}
@@ -578,17 +595,17 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	for i := 1; i <= 3; i++ {
 		_, _ = mn.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rn.Idx, RepID: rn.ID, Keys: 10}, t0.Add(time.Duration(i)*time.Second))
 	}
-	// Miss at 90s (1.5x): 5*1.5 = 7.5 -> 8 HP lost (100 -> 92)
+	// Miss at 90s (1.5x): 5*1.5 = 7.5 -> 8 HP lost
 	_, _ = mn.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rn.Idx, RepID: rn.ID, Keys: 10}, t0.Add(90*time.Second))
-	if hp := mn.Snapshot(duel.P0).You.HP; hp != 92 {
-		t.Fatalf("Normal miss at 90s SD: HP=%d, want 92 (-8)", hp)
+	if hp := mn.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-8 {
+		t.Fatalf("Normal miss at 90s SD: HP=%d, want %d (-8)", hp, duel.MaxHP-8)
 	}
-	// Hardcore miss at 90s (1.5x): 8*1.5 = 12 HP lost (100 -> 88)
+	// Hardcore miss at 90s (1.5x): 8*1.5 = 12 HP lost
 	mh := duel.New(duel.ModeHardcore, 1, allLessons(), t0)
 	rh := currentRep(mh, duel.P0)
 	_, _ = mh.Apply(duel.P0, duel.Event{Kind: duel.EvMiss, Round: 1, Idx: rh.Idx, RepID: rh.ID, Keys: 10}, t0.Add(90*time.Second))
-	if hp := mh.Snapshot(duel.P0).You.HP; hp != 88 {
-		t.Fatalf("Hardcore miss at 90s SD: HP=%d, want 88 (-12)", hp)
+	if hp := mh.Snapshot(duel.P0).You.HP; hp != duel.MaxHP-12 {
+		t.Fatalf("Hardcore miss at 90s SD: HP=%d, want %d (-12)", hp, duel.MaxHP-12)
 	}
 
 	// 2. Miss keys are counted in tie-break: P0 misses once (shield absorbs, 12 keys spent), P1 never misses; both drain to 0 in SD -> P1 wins on fewer keys!
@@ -615,7 +632,8 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	}
 	now = now.Add(2 * time.Second)
 	mc.Tick(now)
-	// P1 sends 8 dmg (in-flight), P0 at combo 3 deals 10 -> cancels all 8 of P1's hit and sends 2 to P1!
+	// P1 sends 8 dmg (in-flight), P0 at combo 3 deals 10 -> cancels 2 of P1's hit (spending 4 dmg)
+	// so 6 bleeds through to P0 and 6 residual dmg is sent to P1.
 	now = now.Add(300 * time.Millisecond)
 	r1 := currentRep(mc, duel.P1)
 	_, _ = mc.Apply(duel.P1, duel.Event{Kind: duel.EvSolve, Round: 1, Idx: r1.Idx, RepID: r1.ID, Keys: r1.EffectivePar}, now)
@@ -625,11 +643,14 @@ func TestTieBreakCountsMissKeysLandedDamageOnlyAndSuddenDeathMissMult(t *testing
 	now = now.Add(2 * time.Second)
 	mc.Tick(now)
 	st := mc.Stats()
-	if st.P1Damage != 0 {
-		t.Fatalf("P1 cancelled attack should count 0 landed damage, got %d", st.P1Damage)
+	if st.P1Damage != 6 {
+		t.Fatalf("P1 partially-cancelled attack should count 6 landed damage (8 minus 2 cancelled), got %d", st.P1Damage)
 	}
-	if st.P0Damage != 18 {
-		t.Fatalf("P0 landed damage should be 16+2=18 (excluding cancelled 8), got %d", st.P0Damage)
+	if st.P0Cancelled != 2 {
+		t.Fatalf("P0 cancelled should be 2, got %d", st.P0Cancelled)
+	}
+	if st.P0Damage != 22 {
+		t.Fatalf("P0 landed damage should be 16+6=22 (excluding 4 spent on cancelling), got %d", st.P0Damage)
 	}
 }
 
@@ -715,7 +736,7 @@ func FuzzMatchInvariants(f *testing.F) {
 				}
 				for _, pl := range []duel.Player{duel.P0, duel.P1} {
 					st := m.Snapshot(pl).You
-					if st.HP < 0 || st.HP > 100 {
+					if st.HP < 0 || st.HP > duel.MaxHP {
 						t.Fatalf("HP out of bounds: %d", st.HP)
 					}
 					if st.Energy < 0 || st.Energy > 100 {

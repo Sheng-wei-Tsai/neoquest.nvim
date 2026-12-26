@@ -103,17 +103,27 @@ type StateMessage struct {
 	SuddenMs int                 `json:"sudden_ms"`
 }
 
+type RoundScorePayload struct {
+	Round      int    `json:"round"`
+	YourDamage int    `json:"your_damage"`
+	FoeDamage  int    `json:"foe_damage"`
+	Result     string `json:"result"`
+}
+
 type StatsPayload struct {
-	YourDamage int `json:"your_damage"`
-	FoeDamage  int `json:"foe_damage"`
-	YourCrits  int `json:"your_crits"`
-	FoeCrits   int `json:"foe_crits"`
-	YourKeys   int `json:"your_keys"`
-	FoeKeys    int `json:"foe_keys"`
-	BestCombo  int `json:"best_combo"`
-	YourWins   int `json:"your_wins"`
-	FoeWins    int `json:"foe_wins"`
-	Rounds     int `json:"rounds"`
+	YourDamage    int                 `json:"your_damage"`
+	FoeDamage     int                 `json:"foe_damage"`
+	YourCancelled int                 `json:"your_cancelled,omitempty"`
+	FoeCancelled  int                 `json:"foe_cancelled,omitempty"`
+	YourCrits     int                 `json:"your_crits"`
+	FoeCrits      int                 `json:"foe_crits"`
+	YourKeys      int                 `json:"your_keys"`
+	FoeKeys       int                 `json:"foe_keys"`
+	BestCombo     int                 `json:"best_combo"`
+	YourWins      int                 `json:"your_wins"`
+	FoeWins       int                 `json:"foe_wins"`
+	Rounds        int                 `json:"rounds"`
+	RoundScores   []RoundScorePayload `json:"round_scores,omitempty"`
 }
 
 // ValidNickname checks spec rules: 1..16 ASCII alphanumeric, space, '-', '_', not all spaces.

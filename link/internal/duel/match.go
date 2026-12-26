@@ -81,8 +81,9 @@ type DealtRep struct {
 }
 
 type IncomingHit struct {
-	Damage int
-	LandAt time.Duration // in active roundElapsed time
+	Damage    int
+	MinDamage int
+	LandAt    time.Duration // in active roundElapsed time
 }
 
 type IncomingView struct {
@@ -110,9 +111,18 @@ type State struct {
 	NextRep    DealtRep
 }
 
+type RoundScore struct {
+	Round    int
+	P0Damage int
+	P1Damage int
+	Winner   Winner
+}
+
 type MatchStats struct {
 	P0Damage    int
 	P1Damage    int
+	P0Cancelled int
+	P1Cancelled int
 	P0Crits     int
 	P1Crits     int
 	P0Keys      int
@@ -122,6 +132,7 @@ type MatchStats struct {
 	P0Wins      int
 	P1Wins      int
 	Rounds      int
+	RoundScores []RoundScore
 	ForfeitedBy Player // -1 if none
 }
 
@@ -164,9 +175,10 @@ type playerState struct {
 	lastCastSeq    int
 
 	// Match-wide stats
-	totalDamage int
-	totalCrits  int
-	totalKeys   int
+	totalDamage    int
+	totalCancelled int
+	totalCrits     int
+	totalKeys      int
 
 	// Disconnect tracking
 	disconnected      bool
@@ -190,6 +202,7 @@ type Match struct {
 	winner      Winner
 	endReason   string
 	forfeitedBy Player
+	roundScores []RoundScore
 
 	players [2]playerState
 }
@@ -320,9 +333,13 @@ func (m *Match) Mode() Mode        { return m.mode }
 func (m *Match) HasLockable() bool { return m.dealer.HasLockable() }
 
 func (m *Match) Stats() MatchStats {
+	rs := make([]RoundScore, len(m.roundScores))
+	copy(rs, m.roundScores)
 	return MatchStats{
 		P0Damage:    m.players[0].totalDamage,
 		P1Damage:    m.players[1].totalDamage,
+		P0Cancelled: m.players[0].totalCancelled,
+		P1Cancelled: m.players[1].totalCancelled,
 		P0Crits:     m.players[0].totalCrits,
 		P1Crits:     m.players[1].totalCrits,
 		P0Keys:      m.players[0].totalKeys,
@@ -332,6 +349,7 @@ func (m *Match) Stats() MatchStats {
 		P0Wins:      m.players[0].roundWins,
 		P1Wins:      m.players[1].roundWins,
 		Rounds:      m.round,
+		RoundScores: rs,
 		ForfeitedBy: m.forfeitedBy,
 	}
 }
@@ -523,6 +541,13 @@ func (m *Match) resolveRoundEnd() []Out {
 	case WinnerP1:
 		p1.roundWins++
 	}
+
+	m.roundScores = append(m.roundScores, RoundScore{
+		Round:    m.round,
+		P0Damage: p0.roundDamage,
+		P1Damage: p1.roundDamage,
+		Winner:   rw,
+	})
 
 	outs := []Out{{
 		Kind:   OutRoundEnd,
@@ -749,27 +774,30 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 	var outs []Out
 	remaining := dmg
 
-	// At combo >= 3, cancel incoming hits first (oldest first).
+	// At combo >= 3, cancel incoming hits first (oldest first),
+	// up to each hit's cancelable portion so at least MinDamage always bleeds through.
+	// Each 1 dmg cancelled spends CancelCostMult dmg from the countering solve.
 	if ps.combo >= CancelMinCombo && len(ps.incoming) > 0 {
 		cancelled := 0
 		kept := ps.incoming[:0]
 		for _, h := range ps.incoming {
-			if remaining <= 0 {
-				kept = append(kept, h)
-				continue
+			maxAffordable := remaining / CancelCostMult
+			if maxAffordable > 0 && h.Damage > h.MinDamage {
+				canCancel := h.Damage - h.MinDamage
+				if canCancel > maxAffordable {
+					canCancel = maxAffordable
+				}
+				cancelled += canCancel
+				h.Damage -= canCancel
+				remaining -= canCancel * CancelCostMult
 			}
-			if h.Damage <= remaining {
-				cancelled += h.Damage
-				remaining -= h.Damage
-			} else {
-				cancelled += remaining
-				h.Damage -= remaining
-				remaining = 0
+			if h.Damage > 0 {
 				kept = append(kept, h)
 			}
 		}
 		ps.incoming = kept
 		if cancelled > 0 {
+			ps.totalCancelled += cancelled
 			outs = append(outs, Out{
 				Kind:      OutEvent,
 				EventKind: "cancel",
@@ -782,8 +810,9 @@ func (m *Match) applySolve(p Player, ev Event) []Out {
 	if remaining > 0 {
 		foe := &m.players[p.Other()]
 		foe.incoming = append(foe.incoming, IncomingHit{
-			Damage: remaining,
-			LandAt: m.roundElapsed + HitDelay,
+			Damage:    remaining,
+			MinDamage: MinBleedDamage(remaining),
+			LandAt:    m.roundElapsed + HitDelay,
 		})
 		outs = append(outs, Out{
 			Kind:      OutEvent,

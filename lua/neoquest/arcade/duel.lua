@@ -15,6 +15,7 @@ local session = require('neoquest.arcade.session')
 local store = require('neoquest.arcade.store')
 
 local BG_NS = api.nvim_create_namespace('neoquest_duel_bg')
+local MAX_HP = 150 -- keep in step with MaxHP in link/internal/duel/rules.go
 local ROOM_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 local active = nil
@@ -237,6 +238,69 @@ local function deck_has_lockable(lessons, deck_map)
     end
   end
   return false
+end
+
+local function available_spells(s)
+  local fog_desc = (s.mode == 'hardcore') and 'blink target' or 'hide hints'
+  local list = {
+    { key = '1', kind = 'FOG', desc = fog_desc },
+  }
+  if s.has_lockable then
+    list[#list + 1] = { key = '2', kind = 'LOCK', desc = 'ban 1 key' }
+  end
+  list[#list + 1] = { key = '3', kind = 'SURGE', desc = 'harder rep' }
+  return list
+end
+
+local function find_available_spell(s, key)
+  for _, sp in ipairs(available_spells(s)) do
+    if sp.key == key then return sp end
+  end
+  return nil
+end
+
+local function validate_lua_stats(raw)
+  if type(raw) ~= 'table' then return {} end
+  local function clamp_int(v, lo, hi)
+    local n = tonumber(v)
+    if not n or n ~= n or n < lo or n > hi then return lo end
+    return math.floor(n)
+  end
+  local rs_out = {}
+  if type(raw.round_scores) == 'table' then
+    for i = 1, math.min(20, #raw.round_scores) do
+      local item = raw.round_scores[i]
+      if type(item) == 'table' then
+        local res = tostring(item.result or '')
+        if res == 'win' or res == 'loss' or res == 'draw' then
+          local rnum = clamp_int(item.round, 0, 20)
+          if rnum >= 1 then
+            rs_out[#rs_out + 1] = {
+              round = rnum,
+              your_damage = clamp_int(item.your_damage, 0, 100000),
+              foe_damage = clamp_int(item.foe_damage, 0, 100000),
+              result = res,
+            }
+          end
+        end
+      end
+    end
+  end
+  return {
+    your_damage = clamp_int(raw.your_damage, 0, 100000),
+    foe_damage = clamp_int(raw.foe_damage, 0, 100000),
+    your_cancelled = clamp_int(raw.your_cancelled, 0, 100000),
+    foe_cancelled = clamp_int(raw.foe_cancelled, 0, 100000),
+    your_crits = clamp_int(raw.your_crits, 0, 10000),
+    foe_crits = clamp_int(raw.foe_crits, 0, 10000),
+    your_keys = clamp_int(raw.your_keys, 0, 1000000),
+    foe_keys = clamp_int(raw.foe_keys, 0, 1000000),
+    best_combo = clamp_int(raw.best_combo, 0, 10000),
+    your_wins = clamp_int(raw.your_wins, 0, 10),
+    foe_wins = clamp_int(raw.foe_wins, 0, 10),
+    rounds = clamp_int(raw.rounds, 0, 20),
+    round_scores = rs_out,
+  }
 end
 
 local render
@@ -528,25 +592,27 @@ local function ensure_match_box(s)
     end
   end
 
-  local function cast_spell(kind)
+  local function cast_spell_by_key(key)
     if s.closing or s.screen ~= 'match' or s.too_small then return end
     if api.nvim_get_mode().mode ~= 'n' then return end
     s.spell_armed = false
-    if kind == 'LOCK' and not s.has_lockable then
-      s.flash_msg = 'LOCK unavailable for current lesson set.'
+    local sp = find_available_spell(s, key)
+    if not sp then
+      s.flash_msg = 'Spell unavailable for current lesson set.'
       render(s)
       return
     end
-    if (s.you.energy or 0) < 100 then
-      s.flash_msg = 'Need 100 energy to cast a spell.'
+    local energy = s.you.energy or 0
+    if energy < 100 then
+      s.flash_msg = string.format('Need %d more energy to cast (%d/100).', 100 - energy, energy)
       render(s)
       return
     end
     s.cast_seq = s.cast_seq + 1
     if s.helper then
-      s.helper.send({ t = 'cast', kind = kind, seq = s.cast_seq })
+      s.helper.send({ t = 'cast', kind = sp.kind, seq = s.cast_seq })
     end
-    s.flash_msg = 'Cast ' .. kind .. '!'
+    s.flash_msg = 'Cast ' .. sp.kind .. '!'
     render(s)
   end
 
@@ -618,18 +684,26 @@ local function ensure_match_box(s)
       -- Tab then 1/2/3 casts in Normal mode only (does nothing in Insert mode, never counted as keys)
       vim.keymap.set('n', '<Tab>', function()
         if s.too_small or s.screen ~= 'match' then return end
+        local energy = (s.you and s.you.energy) or 0
+        if energy < 100 then
+          s.spell_armed = false
+          s.flash_msg = string.format('Need %d more energy to cast (%d/100).', 100 - energy, energy)
+          render(s)
+          return
+        end
         s.spell_armed = not s.spell_armed
+        s.flash_msg = nil
         render(s)
       end, kopts)
-      vim.keymap.set('n', '1', function()
-        if s.spell_armed then cast_spell('FOG') else api.nvim_feedkeys('1', 'n', false) end
-      end, kopts)
-      vim.keymap.set('n', '2', function()
-        if s.spell_armed then cast_spell('LOCK') else api.nvim_feedkeys('2', 'n', false) end
-      end, kopts)
-      vim.keymap.set('n', '3', function()
-        if s.spell_armed then cast_spell('SURGE') else api.nvim_feedkeys('3', 'n', false) end
-      end, kopts)
+      for _, k in ipairs({ '1', '2', '3' }) do
+        vim.keymap.set('n', k, function()
+          if s.spell_armed then
+            cast_spell_by_key(k)
+          else
+            api.nvim_feedkeys(k, 'n', false)
+          end
+        end, kopts)
+      end
       -- Disable '?' in Hardcore mode
       if s.mode == 'hardcore' then
         vim.keymap.set('n', '?', function()
@@ -948,10 +1022,11 @@ local function show_result_screen(s, msg)
   close_match_box(s)
   s.screen = 'result'
   s.rematch_sent = false
+  s.result_opened_at = uv.hrtime() / 1e6
   local res_str = tostring(msg.result or 'draw')
   local reason_str = tostring(msg.reason or '')
   local match_id = sanitize_text(msg.match_id, 64)
-  local stats = type(msg.stats) == 'table' and msg.stats or {}
+  local stats = validate_lua_stats(msg.stats)
   local best_combo = tonumber(stats.best_combo) or 0
 
   local xp_gain = 0
@@ -974,8 +1049,13 @@ local function show_result_screen(s, msg)
     is_practice = s.is_practice == true,
   }
 
+  local function result_ready()
+    return ((uv.hrtime() / 1e6) - (s.result_opened_at or 0)) >= 700
+  end
+
   focus_ui_buf(s, function(ub, opts)
     vim.keymap.set('n', 'r', function()
+      if not result_ready() then return end
       if s.is_practice then
         start_practice_bot(s, s.practice_skill or 2)
         return
@@ -987,18 +1067,22 @@ local function show_result_screen(s, msg)
       end
     end, opts)
     vim.keymap.set('n', 'l', function()
+      if not result_ready() then return end
       if s.helper then s.helper.send({ t = 'leave' }) end
       return_to_lobby(s)
     end, opts)
     vim.keymap.set('n', '<CR>', function()
+      if not result_ready() then return end
       if s.helper then s.helper.send({ t = 'leave' }) end
       cleanup(s)
     end, opts)
     vim.keymap.set('n', 'q', function()
+      if not result_ready() then return end
       if s.helper then s.helper.send({ t = 'leave' }) end
       cleanup(s)
     end, opts)
     vim.keymap.set('n', 'Q', function()
+      if not result_ready() then return end
       if s.helper then s.helper.send({ t = 'leave' }) end
       cleanup(s)
     end, opts)
@@ -1011,6 +1095,10 @@ local function handle_server_msg(s, msg)
   local t = msg.t
 
   if t == 'welcome' then
+    if tonumber(msg.v) ~= 1 then
+      show_error(s, 'version', false)
+      return
+    end
     if s.pending_action and s.helper then
       local act = s.pending_action
       s.pending_action = nil
@@ -1090,8 +1178,8 @@ local function handle_server_msg(s, msg)
     s.countdown_ms = tonumber(msg.ms) or 3000
     s.cur_rep = nil
     s.next_rep = nil
-    s.you = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
-    s.foe = { hp = 100, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.you = { hp = MAX_HP, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
+    s.foe = { hp = MAX_HP, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
     s.incoming = {}
     s.sudden_ms = 90000
     render(s)
@@ -1137,11 +1225,11 @@ local function handle_server_msg(s, msg)
       return
     end
     s.last_state_seq = seq
-    local prev_hp = s.you and s.you.hp or 100
-    local prev_foe_hp = s.foe and s.foe.hp or 100
+    local prev_hp = s.you and s.you.hp or MAX_HP
+    local prev_foe_hp = s.foe and s.foe.hp or MAX_HP
     if type(msg.you) == 'table' then
       s.you = {
-        hp = math.max(0, math.min(100, tonumber(msg.you.hp) or 0)),
+        hp = math.max(0, math.min(MAX_HP, tonumber(msg.you.hp) or 0)),
         energy = math.max(0, math.min(100, tonumber(msg.you.energy) or 0)),
         combo = math.max(0, tonumber(msg.you.combo) or 0),
         shields = math.max(0, tonumber(msg.you.shields) or 0),
@@ -1150,7 +1238,7 @@ local function handle_server_msg(s, msg)
     end
     if type(msg.foe) == 'table' then
       s.foe = {
-        hp = math.max(0, math.min(100, tonumber(msg.foe.hp) or 0)),
+        hp = math.max(0, math.min(MAX_HP, tonumber(msg.foe.hp) or 0)),
         energy = math.max(0, math.min(100, tonumber(msg.foe.energy) or 0)),
         combo = math.max(0, tonumber(msg.foe.combo) or 0),
         shields = math.max(0, tonumber(msg.foe.shields) or 0),
@@ -1176,6 +1264,8 @@ local function handle_server_msg(s, msg)
       local c = sanitize_text(msg.curse, 8)
       if tonumber(msg.by) ~= s.seat then
         flash_hit(s, string.format('INCOMING SPELL: %s!', c), 'NeoQuestArcadePhaseBanner')
+      else
+        flash_hit(s, string.format('SPELL SENT: %s -> FOE!', c), 'NeoQuestArcadeGood')
       end
     end
   elseif t == 'round_end' then
@@ -1411,8 +1501,8 @@ render = function(s)
     local my_name = (s.seat == 0) and (s.players[1] or s.nick) or (s.players[2] or s.nick)
     local foe_name = (s.seat == 0) and (s.players[2] or 'Foe') or (s.players[1] or 'Foe')
     local e_icon = ascii and 'E' or '⚡'
-    local you_bar = bar_str(s.you.hp, 100, 16, ascii)
-    local foe_bar = bar_str(s.foe.hp, 100, 16, ascii)
+    local you_bar = bar_str(s.you.hp, MAX_HP, 16, ascii)
+    local foe_bar = bar_str(s.foe.hp, MAX_HP, 16, ascii)
 
     local you_line = string.format(' YOU %-10s HP %s %3d x%-2d %s%3d/100 %s',
       clip_width(my_name, 10), you_bar, s.you.hp, s.you.combo, e_icon, s.you.energy,
@@ -1463,14 +1553,18 @@ render = function(s)
 
     set_rule(rows - 3, ml, mr)
     -- Coach / flash line (hidden under FOG or Hardcore)
+    local spells = available_spells(s)
     local coach_line = ''
     local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
       coach_line = '  ' .. s.flash_msg
       coach_hl = 'NeoQuestArcadeWarn'
     elseif s.spell_armed then
-      local lock_lbl = s.has_lockable and '2 LOCK' or '2 (LOCK n/a)'
-      coach_line = '  SPELL ARMED -> Press: 1 FOG   ' .. lock_lbl .. '   3 SURGE   (Esc to cancel)'
+      local parts = {}
+      for _, sp in ipairs(spells) do
+        parts[#parts + 1] = string.format('%s %s(%s)', sp.key, sp.kind, sp.desc)
+      end
+      coach_line = '  CAST: ' .. table.concat(parts, ' ') .. ' [Esc]'
       coach_hl = 'NeoQuestArcadePhaseBanner'
     elseif s.mode == 'normal' and local_rep and (not s.cur_rep or s.cur_rep.curse ~= 'FOG') then
       coach_line = '  Coach: ' .. (local_rep.coach or '')
@@ -1481,7 +1575,13 @@ render = function(s)
     set_row(rows - 2, coach_line, coach_hl)
 
     local mlabel = editbox.mode_display()
-    local spell_hint = (s.you.energy >= 100) and '[Tab] CAST READY (1 FOG 2 LOCK 3 SURGE)' or '[Tab] Spell (100 E)'
+    local short_spells = {}
+    for _, sp in ipairs(spells) do
+      short_spells[#short_spells + 1] = sp.key .. ' ' .. sp.kind
+    end
+    local spell_hint = (s.you.energy >= 100)
+      and ('[Tab] CAST READY (' .. table.concat(short_spells, ' ') .. ')')
+      or '[Tab] Spell (100 E)'
     set_row(rows - 1, string.format('  [%s]  %s   [Q] Forfeit', mlabel, spell_hint),
       (s.you.energy >= 100) and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
@@ -1501,21 +1601,34 @@ render = function(s)
       bhl = 'NeoQuestArcadeDim'
     end
     local st = r.stats or {}
-    local mid = math.max(3, math.floor(rows / 2) - 4)
+    local rs = type(st.round_scores) == 'table' and st.round_scores or {}
+    local show_rounds = (s.mode == 'hardcore' and #rs > 0)
+    local mid = math.max(3, math.floor(rows / 2) - 5)
     set_row(mid, '    ' .. banner .. (r.reason ~= '' and ('  (' .. r.reason .. ')') or ''), bhl)
     set_row(mid + 2, string.format('    Damage dealt : %d   (Foe: %d)', tonumber(st.your_damage) or 0, tonumber(st.foe_damage) or 0), 'NeoQuestArcadeTitle')
-    set_row(mid + 3, string.format('    Crits        : %d   Best Combo: x%d', tonumber(st.your_crits) or 0, tonumber(st.best_combo) or 0), 'NeoQuestArcadeAccent')
-    set_row(mid + 4, r.is_practice
+    set_row(mid + 3, string.format('    Cancelled    : %d   (Foe: %d)', tonumber(st.your_cancelled) or 0, tonumber(st.foe_cancelled) or 0), 'NeoQuestArcadeGood')
+    set_row(mid + 4, string.format('    Crits        : %d   Best Combo: x%d', tonumber(st.your_crits) or 0, tonumber(st.best_combo) or 0), 'NeoQuestArcadeAccent')
+    set_row(mid + 5, r.is_practice
       and string.format('    Keystrokes   : %d   Practice (No XP / No Record)', tonumber(st.your_keys) or 0)
       or string.format('    Keystrokes   : %d   XP earned: +%d XP', tonumber(st.your_keys) or 0, r.xp_gain or 0), 'NeoQuestArcadeCrit')
+    local next_row = mid + 6
+    if show_rounds then
+      local rparts = {}
+      for _, item in ipairs(rs) do
+        local tag = (item.result == 'win') and 'W' or ((item.result == 'loss') and 'L' or 'D')
+        rparts[#rparts + 1] = string.format('R%d %d-%d(%s)', item.round, item.your_damage, item.foe_damage, tag)
+      end
+      set_row(next_row, '    Rounds       : ' .. table.concat(rparts, '  '), 'NeoQuestArcadeTitle')
+      next_row = next_row + 1
+    end
     if s.peer_status == 'left' then
-      set_row(mid + 6, '    Opponent left the room.', 'NeoQuestArcadeWarn')
-      set_row(mid + 8, '    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
+      set_row(next_row + 1, '    Opponent left the room.', 'NeoQuestArcadeWarn')
+      set_row(next_row + 2, '    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
     elseif s.rematch_sent then
-      set_row(mid + 6, '    Rematch requested — waiting for opponent...', 'NeoQuestArcadeGood')
-      set_row(mid + 8, '    [l] Lobby    [q] Return Home', 'NeoQuestArcadeDim')
+      set_row(next_row + 1, '    Rematch requested — waiting for opponent...', 'NeoQuestArcadeGood')
+      set_row(next_row + 2, '    [l] Lobby    [q] Return Home', 'NeoQuestArcadeDim')
     else
-      set_row(mid + 7, '    [r] Rematch    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
+      set_row(next_row + 1, '    [r] Rematch    [l] Lobby    [Enter / q] Return Home', 'NeoQuestArcadeKey')
     end
     set_rule(rows, bl, br)
   elseif s.screen == 'error' then
@@ -1666,8 +1779,8 @@ function M.open(opts)
     players = { nick, '' },
     seat = 0,
     round = 1,
-    you = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
-    foe = { hp = 100, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    you = { hp = MAX_HP, energy = 0, combo = 0, shields = 3, round_wins = 0 },
+    foe = { hp = MAX_HP, energy = 0, combo = 0, shields = 3, round_wins = 0 },
     incoming = {},
     sudden_ms = 90000,
     rep_keys = 0,

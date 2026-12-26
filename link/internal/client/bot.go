@@ -42,69 +42,6 @@ type BotResult struct {
 	Stats    *proto.StatsPayload
 }
 
-type botProfile struct {
-	thinkBase time.Duration
-	perKey    time.Duration
-	jitter    time.Duration
-	critProb  float64
-	missProb  float64
-	castProb  float64
-}
-
-// Skill profiles calibrated so:
-// - Skill 1 is slow & beatable by someone who just finished lesson 1.2 (~7-9s/rep, frequent mistakes).
-// - Skill 3 produces normal matches comfortably within 45-150s (~4.5-6.5s/rep).
-// - Skill 5 is fast & accurate (~1.8-2.8s/rep).
-func profileForSkill(skill int) botProfile {
-	switch skill {
-	case 1:
-		return botProfile{
-			thinkBase: 3200 * time.Millisecond,
-			perKey:    1100 * time.Millisecond,
-			jitter:    1500 * time.Millisecond,
-			critProb:  0.40,
-			missProb:  0.22,
-			castProb:  0.30,
-		}
-	case 2:
-		return botProfile{
-			thinkBase: 2400 * time.Millisecond,
-			perKey:    850 * time.Millisecond,
-			jitter:    1200 * time.Millisecond,
-			critProb:  0.58,
-			missProb:  0.14,
-			castProb:  0.60,
-		}
-	case 3:
-		return botProfile{
-			thinkBase: 1900 * time.Millisecond,
-			perKey:    700 * time.Millisecond,
-			jitter:    1000 * time.Millisecond,
-			critProb:  0.72,
-			missProb:  0.09,
-			castProb:  0.85,
-		}
-	case 4:
-		return botProfile{
-			thinkBase: 1300 * time.Millisecond,
-			perKey:    500 * time.Millisecond,
-			jitter:    700 * time.Millisecond,
-			critProb:  0.84,
-			missProb:  0.05,
-			castProb:  0.95,
-		}
-	default:
-		return botProfile{
-			thinkBase: 850 * time.Millisecond,
-			perKey:    350 * time.Millisecond,
-			jitter:    450 * time.Millisecond,
-			critProb:  0.93,
-			missProb:  0.02,
-			castProb:  1.00,
-		}
-	}
-}
-
 // RunBotFromStdin reads the target from the first stdin line ({"url":...} or {"invite":...})
 // and runs the bot.
 func RunBotFromStdin(ctx context.Context, stdin io.Reader, cfg BotConfig) (BotResult, error) {
@@ -153,7 +90,7 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 		seed = time.Now().UnixNano()
 	}
 	rng := rand.New(rand.NewSource(seed))
-	prof := profileForSkill(cfg.Skill)
+	prof := duel.ProfileForSkill(cfg.Skill)
 
 	conn, err := Dial(ctx, DialConfig{
 		URL:     cfg.URL,
@@ -375,7 +312,7 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 			mu.Unlock()
 
 			// Cast spell if energy is full
-			if nrg >= duel.CastCost && rng.Float64() < prof.castProb {
+			if nrg >= duel.CastCost && rng.Float64() < prof.CastProb {
 				choices := []string{"FOG", "SURGE"}
 				if canLock {
 					choices = append(choices, "LOCK")
@@ -389,12 +326,9 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 				_ = send(map[string]any{"t": "cast", "kind": spell, "seq": seq})
 			}
 
-			// Compute human-like delay for this rep
-			delay := prof.thinkBase + time.Duration(cur.par)*prof.perKey + time.Duration(rng.Int63n(int64(prof.jitter)+1))
-			if cur.curse != "" {
-				delay += 500 * time.Millisecond
-			}
-			delay = time.Duration(float64(delay) * cfg.TimeScale)
+			// Compute human-like delay and outcome using shared profile & distinct curse penalties.
+			dec := duel.DecideBotRep(prof, cur.par, deck.Curse(cur.curse), rng)
+			delay := time.Duration(float64(dec.Delay) * cfg.TimeScale)
 			// Respect server's 10ms/key minimum
 			minDelay := time.Duration(cur.par+4) * 15 * time.Millisecond
 			if delay < minDelay {
@@ -423,28 +357,24 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 			}
 			mu.Unlock()
 
-			if rng.Float64() < prof.missProb {
+			if dec.Miss {
 				_ = send(map[string]any{
 					"t":     "miss",
 					"round": cur.round,
 					"idx":   cur.idx,
 					"rep":   cur.repID,
-					"keys":  duel.OverrunLimit(cur.par) + 1,
+					"keys":  dec.Keys,
 				})
 				// Retry same rep on next iteration
 				continue
 			}
 
-			keys := cur.par
-			if rng.Float64() >= prof.critProb {
-				keys = cur.par + 1 + rng.Intn(2)
-			}
 			_ = send(map[string]any{
 				"t":     "solve",
 				"round": cur.round,
 				"idx":   cur.idx,
 				"rep":   cur.repID,
-				"keys":  keys,
+				"keys":  dec.Keys,
 			})
 
 			mu.Lock()
