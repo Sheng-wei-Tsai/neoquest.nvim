@@ -122,6 +122,16 @@ function M.default_state()
     lessons = {},
     skills = {},
     bosses = {},
+    duel_nick = nil,
+    duel = {
+      played = 0,
+      wins = 0,
+      losses = 0,
+      draws = 0,
+      best_combo = 0,
+    },
+    _duel_seen = {},
+    _duel_day_counts = {},
   }
 end
 
@@ -314,6 +324,55 @@ local function apply_boss_fast(st, r, defer_streak)
   return xp_gain
 end
 
+local function apply_duel_fast(st, r, defer_streak)
+  local mid = tostring(r.match_id or '')
+  if mid == '' then return 0 end
+  st._duel_seen = st._duel_seen or {}
+  if st._duel_seen[mid] then return 0 end
+  st._duel_seen[mid] = true
+
+  local res = tostring(r.result or 'draw')
+  local reason = tostring(r.reason or '')
+  local forfeited = (r.forfeited == true) or (res == 'loss' and reason == 'forfeit')
+  local best_combo = math.max(0, math.floor(r.best_combo or 0))
+  local day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str()
+
+  st.duel = st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
+  st._duel_day_counts = st._duel_day_counts or {}
+
+  if res == 'void' then
+    return 0
+  end
+
+  st.duel.played = st.duel.played + 1
+  if res == 'win' then
+    st.duel.wins = st.duel.wins + 1
+  elseif res == 'loss' then
+    st.duel.losses = st.duel.losses + 1
+  else
+    st.duel.draws = st.duel.draws + 1
+  end
+  if best_combo > st.duel.best_combo then
+    st.duel.best_combo = best_combo
+  end
+
+  local day_n = st._duel_day_counts[day] or 0
+  st._duel_day_counts[day] = day_n + 1
+
+  local xp_gain = 0
+  if not forfeited and day_n < 10 then
+    xp_gain = (res == 'win') and 60 or 30
+    st.xp = st.xp + xp_gain
+    st.onboarded = true
+    if defer_streak then
+      defer_streak[day] = true
+    else
+      touch_streak(st, day)
+    end
+  end
+  return xp_gain
+end
+
 local function apply_event(st, ev, seen_ids, streak_days)
   if type(ev) ~= 'table' or type(ev.id) ~= 'string' or ev.id == '' or type(ev.type) ~= 'string' then
     return false
@@ -355,6 +414,21 @@ local function apply_event(st, ev, seen_ids, streak_days)
     seen_ids[ev.id] = true
     if ev.graphics ~= nil then st.settings.graphics = ev.graphics end
     if ev.motion ~= nil then st.settings.motion = ev.motion end
+    return true
+  elseif ev.type == 'duel_nick' then
+    if type(ev.nick) ~= 'string' or #ev.nick < 1 or #ev.nick > 16 then return false end
+    seen_ids[ev.id] = true
+    st.duel_nick = ev.nick
+    return true
+  elseif ev.type == 'duel' then
+    if type(ev.match_id) ~= 'string' or ev.match_id == ''
+      or type(ev.result) ~= 'string'
+      or not is_nonneg_int(ev.best_combo or 0)
+      or not valid_day_str(ev.day) or ev.day == '' then
+      return false
+    end
+    seen_ids[ev.id] = true
+    apply_duel_fast(st, ev, streak_days)
     return true
   end
 
@@ -617,6 +691,44 @@ end
 
 function M.record_boss(st, r)
   return apply_boss_fast(st, r, nil)
+end
+
+function M.record_duel(st, r)
+  return apply_duel_fast(st, r, nil)
+end
+
+function M.save_duel(r)
+  local cur = M.load()
+  local day = (type(r.day) == 'string' and r.day ~= '') and r.day or today_str()
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'duel',
+    match_id = tostring(r.match_id or ''),
+    result = tostring(r.result or 'draw'),
+    reason = tostring(r.reason or ''),
+    forfeited = r.forfeited == true or (r.result == 'loss' and r.reason == 'forfeit'),
+    best_combo = math.max(0, math.floor(r.best_combo or 0)),
+    day = day,
+  }
+  local this_xp = apply_duel_fast(cur, ev, nil)
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = this_xp }
+  local st, ok, err = M.flush_pending()
+  return st, ok, err, this_xp
+end
+
+function M.save_duel_nick(nick)
+  if type(nick) ~= 'string' or #nick < 1 or #nick > 16 then
+    return M.load(), false, 'invalid_nick'
+  end
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'duel_nick',
+    nick = nick,
+  }
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = 0 }
+  return M.flush_pending()
 end
 
 function M.unlocked(st, lesson_id)
