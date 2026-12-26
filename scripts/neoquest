@@ -3,7 +3,7 @@
 # neoquest-managed-launcher
 set -eu
 
-NEOQUEST_VERSION="0.3.0"
+NEOQUEST_VERSION="0.4.0"
 
 usage() {
   cat <<'EOF'
@@ -159,7 +159,7 @@ case "$CMD" in
     ;;
   serve)
     LINK_BIN=$(find_link) || {
-      printf 'Error: neoquest-link helper not found. Build it with: make link\n' >&2
+      printf 'Error: neoquest-link helper not found. Run the NeoQuest installer again (or, from a checkout: make link)\n' >&2
       exit 1
     }
     SERVE_LAN=0

@@ -10,6 +10,8 @@ set -eu
 NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
 NEOQUEST_REF="${NEOQUEST_REF:-master}"
 NVIM_VERSION="v0.12.7"
+# Duel helper release. "none" installs single-player only.
+LINK_VERSION="${NEOQUEST_LINK_VERSION:-0.1.0}"
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_DIR="$DATA_HOME/neoquest"
@@ -172,6 +174,29 @@ detect_nvim_asset() {
   esac
 }
 
+# Fails (without stopping the install) when there is no prebuilt helper for this machine.
+detect_link_asset() {
+  case "$(uname -s):$(uname -m)" in
+    Darwin:arm64|Darwin:aarch64)
+      LINK_ASSET="neoquest-link-darwin-arm64"
+      LINK_SHA256="73489d15e0ffcf5edadb343d5f379747f84cb679e493cbad48c37ad7e348403c"
+      ;;
+    Darwin:x86_64)
+      LINK_ASSET="neoquest-link-darwin-amd64"
+      LINK_SHA256="e7fddb806a8392398bf55d75b4a999285cd51a0a49e9b504392aba654505c03c"
+      ;;
+    Linux:arm64|Linux:aarch64)
+      LINK_ASSET="neoquest-link-linux-arm64"
+      LINK_SHA256="3235cb2b0be9db635f70084df9259e19f83592d41c9cee9e97c0ff147cf2ca64"
+      ;;
+    Linux:x86_64|Linux:amd64)
+      LINK_ASSET="neoquest-link-linux-amd64"
+      LINK_SHA256="6b43e383624d5212459bded2035f3d77e431be9bf862c1832fb9e6ff54c66b1a"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 verify_staged_release() {
   _vs_stage="$1"
   _vs_nvim="$2"
@@ -258,28 +283,32 @@ if [ -f "$TOP_DIR/link/internal/deck/deck.json" ]; then
   cp "$TOP_DIR/link/internal/deck/deck.json" "$STAGE_DIR/link/internal/deck/deck.json"
 fi
 
-# 3b. Optional Duel helper (neoquest-link): only downloaded when version and SHA-256 are pinned.
+# 3b. Duel helper (neoquest-link), pinned by version and SHA-256.
 #     A failure here must NEVER break the single-player install.
-DUEL_LINK_VERSION="${NEOQUEST_LINK_VERSION:-}"
-DUEL_LINK_SHA256="${NEOQUEST_LINK_SHA256:-}"
-DUEL_LINK_URL="${NEOQUEST_LINK_URL:-}"
-if [ -n "$DUEL_LINK_VERSION" ] && [ -n "$DUEL_LINK_SHA256" ] && [ -n "$DUEL_LINK_URL" ]; then
-  LINK_TMP="$TMP_ROOT/neoquest-link"
-  if download_file "$DUEL_LINK_URL" "$LINK_TMP"; then
-    LINK_ACTUAL_SHA=$(sha256_file "$LINK_TMP")
-    if [ "$LINK_ACTUAL_SHA" = "$DUEL_LINK_SHA256" ]; then
-      mkdir -p "$STAGE_DIR/bin"
-      cp "$LINK_TMP" "$STAGE_DIR/bin/neoquest-link"
-      chmod +x "$STAGE_DIR/bin/neoquest-link"
-      printf 'Installed Duel helper (neoquest-link %s).\n' "$DUEL_LINK_VERSION"
-    else
-      printf 'Warning: Duel helper SHA-256 mismatch; single-player installed without Duel.\n' >&2
-    fi
-  else
-    printf 'Warning: Duel helper download failed; single-player installed without Duel.\n' >&2
-  fi
+if [ "$LINK_VERSION" = "none" ]; then
+  printf 'Note: Duel helper is not included (single-player ready).\n'
+elif ! detect_link_asset; then
+  printf 'Note: no Duel helper for this platform (single-player ready).\n'
 else
-  printf 'Note: Duel helper is not included in this release (single-player ready).\n'
+  LINK_URL="${NEOQUEST_LINK_URL:-https://github.com/$NEOQUEST_REPO/releases/download/link-v$LINK_VERSION/$LINK_ASSET}"
+  LINK_SHA256="${NEOQUEST_LINK_SHA256:-$LINK_SHA256}"
+  LINK_TMP="$TMP_ROOT/neoquest-link"
+  printf 'Downloading Duel helper %s...\n' "$LINK_VERSION"
+  # Subshell: download_file may call die, which must not stop the install.
+  if ! ( trap - EXIT; download_file "$LINK_URL" "$LINK_TMP" ); then
+    printf 'Warning: Duel helper download failed; single-player installed without Duel. Run this installer again to retry.\n' >&2
+  elif [ "$(sha256_file "$LINK_TMP")" != "$LINK_SHA256" ]; then
+    printf 'Warning: Duel helper SHA-256 mismatch; single-player installed without Duel.\n' >&2
+  elif ! { chmod +x "$LINK_TMP" && "$LINK_TMP" version >/dev/null 2>&1; }; then
+    printf 'Warning: Duel helper cannot run on this system; single-player installed without Duel.\n' >&2
+  else
+    mkdir -p "$STAGE_DIR/bin"
+    mv "$LINK_TMP" "$STAGE_DIR/bin/neoquest-link"
+    if [ -f "$TOP_DIR/link/THIRD_PARTY_NOTICES" ]; then
+      cp "$TOP_DIR/link/THIRD_PARTY_NOTICES" "$STAGE_DIR/bin/THIRD_PARTY_NOTICES"
+    fi
+    printf 'Installed Duel helper (neoquest-link %s).\n' "$LINK_VERSION"
+  fi
 fi
 
 # 4. Use system Neovim >= 0.9, reuse pinned bundled Neovim, or download pinned v0.12.7
