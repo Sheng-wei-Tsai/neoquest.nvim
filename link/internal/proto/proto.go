@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"strconv"
 	"strings"
 
 	"github.com/neoquest/neoquest.nvim/link/internal/deck"
@@ -469,10 +470,22 @@ func FormatInvite(hostPort, pin, code string) string {
 	return fmt.Sprintf("nq1.%s.%s.%s", hostPort, pin, strings.ToUpper(code))
 }
 
+// IsPrivateOrLoopbackIP reports whether host is a literal private (RFC 1918, fc00::/7),
+// link-local unicast, or loopback IP address. Hostnames and public/unspecified IPs return false.
+func IsPrivateOrLoopbackIP(host string) bool {
+	h := strings.TrimSpace(host)
+	h = strings.TrimPrefix(h, "[")
+	h = strings.TrimSuffix(h, "]")
+	ip := net.ParseIP(h)
+	if ip == nil {
+		return false
+	}
+	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
+}
+
 // ParseInvite parses and validates nq1.<host:port>.<pin>.<code>.
-// Because IPv4 addresses contain dots, we split from the prefix and from the right:
-// prefix "nq1.", last segment is 6-char code, second-to-last is 43-char base64url pin,
-// and everything between is host:port.
+// Invites are restricted to literal private (RFC 1918, fc00::/7, link-local) or loopback IPs
+// so public servers cannot bypass CA verification.
 func ParseInvite(s string) (Invite, error) {
 	s = strings.TrimSpace(s)
 	if !strings.HasPrefix(s, "nq1.") {
@@ -504,6 +517,13 @@ func ParseInvite(s string) (Invite, error) {
 	host, port, err := net.SplitHostPort(hostPort)
 	if err != nil || host == "" || port == "" {
 		return Invite{}, errors.New("invalid host:port in invite")
+	}
+	pnum, err := strconv.Atoi(port)
+	if err != nil || pnum < 1 || pnum > 65535 {
+		return Invite{}, errors.New("invalid port in invite")
+	}
+	if !IsPrivateOrLoopbackIP(host) {
+		return Invite{}, errors.New("invite host must be a literal private or loopback IP address")
 	}
 	return Invite{
 		HostPort: hostPort,

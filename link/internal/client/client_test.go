@@ -186,6 +186,21 @@ func TestCertificateVerificationAndRedirectsRefused(t *testing.T) {
 	}
 	_ = cOk.CloseNow()
 
+	// 5b. Pin on a public IP or hostname must be refused even before dialing
+	for _, pubURL := range []string{
+		"wss://8.8.8.8:8787/v1/duel",
+		"wss://duel.example.com:8787/v1/duel",
+		"wss://localhost:8787/v1/duel",
+	} {
+		_, err := client.Dial(ctx, client.DialConfig{
+			URL: pubURL,
+			Pin: srv.LANPin(),
+		})
+		if err == nil || !strings.Contains(err.Error(), "private or loopback") {
+			t.Fatalf("expected pinned dial to public/hostname %q to be refused by policy, got: %v", pubURL, err)
+		}
+	}
+
 	// 6. Redirects are NOT followed
 	validCert, _, _ := makeCert(t, nil, []net.IP{net.ParseIP("127.0.0.1")}, now.Add(-time.Hour), now.Add(time.Hour), caCert, caKey)
 	tsTarget := startTLS(validCert, wsHandler)

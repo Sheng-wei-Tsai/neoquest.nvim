@@ -70,6 +70,38 @@ func TestInviteFormatAndParse(t *testing.T) {
 	if _, err := proto.ParseInvite("nq1.192.168.1.10:8787.shortpin.XK7F2A"); err == nil {
 		t.Fatalf("expected shortened pin to be rejected")
 	}
+
+	// Item 2: invites must ONLY allow literal private (RFC 1918, fc00::/7, link-local) or loopback IPs
+	allowedHosts := []string{
+		"127.0.0.1:8787",
+		"[::1]:8787",
+		"10.0.0.5:8787",
+		"172.16.0.1:8787",
+		"192.168.1.10:8787",
+		"169.254.1.2:8787",
+		"[fc00::1]:8787",
+		"[fd12:3456::1]:8787",
+		"[fe80::1]:8787",
+	}
+	for _, hp := range allowedHosts {
+		if _, err := proto.ParseInvite(proto.FormatInvite(hp, pin, "XK7F2A")); err != nil {
+			t.Errorf("expected private/loopback invite host %q to be allowed, got: %v", hp, err)
+		}
+	}
+	rejectedHosts := []string{
+		"8.8.8.8:8787",
+		"93.184.216.34:8787",
+		"[2001:4860:4860::8888]:8787",
+		"0.0.0.0:8787",
+		"[::]:8787",
+		"duel.example.com:8787",
+		"localhost:8787",
+	}
+	for _, hp := range rejectedHosts {
+		if _, err := proto.ParseInvite(proto.FormatInvite(hp, pin, "XK7F2A")); err == nil {
+			t.Errorf("expected non-private/hostname invite %q to be rejected", hp)
+		}
+	}
 }
 
 func FuzzParseClientMessage(f *testing.F) {
