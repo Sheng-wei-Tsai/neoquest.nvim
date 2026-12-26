@@ -70,6 +70,97 @@ vim.bo[buf].buftype = 'nofile'
 vim.bo[buf].swapfile = false
 vim.wo.wrap = false
 
+local function parse_coach_keys(coach)
+  if type(coach) ~= 'string' or #coach == 0 then return nil, 'empty coach' end
+  local keys = {}
+  -- Parse literal motion steps: "<key> (<N>x)" where <key> is a single motion char
+  -- Followed optionally by ", i, type "<text>", then <Esc>" (or starting directly with "Press i, type "<text>", then <Esc>")
+  local body = coach:match('[Pp]ress%s+(.+)$')
+  if not body then
+    return nil, 'coach does not start instructions with Press: ' .. coach
+  end
+  local i = 1
+  local found_any = false
+  while i <= #body do
+    -- Skip leading separators ", ", " then ", ", then "
+    local sep_end = body:match('^[,%s]+then%s+()', i) or body:match('^[,%s]+()', i)
+    if sep_end then i = sep_end end
+
+    -- Match edit sequence: i, type "<text>", then <Esc>
+    local ins_text, after_edit = body:match('^i,%s*type%s*"([^"]*)",%s*then%s*<Esc>()', i)
+    if ins_text then
+      keys[#keys + 1] = 'i'
+      for k = 1, #ins_text do
+        keys[#keys + 1] = ins_text:sub(k, k)
+      end
+      keys[#keys + 1] = '<Esc>'
+      found_any = true
+      i = after_edit
+      break
+    end
+
+    -- Match counted motion key: <key> (<N>x)
+    local mkey, mcnt, after_m = body:match('^([A-Za-z])%s*%((%d+)x%)()', i)
+    if mkey and mcnt then
+      local n = tonumber(mcnt)
+      if not n or n < 1 then
+        return nil, 'invalid count in coach: ' .. coach
+      end
+      for _ = 1, n do
+        keys[#keys + 1] = mkey
+      end
+      found_any = true
+      i = after_m
+    else
+      break
+    end
+  end
+  if not found_any then
+    return nil, 'could not parse literal counted keys from coach: ' .. coach
+  end
+  return keys, nil
+end
+
+local function verify_coach(rep, label)
+  local keys, perr = parse_coach_keys(rep.coach)
+  if not keys then
+    fail(string.format('%s: %s', label, tostring(perr)))
+  end
+  if #keys > rep.par then
+    fail(string.format('%s: coach key count %d > par %d (coach=%q)', label, #keys, rep.par, rep.coach))
+  end
+
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, rep.lines)
+  vim.api.nvim_win_set_cursor(0, { rep.cursor[1], rep.cursor[2] })
+  local seq = table.concat(keys)
+  local tc = vim.api.nvim_replace_termcodes(seq, true, false, true)
+  vim.api.nvim_feedkeys(tc, 'nx', false)
+
+  local mode = vim.api.nvim_get_mode().mode
+  if mode ~= 'n' then
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
+    fail(string.format('%s: coach ended in mode %q instead of normal (coach=%q)', label, mode, rep.coach))
+  end
+
+  if rep.goal.cursor then
+    local pos = vim.api.nvim_win_get_cursor(0)
+    if pos[1] ~= rep.goal.cursor[1] or pos[2] ~= rep.goal.cursor[2] then
+      fail(string.format('%s: following coach %q landed at {%d,%d}, expected {%d,%d}',
+        label, rep.coach, pos[1], pos[2], rep.goal.cursor[1], rep.goal.cursor[2]))
+    end
+  elseif rep.goal.lines then
+    local got = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    if #got ~= #rep.goal.lines then
+      fail(string.format('%s: coach line count %d != %d', label, #got, #rep.goal.lines))
+    end
+    for idx = 1, #got do
+      if got[idx] ~= rep.goal.lines[idx] then
+        fail(string.format('%s: coach line %d = %q, expected %q', label, idx, got[idx], rep.goal.lines[idx]))
+      end
+    end
+  end
+end
+
 local function verify_solution(rep)
   local keys = split_keys(rep.solution)
   if #keys ~= rep.par then
@@ -179,6 +270,7 @@ for _, rep in ipairs(deck) do
   by_lesson[rep.lesson] = (by_lesson[rep.lesson] or 0) + 1
 
   verify_solution(rep)
+  verify_coach(rep, 'deck ' .. rep.id)
 
   if type(rep.locks) ~= 'table' then
     fail(string.format('rep %s: locks must be an object', rep.id))
@@ -217,6 +309,24 @@ end
 
 if lock_count == 0 then
   fail('deck has zero lock entries')
+end
+
+-- Also verify generated coach texts across all lessons, boss phases, and skill drills
+package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+local drills = require('neoquest.arcade.drills')
+local all_sources = {
+  '1.1', '1.2', '1.3', '1.4', '1.5',
+  'boss1.1', 'boss1.2', 'boss1.3',
+  'skill:j', 'skill:k', 'skill:h', 'skill:l', 'skill:i', 'skill:<Esc>',
+  'skill:w', 'skill:b', 'skill:e', 'skill:W', 'skill:B', 'skill:E',
+}
+for _, src in ipairs(all_sources) do
+  for seed = 1, 3 do
+    for n = 1, 10 do
+      local rep = drills.rep(src, n, seed)
+      verify_coach(rep, string.format('%s n=%d seed=%d', src, n, seed))
+    end
+  end
 end
 
 -- Check deterministic regeneration

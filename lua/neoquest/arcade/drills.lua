@@ -260,6 +260,25 @@ local function copy_lines(t)
   return out
 end
 
+-- Formats a string of normal-mode motion keys (e.g. "jll", "kkhh", "we")
+-- into literal counted steps ("j (1x), l (2x)", "k (2x), h (2x)", "w (1x), e (1x)").
+local function format_move_steps(move_str)
+  if type(move_str) ~= 'string' or #move_str == 0 then return '' end
+  local parts = {}
+  local i = 1
+  while i <= #move_str do
+    local ch = move_str:sub(i, i)
+    local j = i + 1
+    while j <= #move_str and move_str:sub(j, j) == ch do
+      j = j + 1
+    end
+    local cnt = j - i
+    parts[#parts + 1] = string.format('%s (%dx)', ch, cnt)
+    i = j
+  end
+  return table.concat(parts, ', ')
+end
+
 local function make_word_lines(rng, num_lines, words_per_line)
   local lines = {}
   local starts = {}
@@ -348,7 +367,6 @@ local function gen_1_1(n, rng, force_skill)
 
   local sol = string.rep(dir, dist)
   local word_dir = (dir == 'j') and 'down' or 'up'
-  local times = dist == 1 and 'once' or (dist == 2 and 'twice' or (dist .. ' times'))
   local ch = lines[target_r]:sub(col + 1, col + 1)
 
   return {
@@ -359,7 +377,7 @@ local function gen_1_1(n, rng, force_skill)
     skill = dir,
     par = dist,
     solution = sol,
-    coach = string.format('Press %s %s to move %s to "%s" on line %d.', dir, times, word_dir, ch, target_r),
+    coach = string.format('Press %s to move %s to "%s" on line %d.', format_move_steps(sol), word_dir, ch, target_r),
   }
 end
 
@@ -419,9 +437,9 @@ local function gen_1_2(n, rng, force_skill)
   local hword = (hdir == 'l') and 'right' or 'left'
   local coach
   if vd == 0 then
-    coach = string.format('Press %s (%dx) to step %s to "%s" at col %d.', hdir, hd, hword, ch, target_c + 1)
+    coach = string.format('Press %s to step %s to "%s" at col %d.', format_move_steps(sol), hword, ch, target_c + 1)
   else
-    coach = string.format('Use %s then %s to reach "%s" on line %d, col %d.', vdir, hdir, ch, target_r, target_c + 1)
+    coach = string.format('Press %s to reach "%s" (L%d, C%d).', format_move_steps(sol), ch, target_r, target_c + 1)
   end
 
   return {
@@ -484,7 +502,7 @@ local function gen_1_3(n, rng, force_skill)
   if slot.move == '' then
     coach = string.format('Press i, type "%s", then <Esc> to form "%s".', ins_text, word)
   else
-    coach = string.format('Move with %s, press i, type "%s", then <Esc> for "%s".', slot.move, ins_text, word)
+    coach = string.format('Press %s, i, type "%s", then <Esc> for "%s".', format_move_steps(slot.move), ins_text, word)
   end
 
   return {
@@ -567,10 +585,9 @@ local function gen_1_4(n, rng, force_skill)
   local target_word = lines[target_r]:sub(target_c + 1):match('^%a+') or ''
   local coach
   if v == 0 then
-    coach = string.format('Press %s (%dx) to land on "%s" (line %d).', dir, dist, target_word, target_r)
+    coach = string.format('Press %s to land on "%s" (line %d).', format_move_steps(sol), target_word, target_r)
   else
-    local vkey = (v == 1) and 'j' or 'k'
-    coach = string.format('Press %s then %s (%dx) to reach "%s" (line %d).', vkey, dir, dist, target_word, target_r)
+    coach = string.format('Press %s to reach "%s" (line %d).', format_move_steps(sol), target_word, target_r)
   end
 
   return {
@@ -700,7 +717,7 @@ local function gen_boss_p1(n, rng)
     skill = (n % 2 == 0) and vdir or hdir,
     par = par,
     solution = sol,
-    coach = string.format('Phase 1 (h j k l): strike "%s" on line %d, col %d with %s + %s.', ch, target_r, target_c + 1, vdir, hdir),
+    coach = string.format('P1: Press %s to hit "%s" (L%d, C%d).', format_move_steps(sol), ch, target_r, target_c + 1),
   }
 end
 
@@ -768,9 +785,7 @@ local function gen_boss_p2(n, rng)
   end
 
   local ch = lines[r]:sub(target_c + 1, target_c + 1)
-  local coach = (sol == 'we')
-    and string.format('Phase 2 (w b e): press w then e to reach "%s" on line %d.', ch, r)
-    or string.format('Phase 2 (w b e): leap with %s (%dx) to "%s" on line %d.', skill, par, ch, r)
+  local coach = string.format('P2: Press %s to reach "%s" (line %d).', format_move_steps(sol), ch, r)
   return {
     lines = lines,
     cursor = { r, start_c },
@@ -809,9 +824,9 @@ local function gen_boss_p3(n, rng)
   local par = #move + 1 + #ins_text + 1
   local coach
   if move == '' then
-    coach = string.format('Phase 3 (i <Esc>): press i, type "%s", then <Esc> to patch "%s".', ins_text, word)
+    coach = string.format('P3: Press i, type "%s", then <Esc> to patch "%s".', ins_text, word)
   else
-    coach = string.format('Phase 3 (i <Esc>): press %s, i, type "%s", then <Esc> for "%s".', move, ins_text, word)
+    coach = string.format('P3: Press %s, i, type "%s", then <Esc> for "%s".', format_move_steps(move), ins_text, word)
   end
 
   return {
