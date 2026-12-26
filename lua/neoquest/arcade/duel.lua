@@ -35,6 +35,8 @@ local ERROR_MESSAGES = {
   offline = 'Lost connection to the Duel server.',
   invalid_target = 'Invalid server URL or invite code.',
   unknown_rep = 'Connection closed: server sent an unknown exercise ID.',
+  deck_missing = 'Duel exercise deck is missing. Please reinstall NeoQuest.',
+  deck_corrupt = 'Duel exercise deck is damaged. Please reinstall NeoQuest.',
 }
 
 local function plugin_root()
@@ -48,28 +50,38 @@ local function plugin_root()
   return fn.getcwd()
 end
 
-function M.load_deck()
-  if cached_deck then return cached_deck end
-  local path = plugin_root() .. '/link/internal/deck/deck.json'
+function M.load_deck(override_path)
+  if not override_path and cached_deck then return cached_deck, nil end
+  local path = override_path or (plugin_root() .. '/link/internal/deck/deck.json')
   local f = io.open(path, 'rb')
   if not f then
-    error('NeoQuest Duel: local deck.json not found at ' .. path)
+    return nil, 'deck_missing'
   end
   local raw = f:read('*a')
   f:close()
+  if type(raw) ~= 'string' or #raw == 0 then
+    return nil, 'deck_corrupt'
+  end
   local ok, arr = pcall(vim.json.decode, raw)
-  if not ok or type(arr) ~= 'table' then
-    error('NeoQuest Duel: invalid local deck.json')
+  if not ok or type(arr) ~= 'table' or #arr == 0 then
+    return nil, 'deck_corrupt'
   end
   local map = {}
+  local count = 0
   for i = 1, #arr do
     local r = arr[i]
-    if type(r) == 'table' and type(r.id) == 'string' then
+    if type(r) == 'table' and type(r.id) == 'string' and r.id ~= '' then
       map[r.id] = r
+      count = count + 1
     end
   end
-  cached_deck = map
-  return cached_deck
+  if count == 0 then
+    return nil, 'deck_corrupt'
+  end
+  if not override_path then
+    cached_deck = map
+  end
+  return map, nil
 end
 
 local function sanitize_text(s, max_len)
@@ -1311,8 +1323,11 @@ function M.open(opts)
 
   session.enter()
 
+  local loaded_deck, deck_err = M.load_deck(opts.deck_path)
+
   local s = {
-    deck = M.load_deck(),
+    deck = loaded_deck or {},
+    deck_err = deck_err,
     nick = nick,
     cleared = cleared_lessons(st),
     duel_record = st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 },
@@ -1376,7 +1391,9 @@ function M.open(opts)
     })
 
     active = s
-    if auto_join_code and target ~= '' then
+    if s.deck_err then
+      show_error(s, s.deck_err, false)
+    elseif auto_join_code and target ~= '' then
       s.pending_action = { kind = 'join', code = auto_join_code }
       start_connection(s)
     else

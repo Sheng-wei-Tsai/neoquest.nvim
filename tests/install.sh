@@ -40,19 +40,21 @@ REAL_NVIM=$(command -v nvim) || fail "nvim must be on PATH to run tests/install.
 
 # Build a local source tarball of this repo
 SRC_STAGE="$TEST_ROOT/src-stage/neoquest.nvim-master"
-mkdir -p "$SRC_STAGE/scripts"
+mkdir -p "$SRC_STAGE/scripts" "$SRC_STAGE/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE/plugin"
 cp "$REPO_ROOT/scripts/neoquest" "$SRC_STAGE/scripts/neoquest"
+cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE/link/internal/deck/deck.json"
 cp "$REPO_ROOT/LICENSE" "$SRC_STAGE/LICENSE"
 SRC_TAR="$TEST_ROOT/neoquest-src.tar.gz"
 tar -czf "$SRC_TAR" -C "$TEST_ROOT/src-stage" "neoquest.nvim-master"
 
 # Build a second version source tarball for update testing
 SRC_STAGE_V2="$TEST_ROOT/src-stage-v2/neoquest.nvim-master"
-mkdir -p "$SRC_STAGE_V2/scripts"
+mkdir -p "$SRC_STAGE_V2/scripts" "$SRC_STAGE_V2/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE_V2/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE_V2/plugin"
+cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE_V2/link/internal/deck/deck.json"
 sed 's/NEOQUEST_VERSION="0.3.0"/NEOQUEST_VERSION="0.3.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
 chmod +x "$SRC_STAGE_V2/scripts/neoquest"
 SRC_TAR_V2="$TEST_ROOT/neoquest-src-v2.tar.gz"
@@ -592,6 +594,11 @@ OUT17A=$(env HOME="$H17" XDG_DATA_HOME="$H17/data" NEOQUEST_SOURCE_URL="file://$
   sh "$REPO_ROOT/install.sh" 2>&1)
 printf '%s' "$OUT17A" | grep -q 'Duel helper is not included' || fail "Test 17a: missing unpinned Duel notice"
 [ -x "$H17/.local/bin/neoquest" ] || fail "Test 17a: single-player command missing"
+# Verify installed copy ships byte-identical deck.json and opens Duel lobby without helper
+INST_DECK17=$(find "$H17/data/neoquest/releases" -name deck.json | head -n 1)
+[ -n "$INST_DECK17" ] || fail "Test 17a: installed copy missing deck.json"
+cmp -s "$REPO_ROOT/link/internal/deck/deck.json" "$INST_DECK17" || fail "Test 17a: installed deck.json differs from source"
+env HOME="$H17" XDG_DATA_HOME="$H17/data" "$H17/.local/bin/neoquest" --self-test || fail "Test 17a: installed --self-test (Duel lobby without helper) failed"
 
 # Fake helper binary for file:// checksum tests
 FAKE_LINK17="$TEST_ROOT/fake-neoquest-link"
@@ -624,6 +631,7 @@ env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR
   NEOQUEST_LINK_SHA256="$LINK17_SHA" \
   sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
 find "$H17C/data/neoquest/releases" -name neoquest-link | grep -q . || fail "Test 17c: valid helper not installed"
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" --self-test || fail "Test 17c: installed --self-test (Duel lobby with helper) failed"
 # Update
 env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
   NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
