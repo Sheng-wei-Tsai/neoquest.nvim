@@ -269,6 +269,10 @@ func runSession(
 				stateMu.Lock()
 				*resumeToken = tok
 				stateMu.Unlock()
+				// Confirm receipt of rotated token promptly so the server invalidates the previous token.
+				wCtx, wCancel := context.WithTimeout(sessCtx, 2*time.Second)
+				_ = conn.Write(wCtx, websocket.MessageText, []byte(`{"t":"ack"}`))
+				wCancel()
 			}
 			writeRawLine(sanitized)
 		}

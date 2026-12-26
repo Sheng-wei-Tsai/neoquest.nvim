@@ -359,7 +359,7 @@ func ParseClientMessage(data []byte) (ClientMessage, error) {
 		}
 		return ClientMessage{Type: "accept", Yes: raw.Yes}, nil
 
-	case "ready", "forfeit", "rematch", "leave":
+	case "ready", "forfeit", "rematch", "leave", "ack":
 		var raw struct {
 			T string `json:"t"`
 		}

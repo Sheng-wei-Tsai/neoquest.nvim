@@ -269,6 +269,9 @@ func TestResumeTokenRotationAndOldSocketClosed(t *testing.T) {
 	if rNew.Token == "" || rNew.Token == tok0 {
 		t.Fatalf("resume token was not rotated: old=%q new=%q", tok0, rNew.Token)
 	}
+	// Confirm receipt of the new token (as `connect` does automatically).
+	p0New.send(map[string]any{"t": "ack"})
+	time.Sleep(20 * time.Millisecond)
 
 	// Old socket should be closed by server
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
