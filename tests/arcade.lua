@@ -2090,3 +2090,50 @@ do
 
   print('PASS Beta Part 1 Item 4: Lesson 1.5 mixed keys + Boss Phase 3 variety')
 end
+
+-- =========================================================================
+-- Beta Part 1 Item 7: Dashboard keys label, <2 records view, 80x24 [h/l]
+-- =========================================================================
+do
+  local api = vim.api
+  local home = require('neoquest.arcade.home')
+  local store = require('neoquest.arcade.store')
+
+  local function feed(keys)
+    local tc = api.nvim_replace_termcodes(keys, true, false, true)
+    api.nvim_feedkeys(tc, 'mx', false)
+  end
+
+  local function home_text()
+    local b = api.nvim_get_current_buf()
+    return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+  end
+
+  reset_save(store)
+  store.save_round({ lesson = '1.1', ms = 18500, keys = 25, crits = 9, kills = 3, alone = 9, helped = 1, day = '2026-02-10' })
+
+  -- 80x24: must write "25 keys" (not "25k"), show last result (not empty chart), and show [h/l]
+  vim.o.columns, vim.o.lines = 80, 24
+  home.open({ instant = true })
+  local txt80 = home_text()
+  assert(txt80:find('25 keys', 1, true), 'Item 7: must write "25 keys" instead of "25k", got:\n' .. txt80)
+  assert(not txt80:find('25k', 1, true), 'Item 7: must not write "25k", got:\n' .. txt80)
+  assert(txt80:find('Last round:', 1, true) and txt80:find('18.5s', 1, true),
+    'Item 7: with 1 record must show last result instead of empty chart, got:\n' .. txt80)
+  assert(txt80:find('[h/l]', 1, true), 'Item 7: 80x24 footer must show lesson-switch keys [h/l], got:\n' .. txt80)
+  feed('q')
+
+  -- 140x42 with 2 records: shows full charts (not "Last round:")
+  store.save_round({ lesson = '1.1', ms = 14200, keys = 22, crits = 10, kills = 4, alone = 10, helped = 0, day = '2026-02-11' })
+  vim.o.columns, vim.o.lines = 140, 42
+  home.open({ instant = true })
+  local txt140 = home_text()
+  assert(txt140:find('22 keys', 1, true) and txt140:find('25 keys', 1, true),
+    'Item 7: 140x42 must write "keys" for fewest and goal, got:\n' .. txt140)
+  assert(txt140:find('Round Time', 1, true) and not txt140:find('Last round:', 1, true),
+    'Item 7: with >= 2 records must show trend charts, got:\n' .. txt140)
+  feed('q')
+
+  reset_save(store)
+  print('PASS Beta Part 1 Item 7: Dashboard keys label, <2 records summary, 80x24 [h/l]')
+end
