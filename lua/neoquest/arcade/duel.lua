@@ -1263,6 +1263,8 @@ local function handle_server_msg(s, msg)
       local c = sanitize_text(msg.curse, 8)
       if tonumber(msg.by) ~= s.seat then
         flash_hit(s, string.format('INCOMING SPELL: %s!', c), 'NeoQuestArcadePhaseBanner')
+      else
+        flash_hit(s, string.format('SPELL SENT: %s -> FOE!', c), 'NeoQuestArcadeGood')
       end
     end
   elseif t == 'round_end' then
