@@ -208,13 +208,23 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 	doneCh := make(chan BotResult, 1)
 	errCh := make(chan error, 1)
 
+	const maxBotQueue = 8
+
 	// Reader loop
 	go func() {
 		for {
-			_, data, err := conn.Read(ctx)
+			_, rawData, err := conn.Read(ctx)
 			if err != nil {
 				select {
 				case errCh <- err:
+				default:
+				}
+				return
+			}
+			data, _, serr := proto.SanitizeServerMessage(rawData)
+			if serr != nil {
+				select {
+				case errCh <- errors.New("invalid server message"):
 				default:
 				}
 				return
@@ -260,13 +270,17 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 			case "deal":
 				var m proto.ServerMessage
 				if json.Unmarshal(data, &m) == nil {
+					r, ok := deck.ByID(m.Rep)
+					if !ok {
+						select {
+						case errCh <- errors.New("unknown rep id from server"):
+						default:
+						}
+						return
+					}
 					par := m.Par
 					if par <= 0 {
-						if r, ok := deck.ByID(m.Rep); ok {
-							par = r.Par
-						} else {
-							par = 2
-						}
+						par = r.Par
 					}
 					mu.Lock()
 					if !started {
@@ -276,6 +290,14 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 					// If a new round started, flush stale reps from previous rounds.
 					if len(queue) > 0 && queue[0].round != m.Round {
 						queue = nil
+					}
+					if len(queue) >= maxBotQueue {
+						mu.Unlock()
+						select {
+						case errCh <- errors.New("server exceeded rep queue bound"):
+						default:
+						}
+						return
 					}
 					queue = append(queue, dealItem{
 						round: m.Round,
@@ -319,7 +341,8 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 				var m proto.ServerMessage
 				if json.Unmarshal(data, &m) == nil {
 					if m.Code == "not_found" || m.Code == "rejected" || m.Code == "version" || m.Code == "room_full" {
-						errCh <- fmt.Errorf("server error %s: %s", m.Code, m.Msg)
+						// Never echo remote message text.
+						errCh <- fmt.Errorf("server error: %s", m.Code)
 						return
 					}
 				}

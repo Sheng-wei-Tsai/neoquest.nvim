@@ -418,3 +418,155 @@ func TestBridgeReconnectsThroughDroppingProxyAndRechecksPin(t *testing.T) {
 		t.Fatalf("expected >= 2 connections through proxy, got %d", connCount.Load())
 	}
 }
+
+func TestBridgeRejectsHostileServerMessagesAndBotHardening(t *testing.T) {
+	hostilePayloads := []struct {
+		name    string
+		payload string
+	}{
+		{"unknown_rep", `{"t":"deal","round":1,"idx":1,"rep":"unknown-rep-99"}`},
+		{"forged_link", `{"t":"link","status":"online","rtt_ms":1}`},
+		{"ansi_nick_peer", `{"t":"peer","status":"join_request","name":"\u001b[2Jevil"}`},
+		{"ansi_nick_room", `{"t":"room","code":"XK7F2A","token":"abcdefghijklmnopqrstuv","you":0,"players":["\u001b[31mAnn",""],"mode":"normal","lessons":["1.1","1.2"]}`},
+		{"extra_field", `{"t":"welcome","v":1,"exec":"rm -rf /"}`},
+		{"huge_hp", `{"t":"state","seq":1,"round":1,"you":{"hp":99999,"energy":0,"combo":0,"shields":3,"round_wins":0},"foe":{"hp":100,"energy":0,"combo":0,"shields":3,"round_wins":0},"incoming":[],"sudden_ms":90000}`},
+		{"unknown_type", `{"t":"eval","code":"os.execute('id')"}`},
+	}
+
+	for _, tc := range hostilePayloads {
+		t.Run("bridge_"+tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+				if err != nil {
+					return
+				}
+				defer c.CloseNow()
+				_ = c.Write(r.Context(), websocket.MessageText, []byte(tc.payload))
+				time.Sleep(200 * time.Millisecond)
+			}))
+			defer ts.Close()
+
+			inR, inW := io.Pipe()
+			var outBuf, errBuf bytes.Buffer
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+
+			done := make(chan error, 1)
+			go func() {
+				done <- client.RunBridge(ctx, inR, &outBuf, &errBuf, client.BridgeOptions{
+					ReconnectWindow: 200 * time.Millisecond,
+				})
+			}()
+			_, _ = io.WriteString(inW, `{"url":"`+strings.Replace(ts.URL, "http://", "ws://", 1)+`"}`+"\n")
+			err := <-done
+			_ = inW.Close()
+			if err == nil {
+				t.Fatalf("expected bridge to fail on hostile payload %s", tc.name)
+			}
+
+			// Hostile payload must NOT appear on stdout; one plain local error must be emitted.
+			gotLocalErr := false
+			sc := bufio.NewScanner(&outBuf)
+			for sc.Scan() {
+				line := sc.Text()
+				if strings.Contains(line, "unknown-rep-99") || strings.Contains(line, "evil") || strings.Contains(line, "rm -rf") || strings.Contains(line, "os.execute") {
+					t.Fatalf("hostile payload leaked to stdout: %s", line)
+				}
+				var m map[string]any
+				if jerr := json.Unmarshal([]byte(line), &m); jerr != nil {
+					t.Fatalf("invalid json on stdout: %s", line)
+				}
+				if m["t"] == "error" && m["code"] == "protocol_violation" {
+					gotLocalErr = true
+				}
+				if tc.name == "forged_link" && m["t"] == "link" && m["rtt_ms"] == float64(1) {
+					// Note: local online has real handshake RTT; verify forged link was rejected via protocol_violation
+				}
+			}
+			if !gotLocalErr {
+				t.Fatalf("expected plain local protocol_violation error on stdout, got:\n%s", outBuf.String())
+			}
+		})
+	}
+
+	// Bot must refuse unknown rep ID (server stays open to prove active rejection)
+	t.Run("bot_unknown_rep", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			_, _, _ = c.Read(r.Context()) // hello
+			_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"t":"deal","round":1,"idx":1,"rep":"bogus-rep-id"}`))
+			<-r.Context().Done()
+		}))
+		defer ts.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := client.RunBot(ctx, client.BotConfig{
+			URL:  strings.Replace(ts.URL, "http://", "ws://", 1),
+			Host: true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "invalid server message") {
+			t.Fatalf("expected bot to actively reject unknown rep id, got: %v", err)
+		}
+	})
+
+	// Bot must bound its rep queue (server stays open to prove active rejection)
+	t.Run("bot_queue_bound", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			_, _, _ = c.Read(r.Context()) // hello
+			for i := 1; i <= 30; i++ {
+				b, _ := json.Marshal(map[string]any{"t": "deal", "round": 1, "idx": i, "rep": "1.1-01", "par": 1})
+				if err := c.Write(r.Context(), websocket.MessageText, b); err != nil {
+					return
+				}
+			}
+			<-r.Context().Done()
+		}))
+		defer ts.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_, err := client.RunBot(ctx, client.BotConfig{
+			URL:  strings.Replace(ts.URL, "http://", "ws://", 1),
+			Host: true,
+		})
+		if err == nil || !strings.Contains(err.Error(), "queue bound") {
+			t.Fatalf("expected bot to reject unbounded rep flood, got: %v", err)
+		}
+	})
+
+	// Bot must not echo remote error text
+	t.Run("bot_no_remote_text", func(t *testing.T) {
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			c, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+			if err != nil {
+				return
+			}
+			defer c.CloseNow()
+			_, _, _ = c.Read(r.Context()) // hello
+			_ = c.Write(r.Context(), websocket.MessageText, []byte(`{"t":"error","code":"rejected","msg":"REMOTE_SECRET_INJECT"}`))
+			time.Sleep(200 * time.Millisecond)
+		}))
+		defer ts.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_, err := client.RunBot(ctx, client.BotConfig{
+			URL:  strings.Replace(ts.URL, "http://", "ws://", 1),
+			Host: true,
+		})
+		if err == nil {
+			t.Fatalf("expected bot to fail on rejected error")
+		}
+		if strings.Contains(err.Error(), "REMOTE_SECRET_INJECT") {
+			t.Fatalf("bot leaked remote error text: %v", err)
+		}
+	})
+}
+
