@@ -26,4 +26,4 @@ jobs:
       - name: Run tests
         env:
           PLENARY_PATH: ${{ runner.temp }}/plenary.nvim
-        run: make test && make test-engineering
+        run: make test && make test-engineering && make test-forge && make test-arcade && make test-install

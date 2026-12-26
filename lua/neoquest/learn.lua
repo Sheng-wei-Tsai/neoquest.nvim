@@ -40,6 +40,10 @@ local function load_state()
   end
   local st = default_state(false)
   st.original = raw
+  if data.forge ~= nil and not require('neoquest.forge').valid(data.forge) then
+    return default_state(true)
+  end
+  st.forge = data.forge
   st.xp = math.max(0, math.floor(data.xp))
   st.streak = type(data.streak) == 'number' and math.max(0, math.floor(data.streak)) or 0
   st.best_streak = type(data.best_streak) == 'number' and math.max(st.streak, math.floor(data.best_streak)) or st.streak
@@ -60,7 +64,7 @@ local function write_state(st)
   if fn.isdirectory(dir) == 0 then fn.mkdir(dir, 'p') end
   local comp = next(st.completed) and st.completed or vim.empty_dict()
   local ok, payload = pcall(vim.json.encode, {
-    version = 1, xp = st.xp, completed = comp, streak = st.streak, best_streak = st.best_streak,
+    version = 1, xp = st.xp, completed = comp, forge = st.forge, streak = st.streak, best_streak = st.best_streak,
     last_day = st.last_day, daily_done = st.daily_done, mistakes = st.mistakes, perfects = st.perfects,
   })
   if not ok then return false end
@@ -217,6 +221,7 @@ local function build_body(app, w)
     local nxt_i = next_uncompleted(st, total)
     local nl = lessons[nxt_i]
     add('  [c / Enter] Continue   -> #' .. nxt_i .. ' ' .. nl.title .. ' (' .. nl.track .. ')', 'NeoQuestKey')
+    add('  [f]         Forge      -> Code labs, boss fights and spaced review', 'NeoQuestRelic')
     add('  [m]         Journey    -> Sequential 1-' .. total .. ' map & level replay', 'NeoQuestKey')
     add('  [d]         Daily      -> ' .. dstat, 'NeoQuestKey')
     add('  [g]         Gallery    -> Inspect ' .. done .. '/' .. total .. ' named relics', 'NeoQuestKey')
@@ -356,7 +361,7 @@ local function render(app)
   end
   local scr = app.max_scroll > 0 and string.format('▲▼ %d-%d/%d', app.scroll + 1, math.min(#body, app.scroll + body_h), #body) or nil
   rule('├', '┤', scr)
-  local keys = app.view == 'home' and '[c] Continue  [m] Journey  [d] Daily  [g] Gallery  [j/k] Scroll  [q] Quit'
+  local keys = app.view == 'home' and '[c] Play  [f] Forge  [m] Map  [d] Daily  [g] Gallery  [j/k] Scroll  [q] Quit'
     or app.view == 'lesson' and (app.solved and '[Enter/n] Next  [r] Replay  [j/k] Scroll  [m] Map  [h] Home  [Q] Quit'
       or ((app.lessons[app.lesson_idx].steps and '1-4 Order BS Undo' or app.lessons[app.lesson_idx].choices and '[1-3] Answer' or '[Enter/a] Code') .. '  [?] Hint  [j/k] Scroll  [q] Back  [Q] Quit'))
     or '[j/k] Move  [Enter] Open  [d] Daily  [g] Gallery  [h/q] Home  [Q] Quit'
@@ -528,6 +533,13 @@ function M.open()
     end
   end
 
+  map('f', function()
+    require('neoquest.forge').open(app.state, function(st, passed)
+      if passed then touch_streak(st) end
+      save_state(st)
+      render(app)
+    end, require('neoquest.forge_review').request)
+  end)
   map('v', function() if app.view == 'home' then require('neoquest.ui').basics() end end)
   map('Q', function() close_app(app) end)
   map('q', function() if app.view == 'home' then close_app(app) elseif app.view == 'lesson' and app.mode == 'journey' then go('journey') else go('home') end end)

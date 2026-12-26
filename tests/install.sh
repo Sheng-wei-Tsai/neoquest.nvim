@@ -1,0 +1,553 @@
+#!/bin/sh
+# Tests for install.sh and scripts/neoquest using isolated temp HOME dirs and file:// sources.
+set -eu
+
+REPO_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+TEST_ROOT=$(mktemp -d)
+trap 'rm -rf "$TEST_ROOT"' EXIT
+
+fail() {
+  printf 'FAIL: %s\n' "$1" >&2
+  exit 1
+}
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print $1}'
+  else
+    shasum -a 256 "$1" | awk '{print $1}'
+  fi
+}
+
+# Snapshot all files & symlinks (type, target/sha256) under a directory for byte-identity checks
+tree_digest() {
+  _td_dir="$1"
+  (
+    cd "$_td_dir"
+    find . | sort | while IFS= read -r _p; do
+      if [ -L "$_p" ]; then
+        printf 'L %s -> %s\n' "$_p" "$(readlink "$_p")"
+      elif [ -f "$_p" ]; then
+        printf 'F %s %s\n' "$_p" "$(sha256_file "$_p")"
+      elif [ -d "$_p" ]; then
+        printf 'D %s\n' "$_p"
+      fi
+    done
+  )
+}
+
+REAL_NVIM=$(command -v nvim) || fail "nvim must be on PATH to run tests/install.sh"
+
+# Build a local source tarball of this repo
+SRC_STAGE="$TEST_ROOT/src-stage/neoquest.nvim-master"
+mkdir -p "$SRC_STAGE/scripts"
+cp -R "$REPO_ROOT/lua" "$SRC_STAGE/lua"
+cp -R "$REPO_ROOT/plugin" "$SRC_STAGE/plugin"
+cp "$REPO_ROOT/scripts/neoquest" "$SRC_STAGE/scripts/neoquest"
+cp "$REPO_ROOT/LICENSE" "$SRC_STAGE/LICENSE"
+SRC_TAR="$TEST_ROOT/neoquest-src.tar.gz"
+tar -czf "$SRC_TAR" -C "$TEST_ROOT/src-stage" "neoquest.nvim-master"
+
+# Build a second version source tarball for update testing
+SRC_STAGE_V2="$TEST_ROOT/src-stage-v2/neoquest.nvim-master"
+mkdir -p "$SRC_STAGE_V2/scripts"
+cp -R "$REPO_ROOT/lua" "$SRC_STAGE_V2/lua"
+cp -R "$REPO_ROOT/plugin" "$SRC_STAGE_V2/plugin"
+sed 's/NEOQUEST_VERSION="0.3.0"/NEOQUEST_VERSION="0.3.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
+chmod +x "$SRC_STAGE_V2/scripts/neoquest"
+SRC_TAR_V2="$TEST_ROOT/neoquest-src-v2.tar.gz"
+tar -czf "$SRC_TAR_V2" -C "$TEST_ROOT/src-stage-v2" "neoquest.nvim-master"
+
+# Build a truncated/corrupted source tarball
+TRUNC_TAR="$TEST_ROOT/truncated.tar.gz"
+dd if="$SRC_TAR" of="$TRUNC_TAR" bs=1 count=128 2>/dev/null
+
+# Build a local bundled-nvim tarball wrapping the host's real nvim and reporting pinned v0.12.7
+NVIM_STAGE="$TEST_ROOT/nvim-stage/nvim-bundled/bin"
+mkdir -p "$NVIM_STAGE"
+cat > "$NVIM_STAGE/nvim" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "--version" ]; then
+  printf 'NVIM v0.12.7\nBuild type: Release\n'
+  exit 0
+fi
+exec "$REAL_NVIM" "\$@"
+EOF
+chmod +x "$NVIM_STAGE/nvim"
+NVIM_TAR="$TEST_ROOT/nvim-bundled.tar.gz"
+tar -czf "$NVIM_TAR" -C "$TEST_ROOT/nvim-stage" "nvim-bundled"
+NVIM_SHA=$(sha256_file "$NVIM_TAR")
+
+# Build an unrunnable bundled-nvim tarball (simulates musl/glibc failure)
+BAD_NVIM_STAGE="$TEST_ROOT/bad-nvim-stage/nvim-bad/bin"
+mkdir -p "$BAD_NVIM_STAGE"
+cat > "$BAD_NVIM_STAGE/nvim" <<'EOF'
+#!/bin/sh
+exit 127
+EOF
+chmod +x "$BAD_NVIM_STAGE/nvim"
+BAD_NVIM_TAR="$TEST_ROOT/nvim-bad.tar.gz"
+tar -czf "$BAD_NVIM_TAR" -C "$TEST_ROOT/bad-nvim-stage" "nvim-bad"
+BAD_NVIM_SHA=$(sha256_file "$BAD_NVIM_TAR")
+
+# Create a minimal PATH directory that contains standard tools EXCEPT nvim
+NO_NVIM_BIN="$TEST_ROOT/no-nvim-bin"
+mkdir -p "$NO_NVIM_BIN"
+for tool in sh env cp mv rm rmdir mkdir mktemp tar chmod cat grep sed awk cut head printf ln readlink dirname basename uname sha256sum shasum date find sleep wc tr od du sort; do
+  _tp=$(command -v "$tool" 2>/dev/null || true)
+  if [ -n "$_tp" ]; then
+    ln -sf "$_tp" "$NO_NVIM_BIN/$tool"
+  fi
+done
+
+# -------------------------------------------------------------------------
+# Test 1: Fresh install WITHOUT nvim on PATH (bundles nvim, verifies SHA-256)
+# -------------------------------------------------------------------------
+H1="$TEST_ROOT/home1"
+mkdir -p "$H1"
+OUT1=$(env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh") || fail "Test 1: fresh install without nvim failed"
+
+[ -L "$H1/.local/bin/neoquest" ] && [ -x "$H1/.local/bin/neoquest" ] || fail "Test 1: command symlink missing"
+BUNDLED_NVIM=$(find "$H1/data/neoquest/releases" -maxdepth 3 -path '*/nvim-v0.12.7-*/bin/nvim' -type f | head -n 1)
+[ -n "$BUNDLED_NVIM" ] && [ -x "$BUNDLED_NVIM" ] || fail "Test 1: unique bundled nvim dir missing"
+printf '%s\n' "$OUT1" | grep -q 'export PATH=' || fail "Test 1: expected PATH instruction"
+
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.3.0' || fail "Test 1: --version failed"
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --self-test || fail "Test 1: --self-test failed without system nvim"
+
+# Unknown subcommand exits 2
+set +e
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" bogus >/dev/null 2>&1
+RC_UNKNOWN=$?
+set -e
+[ "$RC_UNKNOWN" -eq 2 ] || fail "Test 1: unknown subcommand exited $RC_UNKNOWN, expected 2"
+printf 'PASS Test 1: fresh install without nvim on PATH + unknown arg exit 2\n'
+
+# -------------------------------------------------------------------------
+# Test 2: Reuse system nvim >= 0.9 (does NOT download bundled nvim)
+# -------------------------------------------------------------------------
+H2="$TEST_ROOT/home2"
+mkdir -p "$H2"
+env HOME="$H2" XDG_DATA_HOME="$H2/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 2: install reusing system nvim failed"
+BUNDLED_H2=$(find "$H2/data/neoquest" -path '*/nvim*/bin/nvim' -type f | head -n 1)
+[ -z "$BUNDLED_H2" ] || fail "Test 2: should not bundle nvim when system nvim >= 0.9 exists"
+env HOME="$H2" XDG_DATA_HOME="$H2/data" "$H2/.local/bin/neoquest" --self-test || fail "Test 2: self-test failed"
+printf 'PASS Test 2: reuse system nvim\n'
+
+# -------------------------------------------------------------------------
+# Test 3: Bad checksum fails and leaves no broken command
+# -------------------------------------------------------------------------
+H3="$TEST_ROOT/home3"
+mkdir -p "$H3"
+if env -i HOME="$H3" XDG_DATA_HOME="$H3/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 3: bad checksum should have failed"
+fi
+[ ! -e "$H3/.local/bin/neoquest" ] && [ ! -L "$H3/.local/bin/neoquest" ] || fail "Test 3: broken command left behind"
+[ ! -e "$H3/data/neoquest" ] || fail "Test 3: broken install dir left behind"
+printf 'PASS Test 3: bad checksum rejected cleanly\n'
+
+# -------------------------------------------------------------------------
+# Test 4: Unrunnable bundled nvim reports package manager hint cleanly
+# -------------------------------------------------------------------------
+H4="$TEST_ROOT/home4"
+mkdir -p "$H4"
+BAD_OUT=$(env -i HOME="$H4" XDG_DATA_HOME="$H4/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$BAD_NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$BAD_NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh" 2>&1 || true)
+[ ! -e "$H4/.local/bin/neoquest" ] && [ ! -L "$H4/.local/bin/neoquest" ] || fail "Test 4: broken command left behind"
+printf '%s\n' "$BAD_OUT" | grep -qi 'package manager' || fail "Test 4: missing system package suggestion"
+printf 'PASS Test 4: unrunnable bundled nvim reports package manager hint cleanly\n'
+
+# -------------------------------------------------------------------------
+# Test 5: Interrupted/corrupted download during update preserves old version
+# -------------------------------------------------------------------------
+if env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$TRUNC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 5: truncated tarball should have failed"
+fi
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.3.0' || fail "Test 5: old install broke after failed update"
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --self-test || fail "Test 5: old install failed self-test"
+printf 'PASS Test 5: interrupted download keeps old version working\n'
+
+# -------------------------------------------------------------------------
+# Test 6: Clean update switches version AND reuses pinned bundled Neovim
+# -------------------------------------------------------------------------
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-reuse-bundled-nvim.tar.gz" \
+  NEOQUEST_NVIM_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 6: update did not reuse installed bundled Neovim"
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --version | grep -q '0.3.1-updated' || fail "Test 6: updated version not active"
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --self-test || fail "Test 6: updated install failed self-test"
+NVIM_DIRS=$(find "$H1/data/neoquest/releases" -mindepth 1 -maxdepth 1 -type d -name 'nvim-v0.12.7-*' | wc -l | tr -d ' ')
+[ "$NVIM_DIRS" -eq 1 ] || fail "Test 6: expected 1 reused bundled nvim dir, got $NVIM_DIRS"
+printf 'PASS Test 6: update switches version atomically and reuses pinned bundled Neovim\n'
+
+# -------------------------------------------------------------------------
+# Test 7: Paths with spaces work end-to-end
+# -------------------------------------------------------------------------
+H7="$TEST_ROOT/home with spaces"
+D7="$TEST_ROOT/data with spaces"
+mkdir -p "$H7" "$D7"
+env HOME="$H7" XDG_DATA_HOME="$D7" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 7: install failed with spaces in path"
+env HOME="$H7" XDG_DATA_HOME="$D7" \
+  "$H7/.local/bin/neoquest" --self-test || fail "Test 7: self-test failed with spaces in path"
+printf 'PASS Test 7: paths with spaces\n'
+
+# -------------------------------------------------------------------------
+# Test 8: Refuse to replace foreign command (regular file OR foreign symlink)
+# -------------------------------------------------------------------------
+H8="$TEST_ROOT/home8"
+mkdir -p "$H8/.local/bin"
+printf '#!/bin/sh\n# neoquest-managed-launcher\necho custom-user-script\n' > "$H8/.local/bin/neoquest"
+chmod +x "$H8/.local/bin/neoquest"
+if env HOME="$H8" XDG_DATA_HOME="$H8/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 8a: installer replaced regular file at BIN_PATH"
+fi
+grep -q 'custom-user-script' "$H8/.local/bin/neoquest" || fail "Test 8a: foreign file altered"
+
+# Symlink pointing outside releases/ must also be refused
+H8B="$TEST_ROOT/home8b"
+mkdir -p "$H8B/.local/bin"
+printf '#!/bin/sh\necho external\n' > "$H8B/other"
+chmod +x "$H8B/other"
+ln -s "$H8B/other" "$H8B/.local/bin/neoquest"
+if env HOME="$H8B" XDG_DATA_HOME="$H8B/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 8b: installer replaced symlink outside releases/"
+fi
+[ "$(readlink "$H8B/.local/bin/neoquest")" = "$H8B/other" ] || fail "Test 8b: foreign symlink altered"
+printf 'PASS Test 8: refuses to replace foreign command file or symlink\n'
+
+# -------------------------------------------------------------------------
+# Test 9 (Finding 6): uninstall removes ONLY command symlink, prints folder/size/saves/rm cmd,
+# deletes NO folders, and reinstall afterward succeeds
+# -------------------------------------------------------------------------
+mkdir -p "$H1/data/nvim"
+printf '{"v":1,"id":"t1","type":"round","lesson":"1.1","ms":1000,"keys":5,"crits":5,"kills":1,"day":"2026-12-25"}\n' > "$H1/data/nvim/neoquest_arcade.jsonl"
+UOUT=$(env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" uninstall) || fail "Test 9: uninstall failed"
+[ ! -e "$H1/.local/bin/neoquest" ] && [ ! -L "$H1/.local/bin/neoquest" ] || fail "Test 9: command symlink still exists"
+[ -d "$H1/data/neoquest/releases" ] || fail "Test 9: uninstall deleted program folder!"
+[ -f "$H1/data/nvim/neoquest_arcade.jsonl" ] || fail "Test 9: save file was deleted!"
+printf '%s\n' "$UOUT" | grep -q "$H1/data/neoquest" || fail "Test 9: uninstall did not print program folder"
+printf '%s\n' "$UOUT" | grep -q 'rm -rf' || fail "Test 9: uninstall did not print exact rm -rf command"
+printf '%s\n' "$UOUT" | grep -q 'neoquest_arcade.jsonl' || fail "Test 9: uninstall did not print saves path"
+
+# Reinstalling after uninstall with existing releases/foreign files MUST succeed!
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-reuse.tar.gz" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 9: reinstall after uninstall failed"
+env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
+  "$H1/.local/bin/neoquest" --self-test || fail "Test 9: self-test failed after reinstall"
+printf 'PASS Test 9 (Finding 6): uninstall removes only symlink, prints folder/size/saves/rm cmd, reinstall works\n'
+
+# -------------------------------------------------------------------------
+# Test 10 (Findings 1, 2, 6 & Part D): Foreign files & symlinks at EVERY managed path
+# stay 100% byte-identical after install, update, failed install, and uninstall
+# -------------------------------------------------------------------------
+H10="$TEST_ROOT/home10"
+VICTIM="$TEST_ROOT/victim10"
+mkdir -p "$H10/data/neoquest/releases/rel-fake" \
+  "$H10/data/neoquest/scripts" "$H10/data/neoquest/lua" "$H10/data/neoquest/plugin" "$H10/data/neoquest/nvim" \
+  "$VICTIM/lock_target" "$VICTIM/rel_target" "$VICTIM/dir_target"
+
+# Finding 1 repro: symlinked .neoquest-install.lock pointing to foreign dir with owner & .owner.mine
+printf '999999|past|1\n' > "$VICTIM/lock_target/owner"
+printf 'foreign-owner-file\n' > "$VICTIM/lock_target/.owner.mine"
+ln -s "$VICTIM/lock_target" "$H10/data/.neoquest-install.lock"
+
+# Finding 2 repro: legacy flat layout launcher + user notes in scripts, lua, plugin, nvim
+printf '#!/bin/sh\n# neoquest-managed-launcher\nexit 0\n' > "$H10/data/neoquest/scripts/neoquest"
+printf 'user-note-scripts\n' > "$H10/data/neoquest/scripts/notes.txt"
+printf 'user-note-lua\n' > "$H10/data/neoquest/lua/notes.txt"
+printf 'user-note-plugin\n' > "$H10/data/neoquest/plugin/notes.txt"
+printf 'user-note-nvim\n' > "$H10/data/neoquest/nvim/notes.txt"
+printf 'user-note-root\n' > "$H10/data/neoquest/private.txt"
+printf 'user-note-rel\n' > "$H10/data/neoquest/releases/readme.txt"
+printf 'user-note-fake\n' > "$H10/data/neoquest/releases/rel-fake/user.txt"
+printf 'victim-rel\n' > "$VICTIM/rel_target/keep.txt"
+printf 'victim-dir\n' > "$VICTIM/dir_target/keep.txt"
+ln -s "$VICTIM/rel_target" "$H10/data/neoquest/releases/sym-foreign"
+ln -s "$VICTIM/dir_target" "$H10/data/neoquest/sym-managed"
+
+# Snapshot every foreign file & victim tree before install, update, failed install, uninstall
+FOREIGN_BEFORE="$TEST_ROOT/f10_before"
+VICTIM_BEFORE=$(tree_digest "$VICTIM")
+{
+  for _ff in \
+    "$H10/data/neoquest/scripts/neoquest" \
+    "$H10/data/neoquest/scripts/notes.txt" \
+    "$H10/data/neoquest/lua/notes.txt" \
+    "$H10/data/neoquest/plugin/notes.txt" \
+    "$H10/data/neoquest/nvim/notes.txt" \
+    "$H10/data/neoquest/private.txt" \
+    "$H10/data/neoquest/releases/readme.txt" \
+    "$H10/data/neoquest/releases/rel-fake/user.txt"; do
+    printf '%s %s\n' "$_ff" "$(sha256_file "$_ff")"
+  done
+  printf 'L1 %s\n' "$(readlink "$H10/data/.neoquest-install.lock")"
+  printf 'L2 %s\n' "$(readlink "$H10/data/neoquest/releases/sym-foreign")"
+  printf 'L3 %s\n' "$(readlink "$H10/data/neoquest/sym-managed")"
+} > "$FOREIGN_BEFORE"
+
+# 1) Install over unmarked neoquest dir containing foreign files + symlinks
+env HOME="$H10" XDG_DATA_HOME="$H10/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 10: install over existing neoquest dir failed"
+# 2) Update
+env HOME="$H10" XDG_DATA_HOME="$H10/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 10: update failed"
+# 3) Failed install (truncated archive)
+if env HOME="$H10" XDG_DATA_HOME="$H10/data" \
+  NEOQUEST_SOURCE_URL="file://$TRUNC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 10: truncated archive should have failed"
+fi
+# 4) Uninstall
+env HOME="$H10" XDG_DATA_HOME="$H10/data" \
+  "$H10/.local/bin/neoquest" uninstall >/dev/null || fail "Test 10: uninstall failed"
+
+FOREIGN_AFTER="$TEST_ROOT/f10_after"
+VICTIM_AFTER=$(tree_digest "$VICTIM")
+{
+  for _ff in \
+    "$H10/data/neoquest/scripts/neoquest" \
+    "$H10/data/neoquest/scripts/notes.txt" \
+    "$H10/data/neoquest/lua/notes.txt" \
+    "$H10/data/neoquest/plugin/notes.txt" \
+    "$H10/data/neoquest/nvim/notes.txt" \
+    "$H10/data/neoquest/private.txt" \
+    "$H10/data/neoquest/releases/readme.txt" \
+    "$H10/data/neoquest/releases/rel-fake/user.txt"; do
+    [ -f "$_ff" ] || fail "Test 10: foreign file disappeared: $_ff"
+    printf '%s %s\n' "$_ff" "$(sha256_file "$_ff")"
+  done
+  printf 'L1 %s\n' "$(readlink "$H10/data/.neoquest-install.lock")"
+  printf 'L2 %s\n' "$(readlink "$H10/data/neoquest/releases/sym-foreign")"
+  printf 'L3 %s\n' "$(readlink "$H10/data/neoquest/sym-managed")"
+} > "$FOREIGN_AFTER"
+
+diff -u "$FOREIGN_BEFORE" "$FOREIGN_AFTER" || fail "Test 10: foreign files/symlinks changed!"
+[ "$VICTIM_BEFORE" = "$VICTIM_AFTER" ] || fail "Test 10: victim symlink targets were modified!"
+
+# Also verify symlink at INSTALL_DIR and symlink at INSTALL_DIR/releases are refused & target stays byte-identical
+H10S="$TEST_ROOT/home10_sym"
+mkdir -p "$H10S/data"
+ln -s "$VICTIM/dir_target" "$H10S/data/neoquest"
+if env HOME="$H10S" XDG_DATA_HOME="$H10S/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 10: symlinked INSTALL_DIR should be refused"
+fi
+H10R="$TEST_ROOT/home10_relsym"
+mkdir -p "$H10R/data/neoquest"
+ln -s "$VICTIM/rel_target" "$H10R/data/neoquest/releases"
+if env HOME="$H10R" XDG_DATA_HOME="$H10R/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 10: symlinked releases dir should be refused"
+fi
+[ "$(tree_digest "$VICTIM")" = "$VICTIM_BEFORE" ] || fail "Test 10: symlink target modified on refused install!"
+printf 'PASS Test 10 (Findings 1/2/6 & D): foreign tree & symlinks at every managed path byte-identical\n'
+
+# -------------------------------------------------------------------------
+# Test 11 (Part D): 3 overlapping installs with SIGKILL at random points always keep a working command
+# -------------------------------------------------------------------------
+H11="$TEST_ROOT/home11"
+mkdir -p "$H11"
+env HOME="$H11" XDG_DATA_HOME="$H11/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 11: initial install failed"
+
+for _round in 1 2 3 4; do
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1 &
+  P1=$!
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1 &
+  P2=$!
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1 &
+  P3=$!
+  # Kill at staggered delays to hit mid-run / publish / swap boundaries
+  sleep "0.$((_round))"
+  kill -9 "$P1" 2>/dev/null || true
+  sleep 0.05
+  kill -9 "$P2" 2>/dev/null || true
+  wait "$P1" 2>/dev/null || true
+  wait "$P2" 2>/dev/null || true
+  wait "$P3" 2>/dev/null || true
+
+  [ -L "$H11/.local/bin/neoquest" ] && [ -x "$H11/.local/bin/neoquest" ] || fail "Test 11 (round $_round): command broken after overlapping KILLs"
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --version >/dev/null || fail "Test 11: --version failed"
+  env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --self-test || fail "Test 11: --self-test failed"
+done
+
+# Fresh install killed with SIGKILL at publish/link steps always allows retry
+for _kstep in mkdir_rel mv_rel ln_bin; do
+  H11F="$TEST_ROOT/home11_$_kstep"
+  KHOOK="$TEST_ROOT/khook_$_kstep"
+  mkdir -p "$H11F" "$KHOOK"
+  case "$_kstep" in
+    mkdir_rel)
+      cat > "$KHOOK/mkdir" <<'EOF'
+#!/bin/sh
+/bin/mkdir "$@"
+_rc=$?
+case "$*" in *"/neoquest/releases"*) kill -9 "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$KHOOK/mkdir"
+      ;;
+    mv_rel)
+      cat > "$KHOOK/mv" <<'EOF'
+#!/bin/sh
+/bin/mv "$@"
+_rc=$?
+case "$*" in *"/releases/rel-"*) kill -9 "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$KHOOK/mv"
+      ;;
+    ln_bin)
+      cat > "$KHOOK/ln" <<'EOF'
+#!/bin/sh
+/bin/ln "$@"
+_rc=$?
+case "$*" in *".neoquest-link."*) kill -9 "$PPID" 2>/dev/null || true; sleep 0.2 ;; esac
+exit $_rc
+EOF
+      chmod +x "$KHOOK/ln"
+      ;;
+  esac
+  env HOME="$H11F" XDG_DATA_HOME="$H11F/data" PATH="$KHOOK:$PATH" \
+    NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+    sh "$REPO_ROOT/install.sh" >/dev/null 2>&1 || true
+
+  env HOME="$H11F" XDG_DATA_HOME="$H11F/data" \
+    NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+    sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 11 ($_kstep): retry after fresh SIGKILL failed"
+  env HOME="$H11F" XDG_DATA_HOME="$H11F/data" "$H11F/.local/bin/neoquest" --self-test \
+    || fail "Test 11 ($_kstep): self-test failed after retry"
+done
+printf 'PASS Test 11 (Part D): 3 overlapping installs with SIGKILL & fresh KILL retries preserve working command\n'
+
+# -------------------------------------------------------------------------
+# Test 12: --self-test exits non-zero; installer verifier rejects missing arcade, missing plugin, old broken pkg
+# -------------------------------------------------------------------------
+BAD_PKG_STAGE="$TEST_ROOT/bad-pkg/neoquest.nvim-master"
+mkdir -p "$BAD_PKG_STAGE/scripts"
+cp -R "$REPO_ROOT/lua" "$BAD_PKG_STAGE/lua"
+rm -rf "$BAD_PKG_STAGE/lua/neoquest/arcade"
+cp -R "$REPO_ROOT/plugin" "$BAD_PKG_STAGE/plugin"
+cp "$REPO_ROOT/scripts/neoquest" "$BAD_PKG_STAGE/scripts/neoquest"
+chmod +x "$BAD_PKG_STAGE/scripts/neoquest"
+BAD_PKG_TAR="$TEST_ROOT/bad-pkg.tar.gz"
+tar -czf "$BAD_PKG_TAR" -C "$TEST_ROOT/bad-pkg" "neoquest.nvim-master"
+
+if "$BAD_PKG_STAGE/scripts/neoquest" --self-test >/dev/null 2>&1; then
+  fail "Test 12a: --self-test returned 0 on package missing arcade module"
+fi
+if env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$BAD_PKG_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 12a: installer accepted package missing arcade module"
+fi
+
+NOP_STAGE="$TEST_ROOT/nop-pkg/neoquest.nvim-master"
+mkdir -p "$NOP_STAGE/scripts" "$NOP_STAGE/plugin"
+cp -R "$REPO_ROOT/lua" "$NOP_STAGE/lua"
+cp "$REPO_ROOT/scripts/neoquest" "$NOP_STAGE/scripts/neoquest"
+chmod +x "$NOP_STAGE/scripts/neoquest"
+NOP_TAR="$TEST_ROOT/nop-pkg.tar.gz"
+tar -czf "$NOP_TAR" -C "$TEST_ROOT/nop-pkg" "neoquest.nvim-master"
+
+if env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$NOP_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 12b: installer accepted package missing plugin/neoquest.lua"
+fi
+
+OLD_BAD_STAGE="$TEST_ROOT/old-bad/neoquest.nvim-master"
+mkdir -p "$OLD_BAD_STAGE/scripts"
+cp -R "$REPO_ROOT/lua" "$OLD_BAD_STAGE/lua"
+rm -rf "$OLD_BAD_STAGE/lua/neoquest/arcade"
+cp -R "$REPO_ROOT/plugin" "$OLD_BAD_STAGE/plugin"
+cat > "$OLD_BAD_STAGE/scripts/neoquest" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--self-test" ]; then exit 0; fi
+NEOQUEST_ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+export NEOQUEST_ROOT
+exec nvim -u NONE -i NONE -n --noplugin \
+  -c 'lua vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT)' \
+  -c 'runtime plugin/neoquest.lua' -c 'NeoQuest arcade'
+EOF
+chmod +x "$OLD_BAD_STAGE/scripts/neoquest"
+OLD_BAD_TAR="$TEST_ROOT/old-bad.tar.gz"
+tar -czf "$OLD_BAD_TAR" -C "$TEST_ROOT/old-bad" "neoquest.nvim-master"
+
+if env HOME="$H11" XDG_DATA_HOME="$H11/data" NEOQUEST_SOURCE_URL="file://$OLD_BAD_TAR" sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+  fail "Test 12c: installer accepted old broken package with lying --self-test"
+fi
+[ ! -f "$H11/data/nvim/neoquest_arcade.jsonl" ] && [ ! -f "$H11/data/nvim/neoquest_arcade.json" ] || fail "Test 12: verification touched user save file!"
+env HOME="$H11" XDG_DATA_HOME="$H11/data" "$H11/.local/bin/neoquest" --self-test || fail "Test 12: existing install broke"
+printf 'PASS Test 12: --self-test & installer verifier reject missing arcade/plugin and lying old package\n'
+
+# -------------------------------------------------------------------------
+# Test 13: Smoke save verification fails non-zero on empty save dir
+# -------------------------------------------------------------------------
+H13="$TEST_ROOT/home13"
+mkdir -p "$H13/data"
+if "$REPO_ROOT/scripts/arcade-smoke.sh" --verify-save "$H13" "$H13/data" >/dev/null 2>&1; then
+  fail "Test 13: smoke --verify-save returned 0 on empty save dir!"
+fi
+printf 'PASS Test 13: smoke save verification fails non-zero on empty save\n'
+
+# -------------------------------------------------------------------------
+# Test 14 (Finding 6): Updating with system nvim keeps existing bundled nvim linked,
+# and missing-nvim error tells the user the exact installer command
+# -------------------------------------------------------------------------
+H14="$TEST_ROOT/home14"
+mkdir -p "$H14"
+# 14a: Install without system nvim (bundles pinned v0.12.7)
+env -i HOME="$H14" XDG_DATA_HOME="$H14/data" PATH="$NO_NVIM_BIN" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 14a: initial bundled install failed"
+# 14b: Update WITH system nvim on PATH
+env HOME="$H14" XDG_DATA_HOME="$H14/data" \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR_V2" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 14b: update with system nvim failed"
+# 14c: Launch again with system nvim GONE from PATH -> MUST still run via linked bundled nvim!
+env -i HOME="$H14" XDG_DATA_HOME="$H14/data" PATH="$NO_NVIM_BIN" \
+  "$H14/.local/bin/neoquest" --self-test \
+  || fail "Test 14c (Finding 6): release lost bundled nvim fallback after update with system nvim"
+
+# 14d: System-nvim-only install launched without nvim on PATH prints exact installer command
+ERR14=$(env -i HOME="$H2" XDG_DATA_HOME="$H2/data" PATH="$NO_NVIM_BIN" \
+  "$H2/.local/bin/neoquest" --self-test 2>&1 || true)
+printf '%s\n' "$ERR14" | grep -q 'curl -fsSL https://raw.githubusercontent.com/' \
+  || fail "Test 14d (Finding 6): missing-nvim error did not include installer command: $ERR14"
+printf 'PASS Test 14 (Finding 6): bundled nvim link preserved across system-nvim update + reinstall command shown\n'
