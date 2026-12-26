@@ -11,10 +11,10 @@ local drills = require('neoquest.arcade.drills')
 local store = require('neoquest.arcade.store')
 local canvas = require('neoquest.arcade.canvas')
 local session = require('neoquest.arcade.session')
+local editbox = require('neoquest.arcade.editbox')
 
 local KEY_NS = api.nvim_create_namespace('neoquest_arcade_keys')
 local BG_NS = api.nvim_create_namespace('neoquest_arcade_bg')
-local EDIT_NS = api.nvim_create_namespace('neoquest_arcade_edit')
 
 local HELD_GAP_MS = 120
 
@@ -84,29 +84,7 @@ local BOSS_ART = {
 
 local active = nil
 
-local function mode_display()
-  local m = api.nvim_get_mode().mode
-  local c = m:sub(1, 1)
-  if c == 'n' then
-    if m:sub(1, 2) == 'no' then return 'OP-PENDING', 'o' end
-    return 'NORMAL', 'n'
-  elseif c == 'i' then
-    return 'INSERT', 'i'
-  elseif m == 'v' then
-    return 'VISUAL', 'v'
-  elseif m == 'V' then
-    return 'V-LINE', 'v'
-  elseif c == '\22' then
-    return 'V-BLOCK', 'v'
-  elseif c == 'R' then
-    return 'REPLACE', 'r'
-  elseif c == 's' or c == 'S' or c == '\19' then
-    return 'SELECT', 's'
-  elseif c == 'c' then
-    return 'COMMAND', 'c'
-  end
-  return m:upper(), c
-end
+local mode_display = editbox.mode_display
 
 local function setup_highlights(colour)
   if colour == false then
@@ -251,43 +229,8 @@ local function cleanup(s, result)
   session.leave()
 end
 
-local function is_goal_met(rep, buf, win)
-  if not rep or not buf or not api.nvim_buf_is_valid(buf) or not win or not api.nvim_win_is_valid(win) then
-    return false
-  end
-  local mode = api.nvim_get_mode().mode
-  if mode ~= (rep.mode or 'n') then
-    return false
-  end
-  if rep.goal.cursor then
-    local cur = api.nvim_win_get_cursor(win)
-    if cur[1] ~= rep.goal.cursor[1] or cur[2] ~= rep.goal.cursor[2] then
-      return false
-    end
-  end
-  if rep.goal.lines then
-    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-    if #lines ~= #rep.goal.lines then return false end
-    for i = 1, #lines do
-      if lines[i] ~= rep.goal.lines[i] then return false end
-    end
-  end
-  return true
-end
-
--- Describes the first change outside the target, which the goal check would reject without a reason.
--- Movement reps have no line to edit, so any change there counts.
-local function stray_change(rep, buf)
-  if not rep or not buf or not api.nvim_buf_is_valid(buf) then return nil end
-  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
-  local target = rep.goal.lines and rep.mark and rep.mark[1] or nil
-  if #lines < #rep.lines then return 'A line was deleted' end
-  if #lines > #rep.lines then return 'A line was added' end
-  for i = 1, #lines do
-    if i ~= target and lines[i] ~= rep.lines[i] then return string.format('Line %d changed', i) end
-  end
-  return nil
-end
+local is_goal_met = editbox.is_goal_met
+local stray_change = editbox.stray_change
 
 local render_bg
 local try_leave
@@ -765,38 +708,7 @@ local function attach_edit_keymaps(s, buf)
 end
 
 local function mark_target(s, buf, rep)
-  api.nvim_buf_clear_namespace(buf, EDIT_NS, 0, -1)
-  if rep.goal and rep.goal.cursor then
-    local r = rep.goal.cursor[1] - 1
-    local c = rep.goal.cursor[2]
-    local line = api.nvim_buf_get_lines(buf, r, r + 1, false)[1] or ''
-    local end_c = math.min(#line, c + 1)
-    pcall(api.nvim_buf_set_extmark, buf, EDIT_NS, r, c, {
-      end_row = r,
-      end_col = end_c,
-      hl_group = 'NeoQuestArcadeTarget',
-      priority = 200,
-    })
-    pcall(api.nvim_buf_set_extmark, buf, EDIT_NS, r, 0, {
-      virt_text = { { s.ascii and '  <-- TARGET' or '  ◀ target', 'NeoQuestArcadeWarn' } },
-      virt_text_pos = 'eol',
-    })
-  elseif rep.mark then
-    local r = rep.mark[1] - 1
-    local c = rep.mark[2]
-    local line = api.nvim_buf_get_lines(buf, r, r + 1, false)[1] or ''
-    local end_c = math.min(#line, c + 1)
-    pcall(api.nvim_buf_set_extmark, buf, EDIT_NS, r, c, {
-      end_row = r,
-      end_col = end_c,
-      hl_group = 'NeoQuestArcadeTarget',
-      priority = 200,
-    })
-    pcall(api.nvim_buf_set_extmark, buf, EDIT_NS, r, 0, {
-      virt_text = { { s.ascii and '  <-- EDIT HERE' or '  ◀ edit here', 'NeoQuestArcadeGood' } },
-      virt_text_pos = 'eol',
-    })
-  end
+  editbox.mark_target(buf, rep, { ascii = s.ascii })
 end
 
 show_result_card = function(s, result)
@@ -1045,15 +957,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
 
   -- Create a brand-new scratch buffer so undo history can NEVER cross reps
   local old_buf = s.edit_buf
-  local buf = api.nvim_create_buf(false, true)
-  vim.bo[buf].buftype = 'nofile'
-  vim.bo[buf].bufhidden = 'wipe'
-  vim.bo[buf].swapfile = false
-  vim.bo[buf].modifiable = true
-  vim.bo[buf].undolevels = -1
-  api.nvim_buf_set_lines(buf, 0, -1, false, s.rep.lines)
-  vim.bo[buf].undolevels = 1000
-  vim.bo[buf].modified = false
+  local buf = editbox.create_rep_buffer(s.rep)
 
   attach_edit_keymaps(s, buf)
   s.edit_buf = buf
@@ -1068,12 +972,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     vim.wo[s.edit_win].number = true
     vim.wo[s.edit_win].relativenumber = false
     vim.wo[s.edit_win].numberwidth = 3
-    api.nvim_win_set_cursor(s.edit_win, s.rep.cursor)
-    -- Flush curswant immediately so a vertical key (j/k) arriving in the same
-    -- typeahead burst doesn't inherit the previous rep's column.
-    pcall(api.nvim_win_call, s.edit_win, function()
-      fn.winrestview({ lnum = s.rep.cursor[1], col = s.rep.cursor[2], curswant = s.rep.cursor[2] })
-    end)
+    editbox.set_cursor_clean(s.edit_win, s.rep.cursor)
   end
 
   delete_buf_safe(old_buf)
@@ -1146,21 +1045,7 @@ local function check_progress(s)
   render_bg(s)
 end
 
-local function is_countable_key(raw_key, mode)
-  if type(raw_key) ~= 'string' or #raw_key == 0 then return false end
-  -- Ignore Neovim internal/special key codes (3-byte 0x80 ... sequences like mouse/arrows/K_IGNORE)
-  local b1 = raw_key:byte(1)
-  if b1 == 0x80 then return false end
-  -- Ignore command-line mode keys
-  if mode:sub(1, 1) == 'c' then return false end
-  -- In Normal mode, ignore meta/quit/help/window-prefix keys and redundant <Esc>
-  if mode == 'n' then
-    if raw_key == '?' or raw_key == 'Q' or raw_key == 'Z' or raw_key == ':' or raw_key == '\3' or raw_key == '\23' or raw_key == '\27' then
-      return false
-    end
-  end
-  return true
-end
+local is_countable_key = editbox.is_countable_key
 
 function M.play(id, opts)
   opts = opts or {}
