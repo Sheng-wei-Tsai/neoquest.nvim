@@ -18,7 +18,7 @@ func TestParseClientMessageValidAndInvalid(t *testing.T) {
 		`{"t":"ready"}`,
 		`{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":2}`,
 		`{"t":"miss","round":1,"idx":1,"rep":"1.1-01","keys":12}`,
-		`{"t":"cast","kind":"FOG"}`,
+		`{"t":"cast","kind":"FOG","seq":1}`,
 		`{"t":"forfeit"}`,
 		`{"t":"rematch"}`,
 		`{"t":"leave"}`,
@@ -46,7 +46,8 @@ func TestParseClientMessageValidAndInvalid(t *testing.T) {
 		{"bad_nick_17", `{"t":"hello","v":1,"name":"12345678901234567"}`},
 		{"bad_nick_spaces", `{"t":"hello","v":1,"name":"   "}`},
 		{"bad_mode", `{"t":"create","mode":"turbo"}`},
-		{"bad_curse", `{"t":"cast","kind":"NUKE"}`},
+		{"bad_curse", `{"t":"cast","kind":"NUKE","seq":1}`},
+		{"missing_cast_seq", `{"t":"cast","kind":"FOG"}`},
 		{"unknown_field", `{"t":"ready","seat":1}`},
 	}
 	for _, tc := range invalid {
@@ -107,7 +108,7 @@ func TestInviteFormatAndParse(t *testing.T) {
 func FuzzParseClientMessage(f *testing.F) {
 	f.Add([]byte(`{"t":"hello","v":1,"name":"Ann","cleared":["1.1","1.2"]}`))
 	f.Add([]byte(`{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":2}`))
-	f.Add([]byte(`{"t":"cast","kind":"LOCK"}`))
+	f.Add([]byte(`{"t":"cast","kind":"LOCK","seq":1}`))
 	f.Add([]byte(`{{{{{{{{{{`))
 	f.Add([]byte(`{"t":"hello","v":1e308}`))
 	f.Fuzz(func(t *testing.T, data []byte) {

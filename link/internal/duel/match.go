@@ -56,6 +56,7 @@ type Event struct {
 	RepID    string
 	Keys     int
 	CastKind deck.Curse
+	CastSeq  int
 }
 
 type OutKind int
@@ -160,6 +161,7 @@ type playerState struct {
 	roundCrits     int
 	roundKeys      int // all keys spent this round (solves + misses)
 	roundSolveKeys int // accepted solve keys (for 10ms/key anti-cheat)
+	lastCastSeq    int
 
 	// Match-wide stats
 	totalDamage int
@@ -243,6 +245,7 @@ func (m *Match) startRound(round int) []Out {
 		p.roundCrits = 0
 		p.roundKeys = 0
 		p.roundSolveKeys = 0
+		p.lastCastSeq = 0
 		p.nextDealIdx = 1
 
 		p.current = m.dealOne(p)
@@ -631,7 +634,7 @@ func (m *Match) Apply(p Player, ev Event, now time.Time) ([]Out, error) {
 	case EvMiss:
 		return append(outs, m.applyMiss(p, ev)...), nil
 	case EvCast:
-		castOuts, err := m.applyCast(p, ev.CastKind)
+		castOuts, err := m.applyCast(p, ev.CastKind, ev.CastSeq)
 		if err != nil {
 			return outs, err
 		}
@@ -849,7 +852,7 @@ func (m *Match) penalizeMiss(p Player) []Out {
 	return outs
 }
 
-func (m *Match) applyCast(p Player, kind deck.Curse) ([]Out, error) {
+func (m *Match) applyCast(p Player, kind deck.Curse, seq int) ([]Out, error) {
 	switch kind {
 	case deck.CurseFog, deck.CurseSurge:
 	case deck.CurseLock:
@@ -860,8 +863,15 @@ func (m *Match) applyCast(p Player, kind deck.Curse) ([]Out, error) {
 		return nil, ErrInvalidCurse
 	}
 	ps := &m.players[p]
+	// Reject replayed or non-increasing cast sequence numbers without spending energy.
+	if seq > 0 && seq <= ps.lastCastSeq {
+		return nil, nil
+	}
 	if ps.energy < CastCost {
 		return nil, ErrNotEnoughNRG
+	}
+	if seq > 0 {
+		ps.lastCastSeq = seq
 	}
 	ps.energy = 0
 	foe := &m.players[p.Other()]
