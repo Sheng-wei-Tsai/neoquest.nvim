@@ -111,7 +111,7 @@ do_uninstall() {
   printf '  - %s/neoquest_arcade.jsonl\n' "$_ui_saves_dir"
   printf '  - %s/neoquest_arcade.json\n' "$_ui_saves_dir"
   printf '  - %s/neoquest_learn.json\n' "$_ui_saves_dir"
-  printf '  - %s/progress.json\n' "$_ui_saves_dir"
+  printf '  - %s/neoquest/progress.json\n' "$_ui_saves_dir"
 }
 
 SELF_PATH=$(resolve_self "$0")
@@ -169,6 +169,9 @@ NVIM_BIN=$(find_nvim) || {
   printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
   exit 1
 }
+
+# Neovim 0.13 stops at an E1568 "Press ENTER" prompt when a terminal answers its colour query late.
+export NVIM_NOTTYFAST="${NVIM_NOTTYFAST:-1}"
 
 exec "$NVIM_BIN" -u NONE -i NONE -n --noplugin \
   -c 'lua vim.g.neoquest_standalone=true; vim.opt.runtimepath:prepend(vim.env.NEOQUEST_ROOT)' \

@@ -275,19 +275,16 @@ local function is_goal_met(rep, buf, win)
   return true
 end
 
--- First line changed outside the target, which the goal check would reject without a reason.
+-- Describes the first change outside the target, which the goal check would reject without a reason.
 -- Movement reps have no line to edit, so any change there counts.
-local function stray_line(rep, buf)
+local function stray_change(rep, buf)
   if not rep or not buf or not api.nvim_buf_is_valid(buf) then return nil end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   local target = rep.goal.lines and rep.mark and rep.mark[1] or nil
-  if #lines ~= #rep.lines then
-    for i = 1, math.max(#lines, #rep.lines) do
-      if lines[i] ~= rep.lines[i] then return math.min(i, #lines) end
-    end
-  end
+  if #lines < #rep.lines then return 'A line was deleted' end
+  if #lines > #rep.lines then return 'A line was added' end
   for i = 1, #lines do
-    if i ~= target and lines[i] ~= rep.lines[i] then return i end
+    if i ~= target and lines[i] ~= rep.lines[i] then return string.format('Line %d changed', i) end
   end
   return nil
 end
@@ -504,7 +501,7 @@ render_bg = function(s)
     set_rule(rows - 3, ml, mr)
     local is_edit_rep = rep and rep.goal and rep.goal.lines ~= nil
     local wrong_mode = (mode_kind ~= 'n') and not (mode_kind == 'i' and is_edit_rep)
-    local stray = stray_line(rep, s.edit_buf)
+    local stray = stray_change(rep, s.edit_buf)
     local coach_msg
     local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
@@ -514,7 +511,7 @@ render_bg = function(s)
       coach_msg = string.format('  Coach: Press <Esc> to leave %s mode first! (%s)', mode_label, rep and rep.coach or '')
       coach_hl = 'NeoQuestArcadeWarn'
     elseif stray then
-      coach_msg = string.format('  Coach: Line %d changed by mistake. %s u to undo.', stray,
+      coach_msg = string.format('  Coach: %s by mistake. %s u to undo.', stray,
         mode_kind == 'i' and 'Press <Esc>, then' or 'Press')
       coach_hl = 'NeoQuestArcadeWarn'
     elseif mode_kind == 'i' and is_edit_rep then
