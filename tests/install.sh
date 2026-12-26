@@ -582,3 +582,53 @@ chmod +x "$SHIM16/nvim"
 OUT16=$(env -u NVIM_NOTTYFAST PATH="$SHIM16:$PATH" "$REPO_ROOT/scripts/neoquest")
 [ "$OUT16" = "NOTTYFAST=1" ] || fail "Test 16: launcher did not set NVIM_NOTTYFAST: $OUT16"
 printf 'PASS Test 16: launcher avoids the E1568 startup prompt\n'
+
+# -------------------------------------------------------------------------
+# Test 17: Duel helper optional install (unpinned, valid file://, bad checksum, update, uninstall)
+# -------------------------------------------------------------------------
+H17="$TEST_ROOT/h17"
+mkdir -p "$H17"
+OUT17A=$(env HOME="$H17" XDG_DATA_HOME="$H17/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  sh "$REPO_ROOT/install.sh" 2>&1)
+printf '%s' "$OUT17A" | grep -q 'Duel helper is not included' || fail "Test 17a: missing unpinned Duel notice"
+[ -x "$H17/.local/bin/neoquest" ] || fail "Test 17a: single-player command missing"
+
+# Fake helper binary for file:// checksum tests
+FAKE_LINK17="$TEST_ROOT/fake-neoquest-link"
+printf '#!/bin/sh\necho fake-link\n' > "$FAKE_LINK17"
+chmod +x "$FAKE_LINK17"
+if command -v sha256sum >/dev/null 2>&1; then
+  LINK17_SHA=$(sha256sum "$FAKE_LINK17" | awk '{print $1}')
+else
+  LINK17_SHA=$(shasum -a 256 "$FAKE_LINK17" | awk '{print $1}')
+fi
+
+# Bad checksum must NOT break single-player install
+H17B="$TEST_ROOT/h17b"
+mkdir -p "$H17B"
+OUT17B=$(env HOME="$H17B" XDG_DATA_HOME="$H17B/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+  sh "$REPO_ROOT/install.sh" 2>&1)
+printf '%s' "$OUT17B" | grep -q 'SHA-256 mismatch' || fail "Test 17b: expected bad checksum warning"
+"$H17B/.local/bin/neoquest" --version >/dev/null || fail "Test 17b: single-player broken after bad helper checksum"
+if find "$H17B/data/neoquest/releases" -name neoquest-link | grep -q .; then
+  fail "Test 17b: bad checksum helper should not be installed"
+fi
+
+# Valid pinned file:// helper installs, updates cleanly, and uninstalls cleanly
+H17C="$TEST_ROOT/h17c"
+mkdir -p "$H17C"
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="$LINK17_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
+find "$H17C/data/neoquest/releases" -name neoquest-link | grep -q . || fail "Test 17c: valid helper not installed"
+# Update
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_LINK_VERSION="0.1.0" NEOQUEST_LINK_URL="file://$FAKE_LINK17" \
+  NEOQUEST_LINK_SHA256="$LINK17_SHA" \
+  sh "$REPO_ROOT/install.sh" >/dev/null 2>&1
+env HOME="$H17C" XDG_DATA_HOME="$H17C/data" "$H17C/.local/bin/neoquest" uninstall >/dev/null 2>&1
+[ ! -e "$H17C/.local/bin/neoquest" ] || fail "Test 17c: uninstall did not remove launcher symlink"
+printf 'PASS Test 17: Duel helper optional install (unpinned, bad checksum fallback, valid file://, update, uninstall)\n'

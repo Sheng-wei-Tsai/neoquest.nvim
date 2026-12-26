@@ -254,6 +254,30 @@ if [ -f "$TOP_DIR/LICENSE" ]; then
   cp "$TOP_DIR/LICENSE" "$STAGE_DIR/LICENSE"
 fi
 
+# 3b. Optional Duel helper (neoquest-link): only downloaded when version and SHA-256 are pinned.
+#     A failure here must NEVER break the single-player install.
+DUEL_LINK_VERSION="${NEOQUEST_LINK_VERSION:-}"
+DUEL_LINK_SHA256="${NEOQUEST_LINK_SHA256:-}"
+DUEL_LINK_URL="${NEOQUEST_LINK_URL:-}"
+if [ -n "$DUEL_LINK_VERSION" ] && [ -n "$DUEL_LINK_SHA256" ] && [ -n "$DUEL_LINK_URL" ]; then
+  LINK_TMP="$TMP_ROOT/neoquest-link"
+  if download_file "$DUEL_LINK_URL" "$LINK_TMP"; then
+    LINK_ACTUAL_SHA=$(sha256_file "$LINK_TMP")
+    if [ "$LINK_ACTUAL_SHA" = "$DUEL_LINK_SHA256" ]; then
+      mkdir -p "$STAGE_DIR/bin"
+      cp "$LINK_TMP" "$STAGE_DIR/bin/neoquest-link"
+      chmod +x "$STAGE_DIR/bin/neoquest-link"
+      printf 'Installed Duel helper (neoquest-link %s).\n' "$DUEL_LINK_VERSION"
+    else
+      printf 'Warning: Duel helper SHA-256 mismatch; single-player installed without Duel.\n' >&2
+    fi
+  else
+    printf 'Warning: Duel helper download failed; single-player installed without Duel.\n' >&2
+  fi
+else
+  printf 'Note: Duel helper is not included in this release (single-player ready).\n'
+fi
+
 # 4. Use system Neovim >= 0.9, reuse pinned bundled Neovim, or download pinned v0.12.7
 SYS_NVIM=$(command -v nvim 2>/dev/null || true)
 VERIFY_NVIM=""
