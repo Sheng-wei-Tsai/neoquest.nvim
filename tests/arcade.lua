@@ -1960,6 +1960,48 @@ do
     'Item 2a: wrong move must show path from current cursor ("From here:"), got:\n' .. txt_wrong_move)
   arena.close()
 
+  -- Item 2a-2: a correct first step of a longer route is not a mistake, and must not teach a slower way
+  for _, id in ipairs({ '1.4', '1.5' }) do
+    arena.play(id, { seed = 101 })
+    local checked = false
+    for _ = 1, 8 do
+      local rep = arena.current_rep()
+      if #rep.solution >= 2 then
+        feed(rep.solution:sub(1, 1))
+        vim.wait(30, function() return false end, 10)
+        local txt = bg_text()
+        assert(txt:find('Next: Press ' .. rep.solution:sub(2, 2) .. ' (', 1, true),
+          id .. ': after a correct ' .. rep.solution:sub(1, 1) .. ' of ' .. rep.solution .. ' the coach must keep the route, got:\n' .. txt)
+        checked = true
+        break
+      end
+      feed(rep.solution)
+      vim.wait(30, function() return false end, 5)
+    end
+    assert(checked, id .. ': no multi-key rep found')
+    arena.close()
+  end
+
+  -- Item 3-2: a goal-only rep must not reveal the route after a move until ? is pressed
+  arena.play('1.4', { seed = 101 })
+  for _ = 1, 8 do
+    feed(arena.current_rep().solution)
+    vim.wait(30, function() return false end, 5)
+  end
+  do
+    local rep = arena.current_rep()
+    feed(rep.cursor[2] < rep.goal.cursor[2] and 'l' or 'h')
+    vim.wait(30, function() return false end, 10)
+    local txt = bg_text()
+    assert(txt:find('Goal:', 1, true) and not txt:find('From here:', 1, true) and not txt:find('Next:', 1, true),
+      'Item 3-2: goal-only rep leaked the route after one move:\n' .. txt)
+    feed('?')
+    vim.wait(30, function() return false end, 10)
+    txt = bg_text()
+    assert(txt:find('From here:', 1, true) or txt:find('Next:', 1, true), 'Item 3-2: ? must show the route from here:\n' .. txt)
+  end
+  arena.close()
+
   -- Item 2b: Wrong text (ix<Esc>) in 1.3 tells player to press u first
   arena.play('1.3', { seed = 101 })
   feed('ix<Esc>')

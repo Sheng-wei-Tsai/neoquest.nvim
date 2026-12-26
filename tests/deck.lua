@@ -342,5 +342,59 @@ if regen ~= raw then
   fail('regenerated deck.json is not byte-identical to committed deck.json')
 end
 
+-- The coach's motion model must agree with real Neovim from every cursor position,
+-- and following its advice from anywhere must reach the target.
+do
+  package.path = root .. '/lua/?.lua;' .. package.path
+  local drills = require('neoquest.arcade.drills')
+  local editbox = require('neoquest.arcade.editbox')
+  local compared, routes = 0, 0
+  local b = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_win_set_buf(0, b)
+  for _, id in ipairs({ '1.1', '1.2', '1.3', '1.4', '1.5', 'boss1' }) do
+    for n = 1, 10 do
+      for phase = 1, (id == 'boss1' and 3 or 1) do
+        local rep = drills.rep(id, n, 77, id == 'boss1' and phase or nil)
+        local lines = rep.lines
+        vim.api.nvim_buf_set_lines(b, 0, -1, false, lines)
+        for r = 1, #lines do
+          for c = 0, math.max(0, #lines[r] - 1) do
+            for key in ('hjklwbeWBE'):gmatch('.') do
+              vim.api.nvim_win_set_cursor(0, { r, c })
+              pcall(vim.cmd, 'normal! ' .. key)
+              local got = vim.api.nvim_win_get_cursor(0)
+              local mr, mc = editbox.motion(lines, r, c, c, key)
+              if mr and (mr ~= got[1] or mc ~= got[2]) then
+                fail(string.format('motion %s from %d,%d on %q: model %d,%d, Neovim %d,%d', key, r, c, lines[r], mr, mc, got[1], got[2]))
+              end
+              if not mr and lines[got[1]] and (got[1] ~= r) then
+                fail(string.format('motion %s from %d,%d: model says blocked, Neovim moved to %d,%d', key, r, c, got[1], got[2]))
+              end
+              compared = compared + 1
+            end
+            if (r + c) % 5 == 0 then
+              vim.api.nvim_win_set_cursor(0, { r, c })
+              local target = rep.goal.cursor or rep.mark
+              local hint = editbox.recovery_hint(rep, b, 0, 'n')
+              if hint then
+                for key, count in hint:gmatch('(%a) %((%d+)x%)') do
+                  if id == '1.4' and key == 'e' then fail('1.4 coach suggested e before it is taught') end
+                  vim.cmd('normal! ' .. key:rep(tonumber(count)))
+                end
+                local got = vim.api.nvim_win_get_cursor(0)
+                if got[1] ~= target[1] or got[2] ~= target[2] then
+                  fail(string.format('%s rep %d from %d,%d: "%s" ends at %d,%d, want %d,%d', id, n, r, c, hint, got[1], got[2], target[1], target[2]))
+                end
+                routes = routes + 1
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+  print(string.format('PASS Coach routes: %d motions match Neovim, %d routes reach the target', compared, routes))
+end
+
 print(string.format('OK: %d reps verified across %d lessons (%d lock entries), regeneration byte-identical',
   #deck, #LESSONS, lock_count))
