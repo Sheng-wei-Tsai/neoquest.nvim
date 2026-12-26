@@ -157,8 +157,12 @@ func Start(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid addr %q: %w", cfg.Addr, err)
 	}
-	if !cfg.LAN && !cfg.BehindTLSProxy && !IsLoopbackHost(host) {
-		return nil, errors.New("refusing to bind non-loopback address without TLS (use --lan or --behind-tls-proxy)")
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	if ip == nil {
+		return nil, fmt.Errorf("bind address %q must be a literal IP address", host)
+	}
+	if !cfg.LAN && !IsLoopbackIP(host) {
+		return nil, errors.New("refusing to serve plaintext on a non-loopback address (bind loopback or use --lan)")
 	}
 
 	rawLn, err := net.Listen("tcp", cfg.Addr)

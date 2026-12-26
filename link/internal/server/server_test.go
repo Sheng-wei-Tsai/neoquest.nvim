@@ -343,10 +343,28 @@ func TestLimitsAndRejectedJoinerFreesSeat(t *testing.T) {
 }
 
 func TestLANRequiresTLS13AndNonLoopbackRefusesPlaintext(t *testing.T) {
-	// Non-loopback bind without TLS and without --behind-tls-proxy MUST refuse to start.
+	// Non-loopback bind without TLS MUST refuse to start, even with BehindTLSProxy=true.
 	if _, err := server.Start(server.Config{Addr: "0.0.0.0:0"}); err == nil {
 		t.Fatalf("expected non-loopback plaintext bind to fail")
 	}
+	if _, err := server.Start(server.Config{Addr: "0.0.0.0:0", BehindTLSProxy: true}); err == nil {
+		t.Fatalf("expected non-loopback BehindTLSProxy bind to fail")
+	}
+	if _, err := server.Start(server.Config{Addr: "localhost:0"}); err == nil {
+		t.Fatalf("expected hostname localhost bind to fail (literal IP required)")
+	}
+	if _, err := server.Start(server.Config{Addr: "localhost:0", BehindTLSProxy: true}); err == nil {
+		t.Fatalf("expected hostname localhost BehindTLSProxy bind to fail")
+	}
+	if _, err := server.Start(server.Config{Addr: "localhost:0", LAN: true}); err == nil {
+		t.Fatalf("expected hostname localhost LAN bind to fail")
+	}
+	// Literal loopback IP with BehindTLSProxy=true is allowed (proxy on same machine).
+	srvProxy, err := server.Start(server.Config{Addr: "127.0.0.1:0", BehindTLSProxy: true})
+	if err != nil {
+		t.Fatalf("expected 127.0.0.1 BehindTLSProxy bind to succeed: %v", err)
+	}
+	_ = srvProxy.Shutdown(context.Background())
 
 	// --lan serves TLS 1.3 only and refuses TLS 1.2 and plain HTTP
 	srv, _, _ := startTestServer(t, server.Config{Addr: "127.0.0.1:0", LAN: true})
