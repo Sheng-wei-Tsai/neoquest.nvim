@@ -1,0 +1,93 @@
+package proto_test
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/neoquest/neoquest.nvim/link/internal/proto"
+)
+
+func TestParseClientMessageValidAndInvalid(t *testing.T) {
+	valid := []string{
+		`{"t":"hello","v":1,"name":"Ann","cleared":["1.1","1.2"]}`,
+		`{"t":"hello","v":1,"name":"Player_1-ok","cleared":["1.1","1.2","1.5"],"resume":"abcdefghijklmnopqrstuv"}`,
+		`{"t":"create","mode":"normal"}`,
+		`{"t":"create","mode":"hardcore"}`,
+		`{"t":"join","code":"xk7f2a"}`,
+		`{"t":"accept","yes":true}`,
+		`{"t":"ready"}`,
+		`{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":2}`,
+		`{"t":"miss","round":1,"idx":1,"rep":"1.1-01","keys":12}`,
+		`{"t":"cast","kind":"FOG"}`,
+		`{"t":"forfeit"}`,
+		`{"t":"rematch"}`,
+		`{"t":"leave"}`,
+	}
+	for _, s := range valid {
+		if _, err := proto.ParseClientMessage([]byte(s)); err != nil {
+			t.Errorf("valid message %s failed: %v", s, err)
+		}
+	}
+
+	invalid := []struct {
+		name string
+		msg  string
+	}{
+		{"malformed", `{not json`},
+		{"trailing", `{"t":"ready"}{"t":"ready"}`},
+		{"unknown_type", `{"t":"eval","code":"os.execute('id')"}`},
+		{"huge_number", `{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":999999999999999999999999999}`},
+		{"neg_keys", `{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":-1}`},
+		{"deep_nesting", strings.Repeat(`{"a":`, 20) + `1` + strings.Repeat(`}`, 20)},
+		{"oversized", `{"t":"hello","v":1,"name":"` + strings.Repeat("a", 5000) + `"}`},
+		{"bad_nick_ansi", `{"t":"hello","v":1,"name":"\u001b[2J"}`},
+		{"bad_nick_newline", `{"t":"hello","v":1,"name":"ann\nben"}`},
+		{"bad_nick_empty", `{"t":"hello","v":1,"name":""}`},
+		{"bad_nick_17", `{"t":"hello","v":1,"name":"12345678901234567"}`},
+		{"bad_nick_spaces", `{"t":"hello","v":1,"name":"   "}`},
+		{"bad_mode", `{"t":"create","mode":"turbo"}`},
+		{"bad_curse", `{"t":"cast","kind":"NUKE"}`},
+		{"unknown_field", `{"t":"ready","seat":1}`},
+	}
+	for _, tc := range invalid {
+		if _, err := proto.ParseClientMessage([]byte(tc.msg)); err == nil {
+			t.Errorf("invalid case %s (%s) unexpectedly parsed", tc.name, tc.msg)
+		}
+	}
+}
+
+func TestInviteFormatAndParse(t *testing.T) {
+	pin := strings.Repeat("A", 43)
+	inv := proto.FormatInvite("192.168.1.10:8787", pin, "XK7F2A")
+	got, err := proto.ParseInvite(inv)
+	if err != nil {
+		t.Fatalf("ParseInvite err: %v", err)
+	}
+	if got.HostPort != "192.168.1.10:8787" || got.Pin != pin || got.Code != "XK7F2A" {
+		t.Fatalf("unexpected invite: %+v", got)
+	}
+	// Shortened pin must be rejected
+	if _, err := proto.ParseInvite("nq1.192.168.1.10:8787.shortpin.XK7F2A"); err == nil {
+		t.Fatalf("expected shortened pin to be rejected")
+	}
+}
+
+func FuzzParseClientMessage(f *testing.F) {
+	f.Add([]byte(`{"t":"hello","v":1,"name":"Ann","cleared":["1.1","1.2"]}`))
+	f.Add([]byte(`{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":2}`))
+	f.Add([]byte(`{"t":"cast","kind":"LOCK"}`))
+	f.Add([]byte(`{{{{{{{{{{`))
+	f.Add([]byte(`{"t":"hello","v":1e308}`))
+	f.Fuzz(func(t *testing.T, data []byte) {
+		msg, err := proto.ParseClientMessage(data)
+		if err != nil {
+			return
+		}
+		if msg.Type == "" {
+			t.Fatalf("parsed empty type")
+		}
+		if msg.Type == "hello" && !proto.ValidNickname(msg.Name) {
+			t.Fatalf("accepted invalid nickname %q", msg.Name)
+		}
+	})
+}
