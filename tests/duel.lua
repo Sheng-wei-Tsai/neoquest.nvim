@@ -529,5 +529,52 @@ assert_eq(duel.debug_state().screen, 'error', 'corrupt deck shows error screen')
 duel.close()
 print('PASS Test 5 (Item 2): missing/corrupt deck handled cleanly without stack trace')
 
+-- =========================================================================
+-- Test 6 (Items 5, 7, 8): 80x24 zero truncation, lobby record refresh on `l`, no bottom-right border gap
+-- =========================================================================
+vim.o.columns = 80
+vim.o.lines = 24
+reset_fake()
+duel.open({ url = '', nick = 'SixteenCharName1', prompt_nick = false, no_standalone_quit = true })
+assert_eq(duel.debug_state().clipped_count, 0, 'lobby with no server has 0 clipped lines at 80x24')
+-- Check bottom border is unbroken across all 80 cols (no ui_win gap on bottom row)
+local ui_cfg = duel.debug_ui_win_config()
+assert_true(ui_cfg == nil or ui_cfg.row < 22, 'ui_win does not overlap bottom border row')
+duel.close()
+
+-- Play a match, return to lobby with `l`, and verify lobby record refreshed!
+reset_fake()
+duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'SixteenCharName1', prompt_nick = false, no_standalone_quit = true })
+local rec_before = (store.load().duel and store.load().duel.wins) or 0
+feed('1')
+wait_for(function()
+  for _, m in ipairs(client_sent_lines()) do if m.t == 'hello' then return true end end
+  return false
+end, 2000, 'hello for item 5/7 test')
+server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'SixteenCharName1', 'OpponentSixteen2' }, mode = 'hardcore', lessons = { '1.1', '1.2', '1.3', '1.4', '1.5' } })
+wait_for(function() return duel.debug_state().screen == 'room' end, 2000, 'room 80x24')
+assert_eq(duel.debug_state().clipped_count, 0, 'room screen has 0 clipped lines at 80x24')
+
+server_push({ t = 'countdown', round = 1, ms = 3000 })
+wait_for(function() return duel.debug_state().screen == 'countdown' end, 2000, 'countdown 80x24')
+assert_eq(duel.debug_state().clipped_count, 0, 'countdown screen has 0 clipped lines at 80x24')
+
+server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', par = 1 })
+server_push({ t = 'state', seq = 1, round = 1, you = { hp = 72, energy = 100, combo = 6, shields = 3, round_wins = 1 }, foe = { hp = 41, energy = 80, combo = 3, shields = 2, round_wins = 1 }, incoming = { { damage = 12, in_ms = 1100 } }, sudden_ms = 42000 })
+wait_for(function() return duel.debug_state().screen == 'match' end, 2000, 'match 80x24')
+assert_eq(duel.debug_state().clipped_count, 0, 'match screen has 0 clipped lines at 80x24')
+assert_true(duel.debug_ui_win_config() == nil, 'ui_win closed during match')
+
+server_push({ t = 'match_end', result = 'win', reason = 'ko', match_id = 'refresh_lobby_1', stats = { your_damage = 120, foe_damage = 80, your_crits = 12, foe_crits = 8, your_keys = 30, foe_keys = 40, best_combo = 8, your_wins = 2, foe_wins = 1, rounds = 3 } })
+wait_for(function() return duel.debug_state().screen == 'result' end, 2000, 'result 80x24')
+assert_eq(duel.debug_state().clipped_count, 0, 'result screen has 0 clipped lines at 80x24')
+
+feed('l')
+wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'returned to lobby with l')
+assert_true(bg_text():find(string.format('%dW -', rec_before + 1), 1, true) ~= nil, 'lobby refreshed updated win record')
+duel.close()
+print('PASS Test 6 (Items 5, 7, 8): 80x24 zero clipping, lobby record refresh, no bottom-right border gap')
+
 fn.delete(tmpdir, 'rf')
 print('ALL DUEL HEADLESS TESTS PASSED')
