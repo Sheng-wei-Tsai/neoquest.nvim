@@ -327,7 +327,7 @@ do
   local st7c, ok7c = store.flush_pending()
   assert(ok7b and ok7c and st7b.xp == 150 and st7c.xp == 150, 'F7: subsequent flushes must add zero')
 
-  -- Load performance: 10,000 rounds MUST load in < 100 ms
+  -- Load performance: 10,000 rounds MUST load in < 100 ms of CPU time (a busy machine must not fail this)
   reset_save(store)
   local big_lines = {}
   for i = 1, 10000 do
@@ -337,9 +337,9 @@ do
     )
   end
   write_bytes(store.path(), table.concat(big_lines, '\n') .. '\n')
-  local pt0 = uv.hrtime()
+  local pt0 = os.clock()
   local st10k, err10k = store.load()
-  local load10k_ms = (uv.hrtime() - pt0) / 1e6
+  local load10k_ms = (os.clock() - pt0) * 1000
   assert(err10k == nil, '10k load err: ' .. tostring(err10k))
   assert(st10k.lessons['1.1'].clears == 10000 and #st10k.lessons['1.1'].rounds == 50,
     '10k load mismatch: clears=' .. tostring(st10k.lessons['1.1'].clears))
@@ -997,6 +997,13 @@ do
     settle()
     assert(screen():find('changed by mistake. Press u to undo.', 1, true), 'x in a movement rep must be explained')
     feed('Q')
+    for keys, msg in pairs({ Gdd = 'A line was deleted by mistake.', ['o<Esc>'] = 'A line was added by mistake.' }) do
+      arena.play('1.1', { seed = 42 })
+      feed(keys)
+      settle()
+      assert(screen():find(msg, 1, true), keys .. ' must say: ' .. msg)
+      feed('Q')
+    end
   end
 
   -- 4c) Playtest: a weak-spot drill trains the skill but never touches the lesson's records

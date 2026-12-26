@@ -261,6 +261,7 @@ UOUT=$(env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
 printf '%s\n' "$UOUT" | grep -q "$H1/data/neoquest" || fail "Test 9: uninstall did not print program folder"
 printf '%s\n' "$UOUT" | grep -q 'rm -rf' || fail "Test 9: uninstall did not print exact rm -rf command"
 printf '%s\n' "$UOUT" | grep -q 'neoquest_arcade.jsonl' || fail "Test 9: uninstall did not print saves path"
+printf '%s\n' "$UOUT" | grep -q 'nvim/neoquest/progress.json' || fail "Test 9: uninstall printed the wrong RPG save path"
 
 # Reinstalling after uninstall with existing releases/foreign files MUST succeed!
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
@@ -551,3 +552,33 @@ ERR14=$(env -i HOME="$H2" XDG_DATA_HOME="$H2/data" PATH="$NO_NVIM_BIN" \
 printf '%s\n' "$ERR14" | grep -q 'curl -fsSL https://raw.githubusercontent.com/' \
   || fail "Test 14d (Finding 6): missing-nvim error did not include installer command: $ERR14"
 printf 'PASS Test 14 (Finding 6): bundled nvim link preserved across system-nvim update + reinstall command shown\n'
+
+# -------------------------------------------------------------------------
+# Test 15: a script cut off mid-download runs nothing and fails
+# -------------------------------------------------------------------------
+H15="$TEST_ROOT/home15"
+mkdir -p "$H15"
+SIZE15=$(wc -c < "$REPO_ROOT/install.sh")
+for PCT in 25 50 75 99; do
+  head -c $((SIZE15 * PCT / 100)) "$REPO_ROOT/install.sh" > "$TEST_ROOT/cut.sh"
+  if env HOME="$H15" XDG_DATA_HOME="$H15/data" NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+    sh "$TEST_ROOT/cut.sh" >/dev/null 2>&1; then
+    fail "Test 15: installer cut at $PCT% reported success"
+  fi
+  [ -z "$(ls -A "$H15")" ] || fail "Test 15: installer cut at $PCT% left files behind"
+done
+printf 'PASS Test 15: truncated installer runs nothing and fails\n'
+
+# -------------------------------------------------------------------------
+# Test 16: launcher disables the slow-terminal query that blocks Neovim 0.13 startup
+# -------------------------------------------------------------------------
+SHIM16="$TEST_ROOT/shim16"
+mkdir -p "$SHIM16"
+cat > "$SHIM16/nvim" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then echo "NVIM v0.13.0"; else echo "NOTTYFAST=${NVIM_NOTTYFAST:-unset}"; fi
+EOF
+chmod +x "$SHIM16/nvim"
+OUT16=$(env -u NVIM_NOTTYFAST PATH="$SHIM16:$PATH" "$REPO_ROOT/scripts/neoquest")
+[ "$OUT16" = "NOTTYFAST=1" ] || fail "Test 16: launcher did not set NVIM_NOTTYFAST: $OUT16"
+printf 'PASS Test 16: launcher avoids the E1568 startup prompt\n'
