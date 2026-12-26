@@ -1913,3 +1913,138 @@ do
   reset_save(store)
   print('PASS Task 6: dashboard (fresh, 24% ring, 80x24/100x30/200x50/79x23, corrupt warning, Continue targets, :NeoQuest arcade)')
 end
+
+-- =========================================================================
+-- Beta Part 1 Items 2 & 3: Recovery coach & Solved alone / with help
+-- =========================================================================
+do
+  local api = vim.api
+  local arena = require('neoquest.arcade.arena')
+  local home = require('neoquest.arcade.home')
+  local store = require('neoquest.arcade.store')
+  local editbox = require('neoquest.arcade.editbox')
+
+  local function feed(keys)
+    local tc = api.nvim_replace_termcodes(keys, true, false, true)
+    api.nvim_feedkeys(tc, 'mx', false)
+  end
+
+  local function bg_text()
+    for _, w in ipairs(api.nvim_list_wins()) do
+      local cfg = api.nvim_win_get_config(w)
+      if cfg.relative == 'editor' and cfg.focusable == false then
+        local b = api.nvim_win_get_buf(w)
+        return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+      end
+    end
+    return ''
+  end
+
+  local function home_text()
+    local b = api.nvim_get_current_buf()
+    return table.concat(api.nvim_buf_get_lines(b, 0, -1, false), '\n')
+  end
+
+  vim.o.columns, vim.o.lines = 100, 30
+  reset_save(store)
+
+  -- Item 2a: Wrong move in 1.2 shows path from current cursor position
+  arena.play('1.2', { seed = 101 })
+  local rep1 = arena.current_rep()
+  -- Move in opposite horizontal direction (if target is right 'l', press 'h'; else 'l')
+  local wrong_k = (rep1.goal.cursor[2] > rep1.cursor[2]) and 'h' or 'l'
+  feed(wrong_k)
+  vim.wait(40, function() return false end, 10)
+  local txt_wrong_move = bg_text()
+  assert(txt_wrong_move:find('From here:', 1, true),
+    'Item 2a: wrong move must show path from current cursor ("From here:"), got:\n' .. txt_wrong_move)
+  arena.close()
+
+  -- Item 2b: Wrong text (ix<Esc>) in 1.3 tells player to press u first
+  arena.play('1.3', { seed = 101 })
+  feed('ix<Esc>')
+  vim.wait(40, function() return false end, 10)
+  local txt_wrong_edit = bg_text()
+  assert(txt_wrong_edit:find('u to undo', 1, true),
+    'Item 2b: wrong text ix<Esc> must tell player to press u to undo first, got:\n' .. txt_wrong_edit)
+  -- Stray edit message still works (delete a line)
+  feed('udd')
+  vim.wait(40, function() return false end, 10)
+  local txt_stray = bg_text()
+  assert(txt_stray:find('A line was deleted', 1, true),
+    'Item 2c: stray edit message must be preserved, got:\n' .. txt_stray)
+  arena.close()
+
+  -- Item 3: Goal-only on last 2 reps, ? marks "with help" without punishing, shown on result & dashboard
+  reset_save(store)
+  arena.play('1.1', { seed = 202 })
+  for i = 1, 10 do
+    local rep = arena.current_rep()
+    if i == 3 then
+      -- Ask for help on rep 3; must not punish crit or XP
+      feed('?')
+      vim.wait(20, function() return false end, 5)
+    end
+    if i >= 9 then
+      -- Last two reps must show only the goal at first (no "Press j" / "Press k")
+      local t_goal = bg_text()
+      assert(t_goal:find('Goal:', 1, true) and not t_goal:find('Coach: Press ', 1, true),
+        'Item 3: rep ' .. i .. ' must show only goal at first, got:\n' .. t_goal)
+      if i == 10 then
+        -- '?' still works on goal-only reps
+        feed('?')
+        vim.wait(20, function() return false end, 5)
+        local t_hint = bg_text()
+        assert(t_hint:find('Solution:', 1, true), 'Item 3: ? must still reveal solution on rep 10')
+      end
+    end
+    feed(rep.solution)
+    vim.wait(30, function() return false end, 5)
+  end
+  local ds = arena.debug_state()
+  assert(ds.showing_result == true, 'Item 3: should be on result screen')
+  assert(ds.crits == 10, 'Item 3: asking for ? must not punish crits (got ' .. tostring(ds.crits) .. ')')
+  local res_txt = bg_text()
+  assert(res_txt:find('Alone', 1, true) and res_txt:find('8', 1, true) and res_txt:find('With help', 1, true) and res_txt:find('2', 1, true),
+    'Item 3: result screen must show alone (8) and with help (2), got:\n' .. res_txt)
+  feed('q')
+
+  -- Verify saved counts in store & shown on dashboard
+  local st = store.load()
+  assert(st.lessons['1.1'].alone == 8 and st.lessons['1.1'].helped == 2,
+    string.format('Item 3: store must record alone=8, helped=2, got alone=%s helped=%s',
+      tostring(st.lessons['1.1'].alone), tostring(st.lessons['1.1'].helped)))
+  home.open({ instant = true })
+  local htxt = home_text()
+  assert(htxt:find('Alone', 1, true) and htxt:find('8', 1, true) and htxt:find('Help', 1, true) and htxt:find('2', 1, true),
+    'Item 3: dashboard must show alone and help counts, got:\n' .. htxt)
+  feed('q')
+
+  -- Item 3: Boss Phase 3 shows only the goal at first, ? still works
+  arena.play('boss1', { seed = 303 })
+  local safety = 0
+  while arena.debug_state().phase < 3 and safety < 30 do
+    safety = safety + 1
+    local rep = arena.current_rep()
+    feed(rep.solution)
+    vim.wait(20, function() return false end, 5)
+  end
+  assert(arena.debug_state().phase == 3, 'Item 3: should reach Boss Phase 3')
+  local p3_txt = bg_text()
+  assert(p3_txt:find('Goal:', 1, true) and not p3_txt:find('Coach: P3:', 1, true),
+    'Item 3: Boss Phase 3 must show only goal at first, got:\n' .. p3_txt)
+  feed('?')
+  vim.wait(20, function() return false end, 5)
+  assert(bg_text():find('Solution:', 1, true), 'Item 3: ? must work in Boss Phase 3')
+  arena.close()
+
+  -- Item 3: Old save (without alone/helped) loads unchanged
+  reset_save(store)
+  write_bytes(store.path(), '{"v":1,"id":"old-1","type":"round","lesson":"1.1","ms":15000,"keys":20,"crits":5,"kills":2,"day":"2026-02-01"}\n')
+  local old_st, old_err, old_meta = store.load()
+  assert(old_err == nil and (old_meta.bad_lines or 0) == 0, 'Item 3: old save must load cleanly')
+  assert(old_st.lessons['1.1'].clears == 1 and (old_st.lessons['1.1'].alone or 0) == 0, 'Item 3: old save clears unchanged')
+
+  reset_save(store)
+  print('PASS Beta Part 1 Items 2 & 3: recovery coach + alone/with-help + goal-only + save compat')
+end

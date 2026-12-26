@@ -72,6 +72,87 @@ function M.stray_change(rep, buf)
   return nil
 end
 
+local function format_cursor_steps(lines, cr, cc, tr, tc)
+  local parts = {}
+  local dr = tr - cr
+  if dr > 0 then
+    parts[#parts + 1] = string.format('j (%dx)', dr)
+  elseif dr < 0 then
+    parts[#parts + 1] = string.format('k (%dx)', -dr)
+  end
+  local target_line = lines[tr] or ''
+  local col_after_v = (dr ~= 0) and math.min(cc, math.max(0, #target_line - 1)) or cc
+  local dc = tc - col_after_v
+  if dc > 0 then
+    parts[#parts + 1] = string.format('l (%dx)', dc)
+  elseif dc < 0 then
+    parts[#parts + 1] = string.format('h (%dx)', -dc)
+  end
+  return table.concat(parts, ', ')
+end
+
+-- Returns recovery guidance when the player made a wrong move or typed wrong text
+-- on the target line. Returns nil when on track or at the starting state.
+function M.recovery_hint(rep, buf, win, mode_kind)
+  if not rep or not buf or not api.nvim_buf_is_valid(buf) or not win or not api.nvim_win_is_valid(win) then
+    return nil
+  end
+  local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+
+  if rep.goal and rep.goal.lines then
+    local target_row = (rep.mark and rep.mark[1]) or 1
+    local orig_line = rep.lines[target_row] or ''
+    local goal_line = rep.goal.lines[target_row] or ''
+    local cur_line = lines[target_row] or ''
+    if cur_line ~= orig_line and cur_line ~= goal_line then
+      if mode_kind == 'i' and rep.mark then
+        local ins_col = rep.mark[2]
+        local prefix = orig_line:sub(1, ins_col)
+        local suffix = orig_line:sub(ins_col + 1)
+        local ins_text = goal_line:sub(ins_col + 1, #goal_line - #suffix)
+        if cur_line:sub(1, #prefix) == prefix
+          and (#suffix == 0 or cur_line:sub(-#suffix) == suffix)
+          and #cur_line >= (#prefix + #suffix) then
+          local typed = cur_line:sub(#prefix + 1, #cur_line - #suffix)
+          if #typed > 0 and ins_text:sub(1, #typed) == typed then
+            return nil
+          end
+        end
+      end
+      if mode_kind == 'i' then
+        return string.format('Wrong text on line %d. Press <Esc>, then u to undo first.', target_row)
+      end
+      return string.format('Wrong text on line %d. Press u to undo first.', target_row)
+    end
+    if cur_line == orig_line and mode_kind == 'n' and rep.mark then
+      local cur = api.nvim_win_get_cursor(win)
+      local cr, cc = cur[1], cur[2]
+      local tr, tc = rep.mark[1], rep.mark[2]
+      if (cr ~= rep.cursor[1] or cc ~= rep.cursor[2]) and (cr ~= tr or cc ~= tc) then
+        local steps = format_cursor_steps(lines, cr, cc, tr, tc)
+        if steps ~= '' then
+          return string.format('From here: Press %s to reach the edit spot.', steps)
+        end
+      end
+    end
+    return nil
+  end
+
+  if rep.goal and rep.goal.cursor and mode_kind == 'n' then
+    local cur = api.nvim_win_get_cursor(win)
+    local cr, cc = cur[1], cur[2]
+    local tr, tc = rep.goal.cursor[1], rep.goal.cursor[2]
+    if (cr ~= rep.cursor[1] or cc ~= rep.cursor[2]) and (cr ~= tr or cc ~= tc) then
+      local steps = format_cursor_steps(lines, cr, cc, tr, tc)
+      if steps ~= '' then
+        return string.format('From here: Press %s to reach the target.', steps)
+      end
+    end
+  end
+
+  return nil
+end
+
 function M.is_countable_key(raw_key, mode, extra_ignored)
   if type(raw_key) ~= 'string' or #raw_key == 0 then return false end
   -- Ignore Neovim internal/special key codes (3-byte 0x80 ... sequences like mouse/arrows/K_IGNORE)

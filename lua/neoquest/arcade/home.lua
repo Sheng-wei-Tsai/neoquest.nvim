@@ -164,6 +164,8 @@ local function compute_metrics(st, lesson_idx)
     keys_pct = keys_pct,
     avg_s = avg_s,
     avg_k = avg_k,
+    alone = rec and (rec.alone or 0) or 0,
+    helped = rec and (rec.helped or 0) or 0,
     time_series = time_series,
     key_series = key_series,
   }
@@ -505,7 +507,13 @@ local function render(s)
       push_line(row_str, 'NeoQuestHomeItem', row_spans)
     end
 
-    push_rule(ml, mr, 'HISTORY (last 20)')
+    local hist_label = 'HISTORY (last 20)'
+    if (metrics.alone or 0) > 0 or (metrics.helped or 0) > 0 then
+      hist_label = compact
+        and string.format('HISTORY · Alone %d · Help %d', metrics.alone, metrics.helped)
+        or  string.format('HISTORY (last 20) · Alone: %d · Help: %d', metrics.alone, metrics.helped)
+    end
+    push_rule(ml, mr, hist_label)
 
     -- Two bold green interpolated charts with baseline and min/max labels
     local chart_gap = '   '
