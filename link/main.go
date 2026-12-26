@@ -9,6 +9,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/neoquest/neoquest.nvim/link/internal/client"
+	"github.com/neoquest/neoquest.nvim/link/internal/duel"
 	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
@@ -27,6 +29,10 @@ func main() {
 	switch sub {
 	case "serve":
 		err = runServe(args)
+	case "connect":
+		err = runConnect(args)
+	case "bot":
+		err = runBot(args)
 	case "version":
 		fmt.Printf("neoquest-link %s (proto v%d)\n", buildVersion, proto.Version)
 	default:
@@ -99,4 +105,44 @@ func runServe(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return srv.Shutdown(ctx)
+}
+
+func runConnect(args []string) error {
+	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return client.RunBridge(ctx, os.Stdin, os.Stdout, os.Stderr, client.BridgeOptions{})
+}
+
+func runBot(args []string) error {
+	fs := flag.NewFlagSet("bot", flag.ContinueOnError)
+	skill := fs.Int("skill", 3, "bot skill level 1..5")
+	mode := fs.String("mode", "normal", "match mode: normal or hardcore")
+	name := fs.String("name", "", "bot nickname")
+	host := fs.Bool("host", false, "create a room instead of joining")
+	code := fs.String("code", "", "room code to join (optional if invite supplies code)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	m := duel.ModeNormal
+	if *mode == "hardcore" {
+		m = duel.ModeHardcore
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	res, err := client.RunBotFromStdin(ctx, os.Stdin, client.BotConfig{
+		Skill: *skill,
+		Mode:  m,
+		Name:  *name,
+		Host:  *host,
+		Code:  *code,
+	})
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "bot finished: result=%s reason=%s duration=%s\n", res.Result, res.Reason, res.Duration.Round(time.Millisecond))
+	return nil
 }
