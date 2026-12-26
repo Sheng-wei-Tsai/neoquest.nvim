@@ -50,6 +50,7 @@ type ClientMessage struct {
 	Rep     string
 	Keys    int
 	Kind    deck.Curse
+	Seq     int
 }
 
 // ServerMessage is an outbound message from the server to a client.
@@ -413,10 +414,17 @@ func ParseClientMessage(data []byte) (ClientMessage, error) {
 
 	case "cast":
 		var raw struct {
-			T    string `json:"t"`
-			Kind string `json:"kind"`
+			T    string      `json:"t"`
+			Kind string      `json:"kind"`
+			Seq  json.Number `json:"seq"`
 		}
-		if err := decodeStrict(data, &raw); err != nil {
+		dec := json.NewDecoder(bytes.NewReader(data))
+		dec.UseNumber()
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&raw); err != nil {
+			return ClientMessage{}, err
+		}
+		if err := ensureEOF(dec); err != nil {
 			return ClientMessage{}, err
 		}
 		var c deck.Curse
@@ -430,7 +438,11 @@ func ParseClientMessage(data []byte) (ClientMessage, error) {
 		default:
 			return ClientMessage{}, errors.New("invalid cast kind")
 		}
-		return ClientMessage{Type: "cast", Kind: c}, nil
+		seq, err := parseBoundedInt(raw.Seq, 1, 1000000)
+		if err != nil {
+			return ClientMessage{}, errors.New("invalid cast seq")
+		}
+		return ClientMessage{Type: "cast", Kind: c, Seq: seq}, nil
 
 	default:
 		return ClientMessage{}, errors.New("unknown message type")

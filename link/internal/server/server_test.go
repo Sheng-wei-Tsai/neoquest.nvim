@@ -502,3 +502,317 @@ func TestHostileMessagesExpiredRoomAndSeatIsolation(t *testing.T) {
 	}
 }
 
+func TestStateBroadcastCappedAt10PerSecondPlusResult(t *testing.T) {
+	_, wsURL, _ := startTestServer(t, server.Config{
+		Countdown:    20 * time.Millisecond,
+		TickInterval: 100 * time.Millisecond,
+	})
+	p0 := dialWS(t, wsURL, nil)
+	defer p0.close()
+	p1 := dialWS(t, wsURL, nil)
+	defer p1.close()
+
+	p0.send(map[string]any{"t": "hello", "v": 1, "name": "Fast0", "cleared": []string{"1.1", "1.2"}})
+	_ = p0.recvUntil("welcome")
+	p0.send(map[string]any{"t": "create", "mode": "normal"})
+	code := p0.recvUntil("room").Code
+
+	p1.send(map[string]any{"t": "hello", "v": 1, "name": "Fast1", "cleared": []string{"1.1", "1.2"}})
+	_ = p1.recvUntil("welcome")
+	p1.send(map[string]any{"t": "join", "code": code})
+	_ = p0.recvUntil("peer")
+	p0.send(map[string]any{"t": "accept", "yes": true})
+	_ = p0.recvUntil("room")
+	_ = p1.recvUntil("room")
+	p0.send(map[string]any{"t": "ready"})
+	p1.send(map[string]any{"t": "ready"})
+	_ = p0.recvUntil("countdown")
+	_ = p1.recvUntil("countdown")
+
+	// Drain initial two deals and initial state
+	d1 := p0.recvUntil("deal")
+	d2 := p0.recvUntil("deal")
+	_ = p0.recvUntil("state")
+
+	// Wait 300ms so keys*10ms passes, then send 4 rapid misses/solves inside <20ms
+	time.Sleep(300 * time.Millisecond)
+	p0.send(map[string]any{"t": "miss", "round": d1.Round, "idx": d1.Idx, "rep": d1.Rep, "keys": 10})
+	p0.send(map[string]any{"t": "miss", "round": d1.Round, "idx": d1.Idx, "rep": d1.Rep, "keys": 10})
+	p0.send(map[string]any{"t": "miss", "round": d1.Round, "idx": d1.Idx, "rep": d1.Rep, "keys": 10})
+	p0.send(map[string]any{"t": "solve", "round": d1.Round, "idx": d1.Idx, "rep": d1.Rep, "keys": d1.Par})
+	p0.send(map[string]any{"t": "solve", "round": d2.Round, "idx": d2.Idx, "rep": d2.Rep, "keys": d2.Par})
+
+	// Count how many state messages arrive over 250ms; at <=10/s, should be <= 4 (definitely < 5 burst states).
+	stateCount := 0
+	deadline := time.Now().Add(250 * time.Millisecond)
+	for time.Now().Before(deadline) {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		_, b, err := p0.conn.Read(ctx)
+		cancel()
+		if err != nil {
+			continue
+		}
+		var peek struct {
+			Type string `json:"t"`
+		}
+		if json.Unmarshal(b, &peek) == nil && peek.Type == "state" {
+			stateCount++
+		}
+	}
+	if stateCount > 4 {
+		t.Fatalf("expected <= 4 state broadcasts in 250ms (<=10/s), got %d", stateCount)
+	}
+}
+
+func TestMessageRateLimitAndSlowClientAndPrivateBindAndCastReplay(t *testing.T) {
+	// 1. Message rate limit
+	t.Run("message_rate_limit", func(t *testing.T) {
+		_, wsURL, _ := startTestServer(t, server.Config{MaxMsgsPerSec: 5})
+		c := dialWS(t, wsURL, nil)
+		defer c.close()
+		c.send(map[string]any{"t": "hello", "v": 1, "name": "Spam", "cleared": []string{"1.1", "1.2"}})
+		_ = c.recvUntil("welcome")
+		gotLimit := false
+		for i := 0; i < 10; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			err := c.conn.Write(ctx, websocket.MessageText, []byte(`{"t":"ready"}`))
+			cancel()
+			if err != nil {
+				break
+			}
+		}
+		for i := 0; i < 15; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_, b, err := c.conn.Read(ctx)
+			cancel()
+			if err != nil {
+				break
+			}
+			var m proto.ServerMessage
+			if json.Unmarshal(b, &m) == nil && m.Type == "error" && m.Code == "rate_limit" {
+				gotLimit = true
+				break
+			}
+		}
+		if !gotLimit {
+			t.Fatalf("expected rate_limit error when exceeding MaxMsgsPerSec")
+		}
+	})
+
+	// 2. Slow/unresponsive client disconnected without delaying other player
+	t.Run("slow_client_removed_without_delay", func(t *testing.T) {
+		_, wsURL, _ := startTestServer(t, server.Config{
+			Countdown:       20 * time.Millisecond,
+			TickInterval:    20 * time.Millisecond,
+			WriteTimeout:    150 * time.Millisecond,
+			ReadIdleTimeout: 350 * time.Millisecond,
+		})
+		p0 := dialWS(t, wsURL, nil)
+		defer p0.close()
+		p1 := dialWS(t, wsURL, nil)
+		defer p1.close()
+
+		p0.send(map[string]any{"t": "hello", "v": 1, "name": "Active", "cleared": []string{"1.1", "1.2"}})
+		_ = p0.recvUntil("welcome")
+		p0.send(map[string]any{"t": "create", "mode": "normal"})
+		code := p0.recvUntil("room").Code
+
+		p1.send(map[string]any{"t": "hello", "v": 1, "name": "Slow", "cleared": []string{"1.1", "1.2"}})
+		_ = p1.recvUntil("welcome")
+		p1.send(map[string]any{"t": "join", "code": code})
+		_ = p0.recvUntil("peer")
+		p0.send(map[string]any{"t": "accept", "yes": true})
+		_ = p0.recvUntil("room")
+		_ = p1.recvUntil("room")
+		p0.send(map[string]any{"t": "ready"})
+		p1.send(map[string]any{"t": "ready"})
+		_ = p0.recvUntil("countdown")
+		d1 := p0.recvUntil("deal")
+		_ = p0.recvUntil("deal")
+
+		// P1 stops reading and writing completely.
+		// P0 solves a rep and verifies it gets its next deal promptly (< 200ms),
+		// then receives peer{status:"disconnected"} once P1 is evicted.
+		time.Sleep(60 * time.Millisecond)
+		tSolve := time.Now()
+		p0.send(map[string]any{"t": "solve", "round": d1.Round, "idx": d1.Idx, "rep": d1.Rep, "keys": d1.Par})
+		_ = p0.recvUntil("deal")
+		if dur := time.Since(tSolve); dur > 250*time.Millisecond {
+			t.Fatalf("active player P0 was delayed by slow peer: %v", dur)
+		}
+
+		peerMsg := p0.recvUntil("peer")
+		if peerMsg.Status != "disconnected" {
+			t.Fatalf("expected slow client P1 disconnected notification, got %+v", peerMsg)
+		}
+	})
+
+	// 3. Real bind to this machine's private address with --lan TLS 1.3
+	t.Run("lan_real_private_address_bind", func(t *testing.T) {
+		privIP, err := server.DetectPrivateIP()
+		if err != nil {
+			t.Skipf("no private IPv4 interface available: %v", err)
+		}
+		srv, err := server.Start(server.Config{
+			Addr: privIP + ":0",
+			LAN:  true,
+		})
+		if err != nil {
+			t.Fatalf("failed to bind --lan on private IP %s: %v", privIP, err)
+		}
+		defer srv.Shutdown(context.Background())
+
+		inv, err := proto.ParseInvite(srv.LANInvite())
+		if err != nil {
+			t.Fatalf("invalid LAN invite %q: %v", srv.LANInvite(), err)
+		}
+		// Dial TLS 1.3 with verified SPKI pin to the real private IP
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS13,
+				MaxVersion:         tls.VersionTLS13,
+				InsecureSkipVerify: true, // pinned path
+				VerifyConnection: func(cs tls.ConnectionState) error {
+					if len(cs.PeerCertificates) == 0 || proto.CertPin(cs.PeerCertificates[0]) != inv.Pin {
+						return http.ErrNotSupported
+					}
+					return nil
+				},
+			},
+		}
+		c, _, err := websocket.Dial(ctx, "wss://"+inv.HostPort+"/v1/duel", &websocket.DialOptions{
+			HTTPClient:      &http.Client{Transport: tr},
+			CompressionMode: websocket.CompressionDisabled,
+		})
+		if err != nil {
+			t.Fatalf("pinned dial to private IP %s failed: %v", inv.HostPort, err)
+		}
+		defer c.CloseNow()
+		_ = c.Write(ctx, websocket.MessageText, []byte(`{"t":"hello","v":1,"name":"LanUser","cleared":["1.1","1.2"]}`))
+		_, b, err := c.Read(ctx)
+		if err != nil || !strings.Contains(string(b), `"welcome"`) {
+			t.Fatalf("expected welcome on private IP --lan server, got %q err=%v", string(b), err)
+		}
+	})
+
+	// 4. Repeated cast after energy recharges MUST be rejected by increasing cast seq
+	t.Run("repeated_cast_after_recharge_rejected", func(t *testing.T) {
+		_, wsURL, _ := startTestServer(t, server.Config{
+			Countdown:    20 * time.Millisecond,
+			TickInterval: 20 * time.Millisecond,
+		})
+		p0 := dialWS(t, wsURL, nil)
+		defer p0.close()
+		p1 := dialWS(t, wsURL, nil)
+		defer p1.close()
+
+		p0.send(map[string]any{"t": "hello", "v": 1, "name": "Caster", "cleared": []string{"1.1", "1.2", "1.4"}})
+		_ = p0.recvUntil("welcome")
+		p0.send(map[string]any{"t": "create", "mode": "normal"})
+		code := p0.recvUntil("room").Code
+
+		p1.send(map[string]any{"t": "hello", "v": 1, "name": "Target", "cleared": []string{"1.1", "1.2", "1.4"}})
+		_ = p1.recvUntil("welcome")
+		p1.send(map[string]any{"t": "join", "code": code})
+		_ = p0.recvUntil("peer")
+		p0.send(map[string]any{"t": "accept", "yes": true})
+		_ = p0.recvUntil("room")
+		_ = p1.recvUntil("room")
+		p0.send(map[string]any{"t": "ready"})
+		p1.send(map[string]any{"t": "ready"})
+		_ = p0.recvUntil("countdown")
+		_ = p1.recvUntil("countdown")
+
+		// Collect deals for P0
+		deals := []proto.ServerMessage{p0.recvUntil("deal"), p0.recvUntil("deal")}
+		solveNext := func() {
+			cur := deals[0]
+			deals = deals[1:]
+			time.Sleep(50 * time.Millisecond)
+			p0.send(map[string]any{"t": "solve", "round": cur.Round, "idx": cur.Idx, "rep": cur.Rep, "keys": cur.Par})
+			deals = append(deals, p0.recvUntil("deal"))
+		}
+
+		// 5 crits -> 100 energy
+		for i := 0; i < 5; i++ {
+			solveNext()
+		}
+		// Cast #1 with seq=1 -> succeeds (energy -> 0)
+		p0.send(map[string]any{"t": "cast", "kind": "FOG", "seq": 1})
+		ev1 := p0.recvUntil("event")
+		for ev1.Kind != "cast" {
+			ev1 = p0.recvUntil("event")
+		}
+
+		// Recharge energy to 100 via 5 more crits (wait: P1 might die after ~11 crits; have P1 solve 3 times to cancel/stay alive or check before KO)
+		// Actually 5 crits = 44 dmg; 5 more crits = ~58 dmg (total 102, might KO P1 on 10th crit!).
+		// Let P1 do 2 crits so P1 has combo or just check after 4+1 crits before hits land (1500ms hit delay!).
+		// Since each solveNext sleeps only 50ms, all 10 crits happen in ~500ms (< 1500ms HitDelay), so P1 is still at 100 HP!
+		for i := 0; i < 5; i++ {
+			solveNext()
+		}
+
+		// Replay cast #1 with SAME seq=1 -> MUST be ignored/rejected without spending energy!
+		p0.send(map[string]any{"t": "cast", "kind": "FOG", "seq": 1})
+		// Now send cast #2 with seq=2 -> MUST succeed (proving energy was NOT spent by the replayed seq=1)!
+		p0.send(map[string]any{"t": "cast", "kind": "SURGE", "seq": 2})
+		ev2 := p0.recvUntil("event")
+		for ev2.Kind != "cast" {
+			ev2 = p0.recvUntil("event")
+		}
+		if ev2.Curse != "SURGE" {
+			t.Fatalf("replayed cast seq=1 was accepted instead of rejected: got cast %+v", ev2)
+		}
+	})
+}
+
+func TestJoinHistoryReapedAndCapped(t *testing.T) {
+	srv, wsURL, _ := startTestServer(t, server.Config{
+		TrustProxyHeader:  true,
+		MaxJoinTrackedIPs: 2,
+		JoinWindow:        150 * time.Millisecond,
+		ReapInterval:      50 * time.Millisecond,
+	})
+
+	dialWithIP := func(ip string) *testClient {
+		hdr := http.Header{"X-Forwarded-For": []string{ip}}
+		c := dialWS(t, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
+		c.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}})
+		_ = c.recvUntil("welcome")
+		return c
+	}
+
+	c1 := dialWithIP("198.51.100.1")
+	defer c1.close()
+	c2 := dialWithIP("198.51.100.2")
+	defer c2.close()
+	c3 := dialWithIP("198.51.100.3")
+	defer c3.close()
+
+	c1.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	_ = c1.recvUntil("error")
+	c2.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	_ = c2.recvUntil("error")
+	if got := srv.TrackedJoinIPs(); got != 2 {
+		t.Fatalf("expected 2 tracked join IPs, got %d", got)
+	}
+
+	// 3rd distinct IP hits MaxJoinTrackedIPs cap -> rate_limit without growing map
+	c3.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
+	if e := c3.recvUntil("error"); e.Code != "rate_limit" {
+		t.Fatalf("expected rate_limit at MaxJoinTrackedIPs cap, got %+v", e)
+	}
+	if got := srv.TrackedJoinIPs(); got > 2 {
+		t.Fatalf("joinsByIP exceeded cap: %d", got)
+	}
+
+	// After JoinWindow + ReapInterval, timer removes expired entries even without IPs returning.
+	time.Sleep(300 * time.Millisecond)
+	if got := srv.TrackedJoinIPs(); got != 0 {
+		t.Fatalf("expected expired join history to be reaped to 0, got %d", got)
+	}
+}
+
+

@@ -32,6 +32,9 @@ type Config struct {
 	MaxMessageBytes    int64
 	MaxMsgsPerSec      int
 	MaxJoinPerMin      int
+	MaxJoinTrackedIPs  int
+	JoinWindow         time.Duration
+	ReapInterval       time.Duration
 	MaxConnsPerIP      int
 	MaxRooms           int
 	WaitingRoomTimeout time.Duration
@@ -56,6 +59,15 @@ func (c *Config) withDefaults() Config {
 	}
 	if out.MaxJoinPerMin <= 0 {
 		out.MaxJoinPerMin = 10
+	}
+	if out.MaxJoinTrackedIPs <= 0 {
+		out.MaxJoinTrackedIPs = 10000
+	}
+	if out.JoinWindow <= 0 {
+		out.JoinWindow = time.Minute
+	}
+	if out.ReapInterval <= 0 {
+		out.ReapInterval = time.Second
 	}
 	if out.MaxConnsPerIP <= 0 {
 		out.MaxConnsPerIP = 10
@@ -143,11 +155,12 @@ type room struct {
 	createdAt   time.Time
 	lastActive  time.Time
 	inCountdown bool
-	match       *duel.Match
-	matchID     string
-	seq         int
-	closed      bool
-	stopTick    chan struct{}
+	match              *duel.Match
+	matchID            string
+	seq                int
+	lastStateBroadcast time.Time
+	closed             bool
+	stopTick           chan struct{}
 }
 
 // Start binds the listener (enforcing TLS policy) and begins serving.
@@ -224,6 +237,11 @@ func Start(cfg Config) (*Server, error) {
 
 func (s *Server) Addr() string   { return s.ln.Addr().String() }
 func (s *Server) LANPin() string { return s.lanPin }
+func (s *Server) TrackedJoinIPs() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.joinsByIP)
+}
 func (s *Server) LANInvite() string {
 	if !s.cfg.LAN {
 		return ""
@@ -526,6 +544,7 @@ func (c *clientConn) handleMessage(msg proto.ClientMessage) {
 		rm.handleGameEvent(duel.Player(seat), duel.Event{
 			Kind:     duel.EvCast,
 			CastKind: msg.Kind,
+			CastSeq:  msg.Seq,
 		})
 	case "forfeit":
 		if rm == nil || seat < 0 {
@@ -571,12 +590,35 @@ func (c *clientConn) onDisconnect() {
 	}
 }
 
+func (s *Server) pruneJoinHistoryLocked(now time.Time) {
+	cutoff := now.Add(-s.cfg.JoinWindow)
+	for ip, hist := range s.joinsByIP {
+		kept := hist[:0]
+		for _, ts := range hist {
+			if ts.After(cutoff) {
+				kept = append(kept, ts)
+			}
+		}
+		if len(kept) == 0 {
+			delete(s.joinsByIP, ip)
+		} else {
+			s.joinsByIP[ip] = kept
+		}
+	}
+}
+
 func (s *Server) allowJoinAttempt(ip string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
-	cutoff := now.Add(-time.Minute)
-	hist := s.joinsByIP[ip]
+	cutoff := now.Add(-s.cfg.JoinWindow)
+	hist, exists := s.joinsByIP[ip]
+	if !exists && len(s.joinsByIP) >= s.cfg.MaxJoinTrackedIPs {
+		s.pruneJoinHistoryLocked(now)
+		if len(s.joinsByIP) >= s.cfg.MaxJoinTrackedIPs {
+			return false
+		}
+	}
 	kept := hist[:0]
 	for _, ts := range hist {
 		if ts.After(cutoff) {
@@ -904,7 +946,7 @@ func (rm *room) startCountdownLocked() {
 		rm.seq = 0
 		rm.match = duel.New(rm.mode, seed, rm.lessons, time.Now())
 		rm.emitOutsLocked(rm.match.InitialDeals())
-		rm.broadcastStateLocked()
+		rm.broadcastStateLocked(true)
 		stopCh := make(chan struct{})
 		rm.stopTick = stopCh
 		rm.mu.Unlock()
@@ -930,7 +972,7 @@ func (rm *room) runTicker(stopCh chan struct{}) {
 			}
 			outs := rm.match.Tick(now)
 			rm.emitOutsLocked(outs)
-			rm.broadcastStateLocked()
+			rm.broadcastStateLocked(hasResultOut(outs))
 			done := rm.match.Finished()
 			rm.mu.Unlock()
 			if done {
@@ -956,7 +998,7 @@ func (rm *room) handleGameEvent(p duel.Player, ev duel.Event) {
 	}
 	rm.emitOutsLocked(outs)
 	if len(outs) > 0 {
-		rm.broadcastStateLocked()
+		rm.broadcastStateLocked(hasResultOut(outs))
 	}
 }
 
@@ -972,7 +1014,7 @@ func (rm *room) handleSeatDisconnect(seat int, c *clientConn) {
 	if rm.match != nil && !rm.match.Finished() {
 		outs, _ := rm.match.Apply(duel.Player(seat), duel.Event{Kind: duel.EvDisconnect}, time.Now())
 		rm.emitOutsLocked(outs)
-		rm.broadcastStateLocked()
+		rm.broadcastStateLocked(hasResultOut(outs))
 		return
 	}
 	// If match hasn't started and both left, close room.
@@ -1003,7 +1045,7 @@ func (rm *room) handleLeave(c *clientConn) {
 		if rm.match != nil && !rm.match.Finished() {
 			outs, _ := rm.match.Apply(duel.Player(seat), duel.Event{Kind: duel.EvForfeit}, time.Now())
 			rm.emitOutsLocked(outs)
-			rm.broadcastStateLocked()
+			rm.broadcastStateLocked(hasResultOut(outs))
 		}
 		if rm.seats[0].client == nil && rm.seats[1].client == nil {
 			rm.closeLocked()
@@ -1044,10 +1086,24 @@ func (rm *room) sendStateToLocked(seat int) {
 	})
 }
 
-func (rm *room) broadcastStateLocked() {
+func hasResultOut(outs []duel.Out) bool {
+	for _, o := range outs {
+		if o.Kind == duel.OutRoundEnd || o.Kind == duel.OutMatchEnd {
+			return true
+		}
+	}
+	return false
+}
+
+func (rm *room) broadcastStateLocked(force bool) {
 	if rm.match == nil {
 		return
 	}
+	now := time.Now()
+	if !force && !rm.lastStateBroadcast.IsZero() && now.Sub(rm.lastStateBroadcast) < 100*time.Millisecond {
+		return
+	}
+	rm.lastStateBroadcast = now
 	rm.seq++
 	rm.sendStateToLocked(0)
 	rm.sendStateToLocked(1)
@@ -1198,7 +1254,7 @@ func (rm *room) closeAll() {
 }
 
 func (s *Server) reapLoop() {
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(s.cfg.ReapInterval)
 	defer ticker.Stop()
 	for {
 		select {
@@ -1206,6 +1262,7 @@ func (s *Server) reapLoop() {
 			return
 		case now := <-ticker.C:
 			s.mu.Lock()
+			s.pruneJoinHistoryLocked(now)
 			rooms := make([]*room, 0, len(s.rooms))
 			for _, r := range s.rooms {
 				rooms = append(rooms, r)
