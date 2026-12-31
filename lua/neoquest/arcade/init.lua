@@ -2,6 +2,7 @@ local M = {}
 -- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
 if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
+local chapters = require('neoquest.arcade.chapters')
 local store = require('neoquest.arcade.store')
 local arena = require('neoquest.arcade.arena')
 local home = require('neoquest.arcade.home')
@@ -22,7 +23,7 @@ function M.open(opts)
   end
 
   if err == nil and not st.onboarded and not has_clears then
-    return arena.play('1.1', {
+    return arena.play(chapters.lessons[1].id, {
       seed = opts.seed,
       on_exit = function()
         home.open(opts)

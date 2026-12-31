@@ -72,7 +72,7 @@ function M.stray_change(rep, buf)
   return nil
 end
 
--- Pure model of the motions taught in Chapter 1 (0-based columns). Used only to
+-- Pure model of the motions taught so far (0-based columns). Used only to
 -- suggest a route, never to judge a rep. Checked against real Neovim in tests/deck.lua.
 local function char_class(ch, big)
   if ch == '' or ch:match('%s') then return 0 end
@@ -147,7 +147,7 @@ local function route(rep, lines, r, c, want, tr, tc)
 
   local keys = { 'h', 'j', 'k', 'l' }
   if moves:find('[wbeWBE]') then
-    -- Lesson 1.4 teaches only w and b, so never suggest e there.
+    -- The first word lesson teaches only w and b, so never suggest e there.
     local taught = moves:find('[WBE]') and { 'W', 'B', 'E', 'w', 'b', 'e' }
       or (moves:find('e') and { 'w', 'b', 'e' } or { 'w', 'b' })
     for i = #taught, 1, -1 do table.insert(keys, 1, taught[i]) end

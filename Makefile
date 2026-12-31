@@ -47,6 +47,12 @@ test-forge:
 test-arcade:
 	@d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
 	NQ_TEST_HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l tests/arcade.lua
+	@for t in tests/arcade/*.lua; do \
+		d=$$(mktemp -d) || exit 1; \
+		NQ_TEST_HOME="$$d" XDG_DATA_HOME="$$d" $(NVIM) --headless -u NONE -i NONE -n -l "$$t"; rc=$$?; \
+		rm -rf "$$d"; [ "$$rc" -eq 0 ] || exit "$$rc"; \
+	done
+	@$(NVIM) --headless -u NONE -i NONE -n -l scripts/check-chapter.lua
 
 .PHONY: test-install
 test-install:

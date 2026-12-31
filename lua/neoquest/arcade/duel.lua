@@ -8,6 +8,7 @@ local api = vim.api
 local fn = vim.fn
 local uv = vim.uv or vim.loop
 
+local chapters = require('neoquest.arcade.chapters')
 local canvas = require('neoquest.arcade.canvas')
 local editbox = require('neoquest.arcade.editbox')
 local link = require('neoquest.arcade.link')
@@ -216,14 +217,27 @@ local function delete_buf_safe(b)
   end
 end
 
-local function cleared_lessons(st)
-  local out = { '1.1', '1.2' }
-  local seen = { ['1.1'] = true, ['1.2'] = true }
-  for _, lid in ipairs(store.LESSON_ORDER) do
-    local rec = st.lessons and st.lessons[lid]
-    if rec and (rec.clears or 0) > 0 and not seen[lid] then
-      seen[lid] = true
-      out[#out + 1] = lid
+-- Lessons every player brings to a Duel, cleared or not.
+local function starter_lessons()
+  local out = {}
+  for _, ls in ipairs(chapters.lessons) do
+    if ls.duel_starter then out[#out + 1] = ls.id end
+  end
+  return out
+end
+
+-- Starters plus cleared lessons. Only lessons in the deck count: the helper refuses a
+-- player who sends more than 16, and no match could use the others.
+local function duel_lessons(st, deck_map)
+  local in_deck = {}
+  for _, r in pairs(deck_map) do
+    if type(r.lesson) == 'string' then in_deck[r.lesson] = true end
+  end
+  local out = starter_lessons()
+  for _, ls in ipairs(chapters.lessons) do
+    local rec = st.lessons and st.lessons[ls.id]
+    if in_deck[ls.id] and not ls.duel_starter and rec and (rec.clears or 0) > 0 then
+      out[#out + 1] = ls.id
     end
   end
   return out
@@ -893,7 +907,7 @@ return_to_lobby = function(s)
   -- Item 7: refresh record and cleared lessons from disk on every return to lobby.
   local fresh_st = store.load()
   s.duel_record = fresh_st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
-  s.cleared = cleared_lessons(fresh_st)
+  s.cleared = duel_lessons(fresh_st, s.deck)
   s.screen = 'lobby'
   s.is_practice = false
   s.lan_invite = nil
@@ -1112,7 +1126,7 @@ local function handle_server_msg(s, msg)
     s.code = sanitize_text(msg.code, 6)
     s.seat = tonumber(msg.you) or 0
     s.mode = (msg.mode == 'hardcore') and 'hardcore' or 'normal'
-    s.lessons = type(msg.lessons) == 'table' and msg.lessons or { '1.1', '1.2' }
+    s.lessons = type(msg.lessons) == 'table' and msg.lessons or starter_lessons()
     s.has_lockable = deck_has_lockable(s.lessons, s.deck)
     local p = type(msg.players) == 'table' and msg.players or {}
     local p1 = M.valid_nickname(p[1]) and p[1] or sanitize_text(p[1], 16)
@@ -1403,7 +1417,7 @@ render = function(s)
     local drec = s.duel_record or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
     set_row(3, string.format('  Player   : %s', s.nick), 'NeoQuestArcadeTitle')
     set_row(4, string.format('  Record   : %dW - %dL - %dD   (Best Combo x%d)', drec.wins or 0, drec.losses or 0, drec.draws or 0, drec.best_combo or 0), 'NeoQuestArcadeAccent')
-    set_row(5, string.format('  Lessons  : %s', table.concat(s.cleared or { '1.1', '1.2' }, ', ')), 'NeoQuestArcadeDim')
+    set_row(5, string.format('  Lessons  : %s', table.concat(s.cleared or starter_lessons(), ', ')), 'NeoQuestArcadeDim')
     set_rule(7, ml, mr)
     set_row(9, '  [b] Practice vs Bot        (skill 1-5, no XP / no record)', 'NeoQuestArcadeGood')
     set_row(10, '  [w] Host on this Wi-Fi     (LAN TLS 1.3 room + friend invite)', 'NeoQuestArcadeKey')
@@ -1422,7 +1436,8 @@ render = function(s)
     set_rule(1, tl, tr, 'NEOQUEST DUEL :: PRACTICE VS BOT')
     set_row(4, '  PRACTICE MODE — No XP and no win/loss record.', 'NeoQuestArcadeWarn')
     set_row(6, '  Choose Bot Skill:', 'NeoQuestArcadeTitle')
-    set_row(8, '    [1] Beginner  (beatable right after Lesson 1.2)', 'NeoQuestArcadeGood')
+    local starters = starter_lessons()
+    set_row(8, '    [1] Beginner  (beatable right after Lesson ' .. starters[#starters] .. ')', 'NeoQuestArcadeGood')
     set_row(9, '    [2] Casual', 'NeoQuestArcadeKey')
     set_row(10, '    [3] Steady', 'NeoQuestArcadeKey')
     set_row(11, '    [4] Fast', 'NeoQuestArcadeKey')
@@ -1768,7 +1783,7 @@ function M.open(opts)
     deck = loaded_deck or {},
     deck_err = deck_err,
     nick = nick,
-    cleared = cleared_lessons(st),
+    cleared = duel_lessons(st, loaded_deck or {}),
     duel_record = st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 },
     target = target,
     link_bin = opts.link_bin,
@@ -1781,7 +1796,7 @@ function M.open(opts)
     orig_buf = api.nvim_get_current_buf(),
     screen = 'lobby',
     mode = 'normal',
-    lessons = { '1.1', '1.2' },
+    lessons = starter_lessons(),
     players = { nick, '' },
     seat = 0,
     round = 1,

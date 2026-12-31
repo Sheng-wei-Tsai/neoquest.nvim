@@ -61,27 +61,6 @@ local ENEMIES = {
   },
 }
 
-local BOSS_ART = {
-  idle = {
-    '  /\\________/\\  ',
-    ' <  (o)  (o)  > ',
-    '  \\  \\====/  /  ',
-    '   `--^^^^--`   ',
-  },
-  hurt = {
-    '*/\\________/\\* ',
-    ' <  (X)  (X)  > ',
-    '  \\  /VVVV\\  /  ',
-    '*  `--^^^^--`  *',
-  },
-  phase = {
-    '!!/\\________/\\!!',
-    ' <  (*)  (*)  > ',
-    '  \\  /====\\  /  ',
-    '!! `--^^^^--` !!',
-  },
-}
-
 local active = nil
 
 local mode_display = editbox.mode_display
@@ -353,7 +332,7 @@ render_bg = function(s)
     local mid = math.max(3, math.floor(rows / 2) - 5)
     if s.kind == 'boss' then
       if r.won then
-        set_row(mid,     '    VICTORY! Null Wyrm defeated!', 'NeoQuestArcadeGood')
+        set_row(mid,     '    VICTORY! ' .. s.boss.name .. ' defeated!', 'NeoQuestArcadeGood')
         set_row(mid + 2, string.format('    Shield remaining : %s (%d/3)', shield_str(r.shield or 0, 3, ascii), r.shield or 0), 'NeoQuestArcadeAccent')
         set_row(mid + 3, string.format('    Time             : %.1f s', (r.ms or 0) / 1000), 'NeoQuestArcadeTitle')
         set_row(mid + 4, string.format('    Solved           : Alone %d   With help %d', r.alone or 0, r.helped or 0), 'NeoQuestArcadeGood')
@@ -405,8 +384,8 @@ render_bg = function(s)
     local enemy_name, art, hp_hl
     local pose = s.fx_pose or 'idle'
     if s.kind == 'boss' then
-      enemy_name = drills.boss.name .. '  [' .. drills.boss.phase_skills[b.phase].label .. ']'
-      art = BOSS_ART[pose] or BOSS_ART.idle
+      enemy_name = s.boss.name .. '  [' .. s.boss.phase_skills[b.phase].label .. ']'
+      art = s.boss.art[pose] or s.boss.art.idle
       hp_hl = (pose == 'hurt') and 'NeoQuestArcadeCrit' or (pose == 'phase' and 'NeoQuestArcadeAccent' or 'NeoQuestArcadeBoss')
     else
       local enemy = ENEMIES[((s.fx_ko_enemy or b.kills) % #ENEMIES) + 1]
@@ -423,7 +402,7 @@ render_bg = function(s)
     if s.kind == 'boss' then
       local ch_bar = bar_str(b.charge_keys, b.charge_limit, 16, ascii)
       set_row(6, string.format('  %-16s  Charge %s %d/%d  Weak: %s',
-        art[3], ch_bar, b.charge_keys, b.charge_limit, drills.boss.phase_skills[b.phase].label),
+        art[3], ch_bar, b.charge_keys, b.charge_limit, s.boss.phase_skills[b.phase].label),
         b.charge_keys >= (b.charge_limit - 3) and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeAccent')
     else
       local par_n = rep and rep.par or 1
@@ -437,7 +416,7 @@ render_bg = function(s)
       set_row(7, string.format('  %-16s  %s', art[4], s.fx_text), s.fx_hl or 'NeoQuestArcadeCritBanner')
     elseif s.kind == 'boss' then
       set_row(7, string.format('  %-16s  Mode: [%s]   %s',
-        art[4], mode_label, drills.boss.phase_skills[b.phase].desc),
+        art[4], mode_label, s.boss.phase_skills[b.phase].desc),
         mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
     else
       set_row(7, string.format('  %-16s', art[4]), 'NeoQuestArcadeDim')
@@ -769,7 +748,7 @@ show_result_card = function(s, result)
     local ok, err, xp_gain
     if s.kind == 'boss' then
       _, ok, err, xp_gain = store.save_boss({
-        boss = 'boss1',
+        boss = s.id,
         won = result.won == true,
         shield = result.shield or 0,
         alone = result.alone or 0,
@@ -912,7 +891,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
       hit_pose = 'ko'
       ko_enemy = math.max(0, (e.value or 1) - 1)
     elseif e.type == 'phase' then
-      local p_skill = drills.boss.phase_skills[e.value] and drills.boss.phase_skills[e.value].label or ''
+      local p_skill = s.boss.phase_skills[e.value] and s.boss.phase_skills[e.value].label or ''
       hit_text = s.motion
         and (ascii
           and string.format('!! PHASE %d · WEAK: %s · SHIELD +1 !!', e.value, p_skill)
@@ -929,7 +908,7 @@ local function handle_effects(s, effects, solved_skill, had_miss)
       hit_text = 'Shield refilled! Press ? anytime for a hint'
       hit_hl = 'NeoQuestArcadeWarn'
     elseif e.type == 'shield' and s.kind == 'boss' then
-      hit_text = string.format('WYRM BLAST! Shield %d/3', e.value)
+      hit_text = string.format('%s! Shield %d/3', s.boss.attack or 'BLAST', e.value)
       hit_hl = 'NeoQuestArcadeErr'
     elseif e.type == 'win' then
       finished_win = true
@@ -996,7 +975,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     s.rep_no_crit = false
     s.rep_used_help = false
     if s.kind == 'boss' then
-      s.rep = drills.rep('boss1', idx, s.seed, s.battle.phase)
+      s.rep = drills.rep(s.id, idx, s.seed, s.battle.phase)
     else
       s.rep = drills.rep(s.id, idx, s.seed)
     end
@@ -1117,12 +1096,13 @@ function M.play(id, opts)
 
   local st = store.load()
   local gfx_mode, colour = canvas.mode(st.settings)
-  local kind = (id == 'boss1') and 'boss' or 'lesson'
+  local boss = drills.boss_by_id[id]
+  local kind = boss and 'boss' or 'lesson'
   local record_lesson = opts.record_lesson
   local title
   if kind == 'boss' then
-    title = 'BOSS: ' .. drills.boss.name
-    record_lesson = 'boss1'
+    title = 'BOSS: ' .. boss.name
+    record_lesson = boss.id
   elseif drills.lesson_by_id[id] then
     local ls = drills.lesson_by_id[id]
     title = ls.id .. ' ' .. ls.name
@@ -1138,6 +1118,7 @@ function M.play(id, opts)
   local s = {
     id = id,
     kind = kind,
+    boss = boss,
     title = title,
     record_lesson = record_lesson,
     seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
@@ -1146,7 +1127,7 @@ function M.play(id, opts)
     ascii = (gfx_mode == 'ascii'),
     colour = colour,
     motion = st.settings.motion ~= false,
-    battle = battle.new(kind, kind == 'boss' and drills.boss.phases or nil),
+    battle = battle.new(kind, boss and boss.phases, boss and boss.hp),
     orig_win = api.nvim_get_current_win(),
     orig_buf = api.nvim_get_current_buf(),
     start_ms = now_ms(),

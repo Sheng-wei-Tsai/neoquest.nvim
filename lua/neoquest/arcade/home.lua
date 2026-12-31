@@ -84,24 +84,26 @@ local function setup_highlights(colour)
 end
 
 function M.continue_target(st)
-  for _, ls in ipairs(drills.lessons) do
-    local rec = st.lessons and st.lessons[ls.id]
-    if not rec or (rec.clears or 0) < 1 then
+  for _, chapter in ipairs(drills.chapters) do
+    for _, ls in ipairs(chapter.lessons) do
+      local rec = st.lessons and st.lessons[ls.id]
+      if not rec or (rec.clears or 0) < 1 then
+        return {
+          kind = 'lesson',
+          id = ls.id,
+          label = ls.id .. ' ' .. ls.name,
+        }
+      end
+    end
+
+    local b = st.bosses and st.bosses[chapter.boss.id]
+    if not b or (b.wins or 0) < 1 then
       return {
-        kind = 'lesson',
-        id = ls.id,
-        label = ls.id .. ' ' .. ls.name,
+        kind = 'boss',
+        id = chapter.boss.id,
+        label = 'Boss: ' .. chapter.boss.name,
       }
     end
-  end
-
-  local b = st.bosses and st.bosses.boss1
-  if not b or (b.wins or 0) < 1 then
-    return {
-      kind = 'boss',
-      id = 'boss1',
-      label = 'Boss: ' .. drills.boss.name,
-    }
   end
 
   local ws, wp = store.weak_spot(st)
@@ -116,11 +118,30 @@ function M.continue_target(st)
     }
   end
 
+  local last_boss = drills.chapters[#drills.chapters].boss
   return {
     kind = 'boss',
-    id = 'boss1',
-    label = 'Rematch: ' .. drills.boss.name,
+    id = last_boss.id,
+    label = 'Rematch: ' .. last_boss.name,
   }
+end
+
+-- The furthest chapter the player has opened.
+local function current_chapter(st)
+  for i = #drills.chapters, 2, -1 do
+    if store.unlocked(st, drills.chapters[i].lessons[1].id) then return i end
+  end
+  return 1
+end
+
+-- What the player has to do first, for a lesson or boss that is still locked.
+local function lock_reason(chapter_idx, entry_idx)
+  if entry_idx > #drills.chapters[chapter_idx].lessons then
+    return string.format('clear all %d lessons', #drills.chapters[chapter_idx].lessons)
+  elseif entry_idx == 1 and chapter_idx > 1 then
+    return 'beat ' .. drills.chapters[chapter_idx - 1].boss.name
+  end
+  return 'clear previous'
 end
 
 local function compute_metrics(st, lesson_idx)
@@ -328,13 +349,14 @@ local function render(s)
   local compact = (cols < 100 or rows < 28)
 
   if s.view == 'chapters' then
-    push_rule(tl, tr, 'NEOQUEST ARCADE :: CHAPTER 1')
+    local chapter = drills.chapters[s.chapter_idx]
+    push_rule(tl, tr, 'NEOQUEST ARCADE :: CHAPTER ' .. chapter.id)
     push_line(string.format('  Lv %d  |  %d XP  |  Streak %dd   (Select a lesson or Boss)', lv, st.xp, streak), 'NeoQuestHomeStat')
     push_rule(ml, mr)
     push_line('', nil)
 
     local entries = {}
-    for _, ls in ipairs(drills.lessons) do
+    for i, ls in ipairs(chapter.lessons) do
       local rec = st.lessons[ls.id]
       local unl = store.unlocked(st, ls.id)
       local clears = rec and rec.clears or 0
@@ -343,18 +365,18 @@ local function render(s)
         id = ls.id,
         unlocked = unl,
         text = string.format('  %s  %-16s  [%-10s]  Clears: %-2d  %s',
-          ls.id, ls.name, table.concat(ls.skills, ' '), clears, unl and best or 'LOCKED (clear previous)'),
+          ls.id, ls.name, table.concat(ls.skills, ' '), clears, unl and best or 'LOCKED (' .. lock_reason(s.chapter_idx, i) .. ')'),
       }
     end
-    local boss_unl = store.unlocked(st, 'boss1')
-    local boss_rec = st.bosses.boss1
+    local boss_unl = store.unlocked(st, chapter.boss.id)
+    local boss_rec = st.bosses[chapter.boss.id]
     local boss_info = boss_rec and boss_rec.wins > 0
       and string.format('Wins: %d  Best Shield: %d/3', boss_rec.wins, boss_rec.best_shield)
-      or (boss_unl and 'READY TO FIGHT!' or 'LOCKED (clear all 5 lessons)')
+      or (boss_unl and 'READY TO FIGHT!' or 'LOCKED (' .. lock_reason(s.chapter_idx, #chapter.lessons + 1) .. ')')
     entries[#entries + 1] = {
-      id = 'boss1',
+      id = chapter.boss.id,
       unlocked = boss_unl,
-      text = string.format('  BOSS  %-14s  [All Ch.1 ]  %s', drills.boss.name, boss_info),
+      text = string.format('  BOSS  %-14s  [All Ch.%d ]  %s', chapter.boss.name, chapter.id, boss_info),
     }
 
     for i, e in ipairs(entries) do
@@ -371,7 +393,9 @@ local function render(s)
 
     while #lines < rows - 3 do push_line('', nil) end
     push_rule(ml, mr)
-    push_line('  [j/k] Move   [Enter] Play   [c / Esc] Back to Dashboard   [q] Quit', 'NeoQuestHomeDim')
+    push_line(#drills.chapters > 1
+      and '  [j/k] Move   [h/l] Chapter   [Enter] Play   [c / Esc] Back   [q] Quit'
+      or  '  [j/k] Move   [Enter] Play   [c / Esc] Back to Dashboard   [q] Quit', 'NeoQuestHomeDim')
     push_rule(bl, br)
   else
     -- Main Dashboard
@@ -599,13 +623,14 @@ local function render(s)
 
     -- Chapters row (selectable item 3)
     local ch_sel = (s.cursor == 3)
+    local chapter = drills.chapters[s.chapter_idx]
     local cleared_n = 0
-    for _, ls in ipairs(drills.lessons) do
+    for _, ls in ipairs(chapter.lessons) do
       if st.lessons[ls.id] and st.lessons[ls.id].clears > 0 then cleared_n = cleared_n + 1 end
     end
-    local boss_wins = (st.bosses.boss1 and st.bosses.boss1.wins) or 0
-    push_line(string.format('  %s Chapter 1 Lessons (%d/5 cleared, Boss wins: %d)  [c]',
-      ch_sel and arrow or ' ', cleared_n, boss_wins),
+    local boss_rec = st.bosses[chapter.boss.id]
+    push_line(string.format('  %s Chapter %d Lessons (%d/%d cleared, Boss wins: %d)  [c]',
+      ch_sel and arrow or ' ', chapter.id, cleared_n, #chapter.lessons, boss_rec and boss_rec.wins or 0),
       ch_sel and 'NeoQuestHomeItemSel' or 'NeoQuestHomeItem')
 
     if s.flash_msg and #lines < rows - 3 then
@@ -683,6 +708,7 @@ function M.open(opts)
     no_standalone_quit = opts.no_standalone_quit == true,
     view = 'main',
     cursor = 1,
+    chapter_idx = current_chapter(st),
     chap_cursor = 1,
     lesson_idx = 1,
     flash_msg = warn_msg,
@@ -690,7 +716,7 @@ function M.open(opts)
     anim_t = (opts.instant or not st.settings.motion) and 1.0 or 0.15,
   }
 
-  -- Default inspected lesson to the highest lesson with recorded rounds (or 1.1)
+  -- Default inspected lesson to the highest lesson with recorded rounds (or the first)
   s.lesson_idx = 1
   for i = #drills.lessons, 1, -1 do
     local rec = st.lessons[drills.lessons[i].id]
@@ -771,7 +797,7 @@ function M.open(opts)
 
   local function move_cursor(delta)
     if s.view == 'chapters' then
-      local max_n = #drills.lessons + 1
+      local max_n = #drills.chapters[s.chapter_idx].lessons + 1
       s.chap_cursor = ((s.chap_cursor - 1 + delta) % max_n) + 1
     else
       s.cursor = ((s.cursor - 1 + delta) % 3) + 1
@@ -784,30 +810,21 @@ function M.open(opts)
   map('k', function() move_cursor(-1) end)
   map('<Up>', function() move_cursor(-1) end)
 
-  map('h', function()
+  -- Left and right change the lesson on the dashboard and the chapter in the chapter list.
+  local function move_side(delta)
     if s.view == 'main' then
-      s.lesson_idx = ((s.lesson_idx - 2) % #drills.lessons) + 1
-      render(s)
+      s.lesson_idx = ((s.lesson_idx - 1 + delta) % #drills.lessons) + 1
+    elseif #drills.chapters > 1 then
+      s.chapter_idx = ((s.chapter_idx - 1 + delta) % #drills.chapters) + 1
+      s.chap_cursor = 1
     end
-  end)
-  map('<Left>', function()
-    if s.view == 'main' then
-      s.lesson_idx = ((s.lesson_idx - 2) % #drills.lessons) + 1
-      render(s)
-    end
-  end)
-  map('l', function()
-    if s.view == 'main' then
-      s.lesson_idx = (s.lesson_idx % #drills.lessons) + 1
-      render(s)
-    end
-  end)
-  map('<Right>', function()
-    if s.view == 'main' then
-      s.lesson_idx = (s.lesson_idx % #drills.lessons) + 1
-      render(s)
-    end
-  end)
+    render(s)
+  end
+
+  map('h', function() move_side(-1) end)
+  map('<Left>', function() move_side(-1) end)
+  map('l', function() move_side(1) end)
+  map('<Right>', function() move_side(1) end)
 
   map('c', function()
     s.view = (s.view == 'chapters') and 'main' or 'chapters'
@@ -876,11 +893,17 @@ function M.open(opts)
 
   map('<CR>', function()
     if s.view == 'chapters' then
-      local id = (s.chap_cursor <= #drills.lessons) and drills.lessons[s.chap_cursor].id or 'boss1'
+      local chapter = drills.chapters[s.chapter_idx]
+      local lesson = chapter.lessons[s.chap_cursor]
+      local id = lesson and lesson.id or chapter.boss.id
       if not store.unlocked(s.state, id) then
-        s.flash_msg = (id == 'boss1')
-          and 'Boss locked! Clear all 5 Chapter 1 lessons first.'
-          or 'Lesson locked! Clear the previous lesson first.'
+        if not lesson then
+          s.flash_msg = string.format('Boss locked! Clear all %d Chapter %d lessons first.', #chapter.lessons, chapter.id)
+        elseif s.chap_cursor == 1 then
+          s.flash_msg = 'Chapter locked! Beat ' .. drills.chapters[s.chapter_idx - 1].boss.name .. ' first.'
+        else
+          s.flash_msg = 'Lesson locked! Clear the previous lesson first.'
+        end
         render(s)
         return
       end
