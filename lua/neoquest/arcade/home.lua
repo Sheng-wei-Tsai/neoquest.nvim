@@ -180,6 +180,17 @@ local function lock_reason(chapter_idx, entry_idx)
   return 'clear previous'
 end
 
+-- The short form, for a list that has little room left next to its keys
+local function short_lock_reason(chapter_idx, entry_idx, width)
+  local before = drills.chapters[chapter_idx - 1]
+  if entry_idx > #drills.chapters[chapter_idx].lessons then
+    return string.format('LOCKED (clear all %d)', #drills.chapters[chapter_idx].lessons)
+  end
+  local text = 'LOCKED (' .. lock_reason(chapter_idx, entry_idx) .. ')'
+  if fn.strdisplaywidth(text) > width and before then return 'LOCKED (beat boss ' .. before.id .. ')' end
+  return text
+end
+
 local function compute_metrics(st, lesson_idx)
   local ls = drills.lessons[lesson_idx] or drills.lessons[1]
   local rec = st.lessons and st.lessons[ls.id] or nil
@@ -440,14 +451,35 @@ local function render(s)
     push_rule(ml, mr)
     push_line('', nil)
 
+    -- Columns as wide as this chapter needs. The long form takes 66 columns besides the keys.
+    local keys_w, name_w = 10, 16
+    for _, ls in ipairs(chapter.lessons) do
+      keys_w = math.max(keys_w, fn.strdisplaywidth(table.concat(ls.skills, ' ')))
+    end
+    local short = keys_w + 66 > inner
+    if short then
+      name_w = fn.strdisplaywidth(chapter.boss.name)
+      for _, ls in ipairs(chapter.lessons) do name_w = math.max(name_w, fn.strdisplaywidth(ls.name)) end
+    end
+    local gap = short and ' ' or '  '
+    local margin = short and '' or '  '
+    local tail_w = inner - (3 + #margin + 6 + name_w + #gap + keys_w + 2 + #gap)
+    local function columns(name, keys)
+      return pad_right(name, math.max(name_w, fn.strdisplaywidth(name))) .. gap .. '[' .. pad_right(keys, keys_w) .. ']' .. gap
+    end
+
     local entries = {}
     for i, ls in ipairs(chapter.lessons) do
       local rec = st.lessons[ls.id]
       local unl = store.unlocked(st, ls.id)
-      local head = string.format('  %s %s %-16s  [%-10s]  ', ls.id, rec and rec.solo and solo_mark or ' ',
-        ls.name, table.concat(ls.skills, ' '))
+      local head = string.format('%s%s %s ', margin, ls.id, rec and rec.solo and solo_mark or ' ')
+        .. columns(ls.name, table.concat(ls.skills, ' '))
       local tail
-      if not unl then
+      if short then
+        tail = not unl and short_lock_reason(s.chapter_idx, i, tail_w)
+          or rec and rec.best_ms and string.format('%dx  %s / %d keys', rec.clears or 0, fmt_time(rec.best_ms / 1000), rec.fewest_keys or 0)
+          or 'Not cleared yet'
+      elseif not unl then
         tail = 'LOCKED (' .. lock_reason(s.chapter_idx, i) .. ')'
       else
         tail = string.format('Clears: %-2d  %s', rec and rec.clears or 0, rec and rec.best_ms
@@ -464,10 +496,15 @@ local function render(s)
     local boss_info = boss_rec and boss_rec.wins > 0
       and string.format('Wins: %d  Best Shield: %d/3', boss_rec.wins, boss_rec.best_shield)
       or (boss_unl and 'READY TO FIGHT!' or 'LOCKED (' .. lock_reason(s.chapter_idx, #chapter.lessons + 1) .. ')')
+    if short and not boss_unl then
+      boss_info = short_lock_reason(s.chapter_idx, #chapter.lessons + 1, tail_w)
+    elseif short and boss_rec and boss_rec.wins > 0 then
+      boss_info = string.format('Wins: %d  Shield: %d/3', boss_rec.wins, boss_rec.best_shield)
+    end
     entries[#entries + 1] = {
       id = chapter.boss.id,
       unlocked = boss_unl,
-      text = string.format('  BOSS  %-16s  [%-10s]  %s', chapter.boss.name, 'All Ch.' .. chapter.id, boss_info),
+      text = margin .. 'BOSS  ' .. columns(chapter.boss.name, 'All Ch.' .. chapter.id) .. boss_info,
     }
 
     for i, e in ipairs(entries) do
@@ -478,7 +515,8 @@ local function render(s)
     end
 
     push_line('', nil)
-    push_line('  ' .. solo_mark .. ' = solved without help', 'NeoQuestHomeDim')
+    push_line('  ' .. solo_mark .. ' = solved without help'
+      .. (short and '   3x = cleared 3 times, then your best' or ''), 'NeoQuestHomeDim')
     if s.flash_msg then
       push_line('  ' .. s.flash_msg, 'NeoQuestHomeWarn')
     end

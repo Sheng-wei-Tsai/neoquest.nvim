@@ -370,8 +370,9 @@ function M.stop_recording(rep)
   end
 end
 
--- What a goal changes: { kind, row, text } for each line to show. kind is WANTED for a line that
--- must read like this, ADD or REMOVE when all other lines stay the same.
+-- What a goal changes, top to bottom: { kind, row, text } for each line to show. kind is WANTED for
+-- a line that must read like this, ADD for a new one, REMOVE for one that has to go. row counts in
+-- the goal, for REMOVE in the text as it was.
 local function changes(rep)
   local from, to, out = rep.lines, rep.goal.lines, {}
   if #from == #to then
@@ -380,14 +381,14 @@ local function changes(rep)
     end
     return out
   end
-  local head, tail = 0, 0
-  local short = math.min(#from, #to)
-  while head < short and from[head + 1] == to[head + 1] do head = head + 1 end
-  while tail < short - head and from[#from - tail] == to[#to - tail] do tail = tail + 1 end
-  local gone = head + tail == #to
-  local kind = gone and 'REMOVE' or (head + tail == #from and 'ADD' or 'WANTED')
-  local lines = gone and from or to
-  for i = head + 1, #lines - tail do out[#out + 1] = { kind = kind, row = i, text = lines[i] } end
+  local diff = vim.text and vim.text.diff or vim.diff
+  local hunks = diff(table.concat(from, '\n') .. '\n', table.concat(to, '\n') .. '\n', { result_type = 'indices' })
+  for _, hunk in ipairs(hunks) do
+    local old_row, old_count, row, count = unpack(hunk)
+    local kind, lines = old_count == 0 and 'ADD' or 'WANTED', to
+    if count == 0 then kind, lines, row, count = 'REMOVE', from, old_row, old_count end
+    for i = row, row + count - 1 do out[#out + 1] = { kind = kind, row = i, text = lines[i] } end
+  end
   return out
 end
 
@@ -430,6 +431,49 @@ function M.goal_rows(rep, max)
   return rows, top
 end
 
+-- 'without lines 2, 4-6 and 9' for the lines that have to go, else nil.
+local function without(rep)
+  local ranges, count = {}, 0
+  for _, c in ipairs(changes(rep)) do
+    if c.kind == 'REMOVE' then
+      local last = ranges[#ranges]
+      count = count + 1
+      if last and c.row == last[2] + 1 then last[2] = c.row else ranges[#ranges + 1] = { c.row, c.row } end
+    end
+  end
+  if count == 0 then return nil end
+  for i, r in ipairs(ranges) do ranges[i] = r[1] == r[2] and tostring(r[1]) or r[1] .. '-' .. r[2] end
+  local tail = table.remove(ranges)
+  local head = #ranges > 0 and table.concat(ranges, ', ') .. ' and ' or ''
+  return (count == 1 and 'without line ' or 'without lines ') .. head .. tail
+end
+
+-- Title above goal_rows, at most width columns if it can be: the lines to remove, which the goal
+-- itself cannot show, and top, the first line shown.
+function M.goal_title(rep, top, width)
+  local gone = without(rep)
+  local from = top > 1 and string.format('from line %d', top) or nil
+  if not gone then return string.format('WANTED RESULT (%s):', from or 'Normal mode') end
+  local both = from and from .. ', ' .. gone or gone
+  local title
+  for _, form in ipairs({ { 'WANTED RESULT', both }, { 'WANTED', both }, { 'WANTED RESULT', gone }, { 'WANTED', gone } }) do
+    title = string.format('%s (%s):', form[1], form[2])
+    if #title <= width then break end
+  end
+  return title
+end
+
+-- True when goal_rows(rep, max) leaves out a line to add or change that a list of list_max rows
+-- would name.
+function M.needs_list(rep, max, list_max)
+  local list = changes(rep)
+  local _, top = M.goal_rows(rep, max)
+  for _, c in ipairs(list) do
+    if c.kind ~= 'REMOVE' and c.row > top + max - 1 then return #list <= list_max end
+  end
+  return false
+end
+
 -- Widest line of the text and its goal
 function M.text_width(rep)
   local w = 0
@@ -439,7 +483,8 @@ function M.text_width(rep)
   return w
 end
 
--- ' - target on line 25, below' when the next line to reach is scrolled out of view, else ''.
+-- '- target on line 25, below ' when the next line to reach is scrolled out of view, else ''.
+-- An exercise with a task keeps the number to itself: finding the line is the exercise.
 function M.offscreen_hint(rep, buf, win)
   if not (rep and rep.goal and buf and api.nvim_buf_is_valid(buf) and win and api.nvim_win_is_valid(win))
     or api.nvim_win_get_buf(win) ~= buf then
@@ -454,7 +499,8 @@ function M.offscreen_hint(rep, buf, win)
   end
   local top, bottom = unpack(api.nvim_win_call(win, function() return { fn.line('w0'), fn.line('w$') } end))
   if not row or row > api.nvim_buf_line_count(buf) or (row >= top and row <= bottom) then return '' end
-  return string.format('- target on line %d, %s ', row, row < top and 'above' or 'below')
+  local side = row < top and 'above' or 'below'
+  return rep.task and string.format('- target %s ', side) or string.format('- target on line %d, %s ', row, side)
 end
 
 function M.create_rep_buffer(rep)

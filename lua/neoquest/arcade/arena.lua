@@ -17,11 +17,15 @@ local KEY_NS = api.nvim_create_namespace('neoquest_arcade_keys')
 local BG_NS = api.nvim_create_namespace('neoquest_arcade_bg')
 
 local HELD_GAP_MS = 120
+-- The same on every screen, so <C-d> and <C-u> end on the same line everywhere
+local MAX_EDIT_LINES = 8
+local SCROLL_LINES = MAX_EDIT_LINES / 2
 
 local function now_ms()
   return uv.hrtime() / 1e6
 end
 
+-- For a chapter without enemies of its own
 local ENEMIES = {
   {
     name = 'Cursor Slime',
@@ -60,6 +64,16 @@ local ENEMIES = {
     ko   = { '  +  *  *  +  ', '   | x  x |   ', ' * +------+ * ', '    K . O .   ' },
   },
 }
+
+-- The small enemies of the chapter this lesson belongs to
+local function enemies_of(lesson_id)
+  for _, chapter in ipairs(drills.chapters) do
+    for _, ls in ipairs(chapter.lessons) do
+      if ls.id == lesson_id and chapter.enemies and #chapter.enemies > 0 then return chapter.enemies end
+    end
+  end
+  return ENEMIES
+end
 
 local active = nil
 
@@ -230,9 +244,11 @@ end
 
 local function goal_only_text(rep)
   if not rep or not rep.goal then return '' end
+  if rep.task then return string.format('Goal: %s. Press ? for hint.', rep.task) end
   if rep.goal.cursor then
     local tr, tc = rep.goal.cursor[1], rep.goal.cursor[2]
     local ch = (rep.lines[tr] or ''):sub(tc + 1, tc + 1)
+    if ch == '' then return string.format('Goal: Move to the empty line %d. Press ? for hint.', tr) end
     return string.format('Goal: Move to "%s" (L%d, C%d). Press ? for hint.', ch, tr, tc + 1)
   end
   if rep.goal.lines then
@@ -403,7 +419,7 @@ render_bg = function(s)
       art = s.boss.art[pose] or s.boss.art.idle
       hp_hl = (pose == 'hurt') and 'NeoQuestArcadeCrit' or (pose == 'phase' and 'NeoQuestArcadeAccent' or 'NeoQuestArcadeBoss')
     else
-      local enemy = ENEMIES[((s.fx_ko_enemy or b.kills) % #ENEMIES) + 1]
+      local enemy = s.enemies[((s.fx_ko_enemy or b.kills) % #s.enemies) + 1]
       enemy_name = enemy.name .. '  (Defeated: ' .. b.kills .. ')'
       art = enemy[pose] or enemy.idle
       hp_hl = (pose == 'hurt' or pose == 'ko') and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeErr'
@@ -443,9 +459,8 @@ render_bg = function(s)
       if s.side_by_side then
         local w_row = s.edit_top + 2
         local pad = string.rep(' ', math.floor(cols / 2))
-        local goal, top = editbox.goal_rows(rep, rows - 3 - w_row)
-        set_row(w_row - 1, pad .. (top == 1 and 'WANTED RESULT (Normal mode):'
-          or string.format('WANTED RESULT (from line %d):', top)), 'NeoQuestArcadeGood')
+        local goal, top = editbox.goal_rows(rep, s.edit_height)
+        set_row(w_row - 1, pad .. editbox.goal_title(rep, top, inner - #pad), 'NeoQuestArcadeGood')
         for i, line in ipairs(goal) do
           set_row(w_row + i - 1, pad .. '| ' .. line.text, line.changed and 'NeoQuestArcadeGood' or 'NeoQuestArcadeDim')
         end
@@ -631,11 +646,12 @@ local function layout_windows(s)
       local avail_h = math.max(4, rows - 14)
       local count = 6
       if rep then count = math.max(#rep.lines, is_edit and #rep.goal.lines or 0) end
-      local want_h = math.max(4, math.min(rows - 15, count)) -- the lower border needs a row too
+      local want_h = math.max(4, math.min(rows - 15, count, MAX_EDIT_LINES)) -- the lower border needs a row too
+      local room = rows - 14 -- for the buffer, its lower border and the goal
       -- The goal goes next to the buffer if both fit, else below it.
       s.side_by_side = is_edit and cols >= 96 and editbox.text_width(rep) <= math.floor(cols / 2) - 8
+        and not editbox.needs_list(rep, want_h, room - 5)
       if is_edit and not s.side_by_side then
-        local room = rows - 14 -- for the buffer, its lower border and the goal
         s.wanted_rows = editbox.wanted_rows(rep, room - 5)
         want_h = math.min(want_h, room - 1 - #s.wanted_rows)
       end
@@ -666,6 +682,8 @@ local function layout_windows(s)
         title = is_edit and ' Edit Buffer ' or ' Vim Arena ',
         title_pos = 'center',
       })
+      -- Neovim goes back to half the window whenever the height changes.
+      vim.wo[s.edit_win].scroll = SCROLL_LINES
       s.title_shown = nil
     end
   end
@@ -1159,6 +1177,7 @@ function M.play(id, opts)
     boss = boss,
     title = title,
     record_lesson = record_lesson,
+    enemies = enemies_of(record_lesson),
     seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
     on_exit = opts.on_exit,
     no_standalone_quit = opts.no_standalone_quit == true,
