@@ -280,11 +280,21 @@ do
     require('neoquest.arcade.chapters').list[2].lessons)]])
   assert(#lessons[1].keys == 24, 'the test needs 24 characters, not ' .. #lessons[1].keys)
 
+  -- On the chapter map: up to the first chapter, then down. It works for any number of chapters.
+  local function select_chapter(n)
+    for _, step in ipairs({ { 'k', 1 }, { 'j', n } }) do
+      for _ = 1, 8 do
+        if not screen():find('▶ ' .. step[2] .. ' ', 1, true) then press(step[1]) end
+      end
+    end
+    has('▶ ' .. n .. ' ', 'chapter map')
+  end
+
   local function rows(where)
     lua('require("neoquest.arcade.home").open({ instant = true, no_standalone_quit = true })')
     settle()
     press('c')
-    if not screen():find('▶ 2 ', 1, true) then press('j') end
+    select_chapter(2)
     press('<CR>')
     has('CHAPTER 2', where)
     local s = screen()
@@ -322,7 +332,7 @@ do
   lua('require("neoquest.arcade.home").open({ instant = true, no_standalone_quit = true })')
   settle()
   press('c')
-  if screen():find('▶ 2 ', 1, true) then press('k') end
+  select_chapter(1)
   press('<CR>')
   has('[j k       ]  Clears: 1   Best 12m34s / 123 keys', 'Chapter 1')
   has('Wins: 1  Best Shield: 3/3', 'Chapter 1')
