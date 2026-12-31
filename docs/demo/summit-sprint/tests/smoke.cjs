@@ -15,7 +15,8 @@ assert.equal(scripts.length, 1, 'Expected a single inline game script in index.h
 const game = new vm.Script(scripts[0][1], { filename: 'index.html:game' })
 const fixture = 'https://sheng-wei-tsai.github.io/neoquest.nvim/demo/summit-sprint/?route=2026-12-31'
 
-function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyCopy = false } = {}) {
+function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyCopy = false,
+  share, files = true, phone = true, device = {} } = {}) {
   const el = {}, labels = [], effects = {}, timers = new Map()
   let clock = 0, timerId = 0, keydown
   const drawing = {
@@ -38,7 +39,7 @@ function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyC
       node.getContext = () => drawing
       node.toDataURL = type => {
         effects.image = [type, node.width, node.height]
-        return 'data:' + type + ',mock'
+        return 'data:' + type + ';base64,' + btoa('mock')
       }
     }
     return node
@@ -62,7 +63,8 @@ function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyC
   }
   const context = vm.createContext({
     document, location: new URL(href), URL,
-    navigator: { language, clipboard: { async writeText(text) {
+    File, atob, Uint8Array,
+    navigator: { language, ...device, ...(share && { share, canShare: data => files && !!data.files }), clipboard: { async writeText(text) {
       if (denyCopy) throw new Error('Clipboard disabled')
       effects.clipboard = text
     } } },
@@ -73,7 +75,7 @@ function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyC
     performance: { now: () => clock },
     setInterval(fn) { timers.set(++timerId, fn); return timerId },
     clearInterval(id) { timers.delete(id) },
-    matchMedia: () => ({ matches: true })
+    matchMedia: query => ({ matches: query.includes('coarse') ? phone : true })
   })
   game.runInContext(context, { timeout: 2000 })
   return {
@@ -323,4 +325,162 @@ test('Enter pressed repeatedly on a move button cannot dismiss the result unseen
   g.press('j'); g.advance(20000)
   g.el.again.onclick({ detail: 1 })
   assert.equal(g.el.result.hidden, true)
+})
+
+// A finger lands: browsers send touchstart, and add a click only when the page did not cancel it.
+function touch(button, cancelable = true) {
+  let prevented = false
+  button.ontouchstart?.({ cancelable, preventDefault() { prevented = true } })
+  return prevented
+}
+
+test('Every finger that lands on a game button counts at once, without waiting for a click.', () => {
+  const g = launch()
+  // Two thumbs that overlap produce no click at all in mobile browsers.
+  assert.equal(touch(g.el.numbers.children[1]), true)
+  assert.equal(g.state('prefix'), 2)
+  touch(g.el.down); touch(g.el.up); touch(g.el.down)
+  assert.equal(g.state('steps'), 3)
+  assert.equal(g.el.score.textContent, '01')
+  // During a scroll the touch cannot be canceled. The click counts instead, so nothing counts twice.
+  assert.equal(touch(g.el.down, false), false)
+  assert.equal(g.state('steps'), 3)
+  g.advance(20000)
+  assert.equal(touch(g.el.down), false, 'The page scrolls normally again after the round')
+  assert.equal(g.state('steps'), 3)
+})
+
+test('Safari is told to leave double taps in the game alone, without canceling touches.', () => {
+  const { hero } = launch().el
+  assert.equal(typeof hero.ondblclick, 'function')
+  assert.equal(hero.ontouchend, undefined, 'Safari would drop quick double taps on the buttons')
+})
+
+test('Screen readers hear the start hint and the result, and nothing on each move.', () => {
+  const g = launch()
+  assert.equal(g.el.hint['aria-live'], 'polite')
+  assert.match(html, /id="count" aria-live="off"/)
+  assert.match(html, /id="say" role="status"/)
+  g.press('j')
+  assert.equal(g.el.hint['aria-live'], 'off')
+  g.press('j')
+  assert.equal(g.el.say.textContent, '')
+  g.advance(20000)
+  assert.equal(g.el.say.textContent, 'Time’s up. 1 gem. 2 moves · best 1')
+  g.el.lang.click()
+  assert.equal(g.el.say.textContent, '時間到。1 顆寶石。2 次移動 · 最佳 1')
+  g.el.again.click()
+  assert.equal(g.el.say.textContent, '')
+  assert.equal(g.el.hint['aria-live'], 'polite')
+})
+
+test('Number, language and score controls are named in both languages.', () => {
+  const g = launch()
+  const names = () => [g.el.numbers.children[0], g.el.numbers.children[2], g.el.lang, g.el.manual].map(b => b['aria-label'])
+  assert.deepEqual(names(), ['1 line', '3 lines', '繁中 (Traditional Chinese)', 'Score text'])
+  g.el.lang.click()
+  assert.deepEqual(names(), ['1 行', '3 行', 'EN（切換為英文）', '成績文字'])
+})
+
+// These rules were checked in real browsers. This only notices when one is removed by accident.
+test('Style rules for touch size, text selection and reduced motion are present.', () => {
+  for (const rule of [/#hero\{[^}]*-webkit-user-select:none/,
+    /\(pointer:coarse\)[^{]*\{button[^{]*\{min-height:44px/, /orientation:landscape/,
+    /prefers-reduced-motion:reduce\)\{button:active\{transform:none/]) assert.match(html, rule)
+})
+
+const refuse = name => Object.assign(new Error(name), { name })
+function finished(options) {
+  const g = launch(options)
+  g.press('j'); g.press('j')
+  g.advance(20000)
+  return g
+}
+
+test('On a phone, one tap shares the text with an image that was made before the tap.', async () => {
+  const sent = []
+  const g = finished({ share: async data => { sent.push(data) } })
+  assert.equal(g.el.share.textContent, 'Share score')
+  assert.deepEqual(g.effects.image, ['image/png', 1200, 630])
+  g.effects.image = null
+  const sharing = g.el.share.click()
+  assert.equal(sent.length, 1, 'The sheet must open during the tap')
+  await sharing
+  assert.equal(g.effects.image, null)
+  assert.ok(sent[0].text.endsWith(fixture))
+  assert.deepEqual([sent[0].files[0].name, sent[0].files[0].type], ['NeoQuest-2026-12-31-1.png', 'image/png'])
+  assert.equal(g.effects.clipboard, undefined)
+  g.el.lang.click()
+  assert.equal(g.el.share.textContent, '分享成績')
+
+  const plain = finished({ files: false, share: async data => { sent.push(data) } })
+  await plain.el.share.click()
+  assert.equal(sent[1].files, undefined)
+  assert.equal(finished({ phone: false, share: async () => {} }).el.share.textContent, 'Copy score')
+  assert.equal(finished().el.share.textContent, 'Copy score')
+})
+
+test('Private addresses never reach the share sheet.', async () => {
+  let sent
+  const g = finished({ href: 'http://192.168.1.2/private/?route=2026-12-31&key=hidden', share: async data => { sent = data } })
+  await g.el.share.click()
+  assert.ok(sent.text.endsWith('https://github.com/Sheng-wei-Tsai/neoquest.nvim'))
+  assert.deepEqual(Object.keys(sent).sort(), ['files', 'text'])
+  assert.doesNotMatch(sent.text + sent.files[0].name, /192|private|hidden/)
+})
+
+test('Closing the share sheet is silent and the button works again.', async () => {
+  let opened = 0
+  const g = finished({ share: async () => { opened++; throw refuse('AbortError') } })
+  await g.el.share.click()
+  assert.equal(g.el.msg.textContent, '')
+  assert.equal(g.el.manual.hidden, true)
+  assert.equal(g.effects.clipboard, undefined)
+  await g.el.share.click()
+  assert.equal(opened, 2)
+})
+
+test('A refused share copies instead. If copying is refused too, the text is shown.', async () => {
+  const share = async () => { throw refuse('NotAllowedError') }
+  const g = finished({ share })
+  await g.el.share.click()
+  assert.ok(g.effects.clipboard.endsWith(fixture))
+  assert.equal(g.el.msg.textContent, 'Copied')
+  const blocked = finished({ share, denyCopy: true })
+  await blocked.el.share.click()
+  assert.equal(blocked.el.manual.hidden, false)
+  assert.ok(blocked.el.manual.value.endsWith(fixture))
+})
+
+test('A double tap opens one sheet, and a late refusal leaves the new round alone.', async () => {
+  const pending = []
+  const g = finished({ share: () => new Promise((resolve, reject) => pending.push(reject)) })
+  const first = g.el.share.click()
+  await g.el.share.click()
+  assert.equal(pending.length, 1)
+  g.el.again.click()
+  pending[0](refuse('NotAllowedError'))
+  await first
+  assert.equal(g.el.msg.textContent, '')
+  assert.equal(g.el.manual.hidden, true)
+  assert.equal(g.effects.clipboard, undefined)
+  g.press('j'); g.advance(20000)
+  g.el.share.click()
+  assert.equal(pending.length, 2, 'An unanswered sheet from the last round must not block this one')
+})
+
+test('On an iPhone, saving opens the sheet that can put the picture in Photos.', async () => {
+  for (const device of [{ platform: 'iPhone' }, { platform: 'MacIntel', maxTouchPoints: 5 }]) {
+    let sent
+    const g = finished({ device, share: async data => { sent = data } })
+    await g.el.save.click()
+    assert.deepEqual(Object.keys(sent), ['files'])
+    assert.equal(g.effects.download, undefined)
+  }
+  const refused = finished({ device: { platform: 'iPhone' }, share: async () => { throw refuse('NotAllowedError') } })
+  await refused.el.save.click()
+  assert.equal(refused.effects.download, 'NeoQuest-2026-12-31-1.png')
+  const android = finished({ device: { platform: 'Linux armv81' }, share: async () => assert.fail('No sheet') })
+  await android.el.save.click()
+  assert.equal(android.effects.download, 'NeoQuest-2026-12-31-1.png')
 })
