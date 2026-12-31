@@ -168,14 +168,22 @@ describe("neoquest command dispatch", function()
       nq.command("battle")
       assert.same({ { code = "XYZ789" }, { code = "XYZ789" } }, opened)
     end)
+  end)
 
-    it("closes the Vim RPG dashboard first, which would cover Duel", function()
+  it("closes the Vim RPG dashboard before opening another mode, which it would cover", function()
+    for command, module in pairs({
+      arcade = "neoquest.arcade",
+      learn  = "neoquest.learn",
+      duel   = "neoquest.arcade.duel",
+      battle = "neoquest.arcade.duel",
+    }) do
       local order = {}
       package.loaded["neoquest.ui"].close_dashboard = function() table.insert(order, "close") end
-      package.loaded["neoquest.arcade.duel"].open = function() table.insert(order, "duel") end
-      nq.command("battle")
-      assert.same({ "close", "duel" }, order)
-    end)
+      package.loaded[module] = { open = function() table.insert(order, "open") end }
+      nq.command(command)
+      package.loaded[module] = nil
+      assert.same({ "close", "open" }, order, command)
+    end
   end)
 
   -- -------------------------------------------------------------------------

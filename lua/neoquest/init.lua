@@ -99,8 +99,14 @@ function M.setup(opts)
   require("neoquest.session").register_exit_autocmd()
 end
 
+-- These open their own screen, which the floating Vim RPG dashboard would cover.
+local OTHER_MODES = { arcade = true, learn = true, duel = true, battle = true }
+
 function M.command(args)
   local subcommand = args:match("^(%S*)") or ""
+
+  local ui = package.loaded["neoquest.ui"]
+  if ui and OTHER_MODES[subcommand] then ui.close_dashboard() end
 
   -- Special case: :NeoQuest duel [CODE|INVITE], also reachable as :NeoQuest battle
   if subcommand == "duel" or subcommand == "battle" then
@@ -111,9 +117,6 @@ function M.command(args)
     elseif vim.env.NEOQUEST_DUEL_TARGET and vim.env.NEOQUEST_DUEL_TARGET ~= "" then
       opts.code = vim.env.NEOQUEST_DUEL_TARGET
     end
-    -- The Vim RPG dashboard (key b) floats above Duel and would cover it.
-    local ui = package.loaded["neoquest.ui"]
-    if ui then ui.close_dashboard() end
     require("neoquest.arcade.duel").open(opts)
     return
   end
