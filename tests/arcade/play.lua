@@ -1,26 +1,69 @@
--- Chapter 2: every exercise typed in the real arena, and the rules a chapter has to keep.
--- Run via make test-arcade with an isolated user data directory.
--- Nothing here names an exercise. A copy called chNN.lua tests Chapter NN.
-assert(vim.env.NQ_TEST_HOME and vim.env.NQ_TEST_HOME == vim.env.XDG_DATA_HOME,
-  'Run via make test-arcade with isolated NQ_TEST_HOME == XDG_DATA_HOME')
-
+-- Plays every chapter with fixed exercises: each exercise typed in the real arena, the boss, and
+-- the way there on the dashboard. A new chapter file is picked up without a change here.
+-- Run via make test-arcade, or play one chapter:
+--   nvim --headless -u NONE -i NONE -n -l tests/arcade/play.lua 3
+-- What can be checked without playing is in scripts/check-chapter.lua.
 local fn = vim.fn
-local repo = fn.getcwd()
+local script = fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p')
+local repo = fn.fnamemodify(script, ':h:h:h')
 package.path = repo .. '/lua/?.lua;' .. repo .. '/lua/?/init.lua;' .. package.path
 
-local battle = require('neoquest.arcade.battle')
 local drills = require('neoquest.arcade.drills')
-local editbox = require('neoquest.arcade.editbox')
+local NUMBER = tonumber(arg[1])
+
+-- Each chapter is played by a process of its own with its own empty save, four at once.
+if not vim.env.NQ_PLAY_CHAPTER then
+  local AT_ONCE, MINUTES = 4, 10
+  local chapters = vim.tbl_filter(function(c)
+    local fixed = vim.iter(c.lessons):any(function(ls) return ls.reps ~= nil end)
+    return fixed and (not NUMBER or c.id == NUMBER)
+  end, drills.chapters)
+  assert(#chapters > 0 and (NUMBER or not arg[1]), 'no chapter with fixed exercises: ' .. tostring(arg[1]))
+  local jobs, failed = {}, false
+  local function start(i)
+    local home = fn.tempname()
+    fn.mkdir(home, 'p')
+    local job = { home = home, out = {} }
+    local function collect(_, data) vim.list_extend(job.out, data) end
+    job.id = fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', script, tostring(chapters[i].id) }, {
+      cwd = repo,
+      env = { NQ_PLAY_CHAPTER = '1', NQ_TEST_HOME = home, XDG_DATA_HOME = home },
+      stdout_buffered = true, stderr_buffered = true, on_stdout = collect, on_stderr = collect,
+      on_exit = function(_, code) job.code = code end,
+    })
+    jobs[i] = job
+  end
+  local function running()
+    return #vim.tbl_filter(function(job) return not job.code end, jobs)
+  end
+  local in_time = vim.wait(MINUTES * 60000, function()
+    while #jobs < #chapters and running() < AT_ONCE do start(#jobs + 1) end
+    return #jobs == #chapters and running() == 0
+  end, 20)
+  vim.wait(20)
+  for i, job in ipairs(jobs) do
+    if not job.code then fn.jobstop(job.id) end
+    fn.delete(job.home, 'rf')
+    print((table.concat(job.out, '\n'):gsub('%s+$', '')))
+    if job.code ~= 0 then
+      failed = true
+      print(string.format('FAIL chapter %d%s', chapters[i].id, job.code and '' or ': not finished in ' .. MINUTES .. ' minutes'))
+    end
+  end
+  os.exit(in_time and not failed and 0 or 1)
+end
+assert(vim.env.NQ_TEST_HOME and vim.env.NQ_TEST_HOME == vim.env.XDG_DATA_HOME, 'a chapter needs its own empty save')
+
+local battle = require('neoquest.arcade.battle')
 local home = require('neoquest.arcade.home')
 local store = require('neoquest.arcade.store')
 
-local NUMBER = tonumber(debug.getinfo(1, 'S').source:match('ch(%d+)%.lua$'))
 local chapter, previous
 for _, c in ipairs(drills.chapters) do
-  if c.id == NUMBER then chapter = c elseif c.id == NUMBER - 1 then previous = c end
+  if c.id == NUMBER then chapter = c elseif c.id < NUMBER then previous = c end
 end
-assert(chapter and previous, 'no chapter ' .. NUMBER)
 local boss = chapter.boss
+assert(previous and boss.reps, 'a chapter with fixed exercises needs a chapter before it and boss.reps')
 
 local function id_of(rep) return vim.inspect({ rep.lines, rep.cursor, rep.goal }) end
 
@@ -41,10 +84,10 @@ local function fight(seed, is_crit, is_hit)
   return reps
 end
 
--- 1) Nothing repeats within a fight, and everything in a pool can come up
-local pools = { {}, {}, {} }
+-- 1) Nothing repeats within a fight, and every exercise of the boss can come up
 do
   local shortest, longest = math.huge, 0
+  local met = { {}, {}, {} }
   for seed = 1, 300 do
     for style = 1, 6 do
       local reps = fight(seed, function(n)
@@ -59,62 +102,24 @@ do
         local id = id_of(r.rep)
         assert(not seen[id], string.format('seed %d: exercise %d of a fight repeats: %s', seed, n, r.rep.solution))
         seen[id] = true
-        pools[r.phase][id] = r.rep
+        met[r.phase][id] = true
       end
     end
   end
-  for phase, pool in ipairs(pools) do
-    assert(vim.tbl_count(pool) >= 14, 'phase ' .. phase .. ' has only ' .. vim.tbl_count(pool) .. ' exercises')
-    for seed = 1, 20 do
-      for n = 1, 40 do
-        local rep = drills.rep(boss.id, n, seed, phase)
-        assert(pool[id_of(rep)], 'phase ' .. phase .. ' has an exercise that no fight reaches: ' .. rep.solution)
-      end
+  for phase, reps in ipairs(boss.reps) do
+    for i, rep in ipairs(reps) do
+      assert(met[phase][id_of(rep)], string.format('phase %d #%d (%s) never comes up in a fight', phase, i, rep.solution))
     end
   end
   print(string.format('PASS chapter %d, 1: fights of %d to %d exercises, none twice, and every one can come up', NUMBER, shortest, longest))
 end
 
--- Every exercise of the chapter
+-- Every fixed exercise of the chapter
 local all = {}
-for _, ls in ipairs(chapter.lessons) do
-  assert(#ls.reps >= 20, ls.id .. ' has fewer than 20 exercises')
-  for i, rep in ipairs(ls.reps) do all[#all + 1] = { where = ls.id .. ' #' .. i, rep = rep } end
-end
-for phase, pool in ipairs(pools) do
-  for _, id in ipairs(vim.fn.sort(vim.tbl_keys(pool))) do
-    all[#all + 1] = { where = boss.id .. ' phase ' .. phase, rep = pool[id] }
-  end
-end
+for _, ls in ipairs(chapter.lessons) do vim.list_extend(all, ls.reps or {}) end
+for _, reps in ipairs(boss.reps) do vim.list_extend(all, reps) end
 
--- 2) What the checker does not look at
-do
-  local seen = {}
-  for _, e in ipairs(all) do
-    local rep, where = e.rep, e.where .. ' (' .. e.rep.solution .. ')'
-    local text = table.concat(rep.lines, '\n')
-    assert(not seen[text], where .. ' has the same text as ' .. tostring(seen[text]))
-    seen[text] = where
-    local rows = editbox.wanted_rows(rep, 99)
-    assert(#rows <= 4, where .. ' changes ' .. #rows .. ' lines')
-    for _, line in ipairs(rep.goal.lines or {}) do
-      assert(not line:find('%s$'), where .. ' wants a space at the end of a line')
-    end
-    -- After ? both are on one row of 80 columns
-    local width = fn.strdisplaywidth(rep.solution .. rep.coach)
-    assert(width <= 61, string.format('%s: keys and coach text are %d wide, 61 fit', where, width))
-  end
-  for _, ls in ipairs(chapter.lessons) do
-    for seed = 1, 50 do
-      local par = 0
-      for n = 1, 10 do par = par + drills.rep(ls.id, n, seed).par end
-      assert(par == ls.goal_keys, string.format('%s seed %d has par %d, not %d', ls.id, seed, par, ls.goal_keys))
-    end
-  end
-  print(string.format('PASS chapter %d, 2: %d different exercises fit the screen, and every round has the same par', NUMBER, #all))
-end
-
--- 3) The dashboard leads from the boss before to this chapter and on to its boss
+-- 2) The dashboard leads from the boss before to this chapter and on to its boss
 do
   for _, c in ipairs(drills.chapters) do
     if c.id < NUMBER then
@@ -132,7 +137,7 @@ do
     store.save_round({ lesson = ls.id, ms = 9000, keys = 20 })
   end
   assert(home.continue_target(store.load()).id == boss.id and store.unlocked(store.load(), boss.id))
-  print(string.format('PASS chapter %d, 3: Continue goes from %s to %s, and after the last lesson to %s', NUMBER, previous.boss.id, first, boss.id))
+  print(string.format('PASS chapter %d, 2: Continue goes from %s to %s, and after the last lesson to %s', NUMBER, previous.boss.id, first, boss.id))
 end
 
 -- ------------------------------------------------------------------------
@@ -216,24 +221,25 @@ local function play(id, seed)
   return solved, phases, last
 end
 
--- 4) Every exercise, one key at a time, ten in a round
+-- 3) Every exercise, one key at a time, ten in a round
 do
   for first = 1, #all, 10 do
     local ten = {}
-    for i = first, first + 9 do ten[#ten + 1] = all[(i - 1) % #all + 1].rep end
+    for i = first, first + 9 do ten[#ten + 1] = all[(i - 1) % #all + 1] end
     lua([[require('neoquest.arcade.chapters').lesson_by_id['1.1'].rep = nil
       require('neoquest.arcade.chapters').lesson_by_id['1.1'].reps = ...]], ten)
     local solved = play('1.1', 1)
     for i, rep in ipairs(ten) do assert(vim.deep_equal(solved[i].lines, rep.lines), 'round ' .. first) end
   end
-  print(string.format('PASS chapter %d, 4: all %d exercises are crits with par keys, and no key looks like a mistake', NUMBER, #all))
+  print(string.format('PASS chapter %d, 3: all %d exercises are crits with par keys, and no key looks like a mistake', NUMBER, #all))
 end
 
--- 5) The boss falls after all three phases
+-- 4) The boss falls after all three phases
 do
   local solved, phases, last = play(boss.id, 42)
   assert(phases[1] and phases[2] and phases[3], vim.inspect(phases))
   assert(last:find('VICTORY! ' .. boss.name .. ' defeated!', 1, true), last)
-  print(string.format('PASS chapter %d, 5: %s is beaten in %d exercises', NUMBER, boss.name, #solved))
+  print(string.format('PASS chapter %d, 4: %s is beaten in %d exercises', NUMBER, boss.name, #solved))
 end
 fn.jobstop(chan)
+os.exit(0)

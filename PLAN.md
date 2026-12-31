@@ -199,18 +199,19 @@ bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86
 | 2 | NQ-21 and NQ-30 | NQ-20 and NQ-11 are merged |
 | 2 | NQ-02, then NQ-03, then NQ-04 | NQ-01 is merged |
 | 3 | NQ-12, then NQ-22, the pilot chapter | NQ-21 is merged |
-| Gate A | The owner plays Chapter 2 and says it is fun | NQ-22 is ready |
-| 4 | NQ-23 to NQ-28 | Gate A is passed |
-| 5 | NQ-29 | Chapters 2 to 8 are merged |
+| Gate A | The owner plays Chapter 2 and says it is fun | Approved 2027-01-01 |
+| 4 | NQ-13 and NQ-14 | Gate A is passed |
+| 5 | NQ-23 to NQ-28, two at a time | NQ-13 and NQ-14 are merged |
+| 6 | NQ-29 | Chapters 2 to 8 are merged |
 | Gate B | v1.0: 34 topics, 8 bosses, NQ-31 passed, release approved | NQ-29 is merged |
-| 6 | NQ-05 | v1.0 is out |
+| 7 | NQ-05 | v1.0 is out |
 
 NQ-31 (real people) can start now with Chapter 1 and Duel.
 
 ### Decisions
 
 1. **Neovim 0.10 is the Arcade minimum (approved 2026-12-31).** Before 0.10, `vim.on_key` cannot tell typed keys from replayed ones, so lessons on `.`, macros, `s` and `D` would show wrong key counts. People who use the installer get the bundled 0.12.7. Plugin users on 0.9 keep Vim RPG but lose Arcade. NQ-11 and NQ-21 make the change.
-2. **Expedition mode before or after Chapters 3 to 8 (the owner decides at Gate A).** It would change the engine, so it is cheaper to add before six more chapters exist.
+2. **Expedition mode comes after Chapters 3 to 8 (approved 2027-01-01).** Chapter 2 needed no change to the engine, so adding the mode later costs no more.
 
 ### NQ-10 · Remove dead ends and outdated instructions
 
@@ -238,6 +239,26 @@ When NeoQuest runs as a plugin, the player's files are open behind the game. Sin
 - [ ] After a blocked key the exercise goes on where it was, with no error text on the screen.
 - [ ] `:q`, `ZZ`, `ZQ`, `<C-w>c` and `<C-w>q` still leave the game.
 - [ ] After the game, the player's windows, tabs, cursor positions, jump list and unsaved changes are the same as before.
+
+### NQ-13 · Long texts and clear goals
+
+Files: `arena.lua`, `editbox.lua` and `home.lua` in `lua/neoquest/arcade/`, plus `tests/arcade/long_text.lua` (new) and `tests/arcade/enemies.lua` (new).
+
+- [ ] The edit window shows at most 8 lines on every screen, and `<C-d>` and `<C-u>` always move 4, so an exercise has one answer. Today the distance depends on the size of the terminal.
+- [ ] The screen names every line to add or remove, also when they are not next to each other. On a wide screen the title says which lines have to go.
+- [ ] An exercise can have a `task`, such as "Find the lantern". It is shown when the coach text is hidden, and the title then keeps the line number of the target to itself.
+- [ ] The lesson list is complete at 80 columns when a lesson lists keys such as `gg G <C-d> <C-u>`.
+- [ ] A chapter can have its own small enemies. Without them the arena uses the six it has today.
+
+### NQ-14 · Tools for writing chapters
+
+Files: `scripts/check-chapter.lua`, `scripts/shorter-ways.lua` (new), `lua/neoquest/arcade/drills.lua`, `lua/neoquest/arcade/chapters/`, `tests/arcade/play.lua` (new, replaces `tests/arcade/ch02.lua`), `tests/arcade.lua`, `AGENTS.md`.
+
+- [ ] A boss can list fixed exercises for each phase. The code that picks them is in `drills.lua`, and Chapter 2 plays exactly as before.
+- [ ] `check-chapter.lua --write` also fills in the exercises of the boss, and the checker knows every rule below that can be checked without playing.
+- [ ] `scripts/shorter-ways.lua` looks in real Neovim for a way to solve an exercise with fewer keys than par, with the commands taught so far.
+- [ ] One test plays every chapter with fixed exercises. A new chapter needs no test file.
+- [ ] The held-key tests do not depend on the speed of the computer.
 
 ### NQ-20 · Separate chapters from the engine
 
@@ -286,7 +307,7 @@ Files: `arena.lua`, `editbox.lua`, `session.lua`, `init.lua` and `duel.lua` in `
 
 ### NQ-22 to NQ-28 · Chapters 2 to 8
 
-Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN.lua`. NQ-22 also changes `scripts/arcade-smoke.sh`, so that it can play any chapter.
+Files per ticket: only `lua/neoquest/arcade/chapters/chNN.lua`. NQ-22 also added `tests/arcade/ch02.lua` and changed `scripts/arcade-smoke.sh`, so that it can play any chapter. A topic can have more than one lesson.
 
 | Ticket | Chapter | Topics to cover |
 | --- | --- | --- |
@@ -308,14 +329,17 @@ Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN
 - [ ] The keys of a solution and its coach text together have at most 61 characters. At 80x24 the rest is cut off after `?`.
 - [ ] No goal depends on something the player cannot see, such as a space at the end of a line.
 - [ ] NQ-24 only: a weak-spot drill for `I` uses Chapter 4's exercises. Lesson 2.5 already lists `I`, and `lesson_by_skill` keeps the first lesson that lists a key.
+- [ ] `scripts/shorter-ways.lua NN` finds nothing. A shorter search pattern does not count.
+- [ ] The chapter has at least three small enemies of its own that fit its story.
 
 ### NQ-29 · Bring the new lessons to Duel
 
 Files: `link/`, `scripts/gen-deck.lua`, `lua/neoquest/arcade/duel.lua`, `install.sh`, `tests/duel.lua`, `tests/deck.lua`. The owner publishes the helper release.
 
 - [ ] The deck includes Chapters 2 to 8, and a match uses only lessons both players have cleared.
-- [ ] The helper reads lesson ids from the deck instead of a fixed list, and accepts all 34.
+- [ ] The helper reads lesson ids from the deck instead of a fixed list, and accepts every lesson.
 - [ ] Players with different versions see a message telling them to update.
+- [ ] In Duel `<C-d>` and `<C-u>` move 4 lines, as in Arcade.
 
 ### NQ-30 · Chapter map and command summary
 
@@ -345,5 +369,5 @@ Owner only.
 
 ### After v1.0
 
-- NQ-40 Expedition mode, with choices and risk. Write the design first. It may move ahead of Chapter 3 at Gate A.
+- NQ-40 Expedition mode, with choices and risk. Write the design first.
 - NQ-41 Public Duel server. Only if people play on Wi-Fi, and only after a new security review.

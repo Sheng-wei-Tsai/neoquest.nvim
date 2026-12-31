@@ -632,9 +632,72 @@ local BOSS_REPS = {
   },
 }
 
--- n counts on through the whole fight. These are the earliest n for each phase, so a player
--- without mistakes starts every phase with its first pair.
-local FIRST_N = { 1, 5, 8 }
+-- Small troubles of a first show: a bird that boos, a cable that wanders off, and the nerves.
+chapter.enemies = {
+  {
+    name = 'Heckle Gull',
+    idle = {
+      [[  __      __  ]],
+      [[  \ \(oo)/ /  ]],
+      [[   `-.\/.-'   ]],
+      [[      ^^      ]],
+    },
+    hurt = {
+      [[ *__      __* ]],
+      [[  \ \(><)/ /  ]],
+      [[   `-.<>.-'   ]],
+      [[ *    ^^    * ]],
+    },
+    ko = {
+      [[  ,   vv   ,  ]],
+      [[   .-'--`-.   ]],
+      [[ _/_/(xx)\_\_ ]],
+      [[   ' K.O. '   ]],
+    },
+  },
+  {
+    name = 'Cable Eel',
+    idle = {
+      [[ .--.   .--.  ]],
+      [[(o o |_/ .. \ ]],
+      [[ `u-'\__/  | |]],
+      [[          =|_|]],
+    },
+    hurt = {
+      [[ .--. * .--.  ]],
+      [[(> < |_/ ** \ ]],
+      [[ `O-'\__/  | |]],
+      [[ *    *   =|_|]],
+    },
+    ko = {
+      [[   +  *   +   ]],
+      [[  K.O.     *  ]],
+      [[(x x)___.--.__]],
+      [[ `-~'      =||]],
+    },
+  },
+  {
+    name = 'Stage Fright',
+    idle = {
+      [[    .-""-.    ]],
+      [[   / o  o \  Q]],
+      [[   |  ()  |_/ ]],
+      [[   '^v^^v^'   ]],
+    },
+    hurt = {
+      [[ *  .-""-.  * ]],
+      [[   / >  < \  Q]],
+      [[   |  /\  |_/ ]],
+      [[ * '^v^^v^' * ]],
+    },
+    ko = {
+      [[   +   *   +  ]],
+      [[     K.O.     ]],
+      [[  .-'x  x`-.  ]],
+      [[ (^v^_--_^v^)Q]],
+    },
+  },
+}
 
 chapter.boss = {
   id = 'boss2',
@@ -667,11 +730,7 @@ chapter.boss = {
       '!! _/_/  \\_\\_ !!',
     },
   },
-  rep = function(n, rng, phase)
-    local reps = BOSS_REPS[phase]
-    local pair = (n - FIRST_N[phase]) % (#reps / 2)
-    return vim.deepcopy(reps[2 * pair + rng(1, 2)])
-  end,
+  reps = BOSS_REPS,
 }
 
 return chapter
