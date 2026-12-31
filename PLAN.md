@@ -172,3 +172,162 @@ bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86
 - [x] Update README: put the one-line install first and note that it works only once this is on the public `master`. Add Arcade to the user guide.
 - [x] Write `docs/ARCADE_AUDIT.md`: each completion condition in the spec with command, result and limits. List environments not tested.
 - [x] Run every test target and `shellcheck` one last time. Commit. Report the SHA, results, screenshots and anything unfinished.
+
+## Phase 7 · Eight chapters and launch
+
+**Goal:** Arcade teaches 34 topics in eight chapters, each ending in a boss, in any macOS or Linux terminal. People new to Vim can start without help. Reaching v1.0 ends feature work.
+
+**State on 2026-12-31:** Chapter 1 of 8 is playable, with 5 topics and one boss. Duel is a beta for two players on the same Wi-Fi. Version 0.9.0 (Beta) is tagged, and the `stable` branch starts at that tag.
+
+**Architecture:** Each chapter becomes one file that holds only content. The arena, coach, dashboard, saves and Duel read chapters from a registry and name no lesson themselves. Authors write the starting text, the cursor and the solution keys. A script runs those keys in real Neovim to work out the goal and par, so a chapter cannot teach a command wrongly.
+
+### Rules for every ticket
+
+- Claude Opus 5.6 at medium effort builds every ticket. Someone other than the builder reviews the diff and the test output. At most two tickets run at once.
+- One ticket, one branch. Change only the listed files. If another file has to change, stop and say so.
+- The Phase 3 global constraints still apply, except the Neovim minimum (see Decisions).
+- Vim RPG, Engineering and The Forge are frozen: bug fixes only.
+- Before handing over, run `make link`, `make test`, `make test-engineering`, `make test-forge`, `make test-arcade`, `make test-install`, `make test-deck` and `make test-duel`. If play changed, also run `scripts/arcade-smoke.sh` in a real terminal.
+- Report the commit, test results, a screenshot of anything visible, and what is unfinished.
+- Do not push, merge, tag, publish or turn on GitHub Pages. The owner does that.
+
+### Order
+
+| Step | Tickets | Starts when |
+| --- | --- | --- |
+| 1 | NQ-20 and NQ-01, then NQ-11 and NQ-10 | Now. They change different files. |
+| 2 | NQ-21 and NQ-30 | NQ-20 and NQ-11 are merged |
+| 2 | NQ-02, then NQ-03, then NQ-04 | NQ-01 is merged |
+| 3 | NQ-22, the pilot chapter | NQ-21 is merged |
+| Gate A | The owner plays Chapter 2 and says it is fun | NQ-22 is ready |
+| 4 | NQ-23 to NQ-28 | Gate A is passed |
+| 5 | NQ-29 | Chapters 2 to 8 are merged |
+| Gate B | v1.0: 34 topics, 8 bosses, NQ-31 passed, release approved | NQ-29 is merged |
+| 6 | NQ-05 | v1.0 is out |
+
+NQ-31 (real people) can start now with Chapter 1 and Duel.
+
+### Decisions
+
+1. **Neovim 0.10 is the Arcade minimum (approved 2026-12-31).** Before 0.10, `vim.on_key` cannot tell typed keys from replayed ones, so lessons on `.`, macros, `s` and `D` would show wrong key counts. People who use the installer get the bundled 0.12.7. Plugin users on 0.9 keep Vim RPG but lose Arcade. NQ-11 and NQ-21 make the change.
+2. **Expedition mode before or after Chapters 3 to 8 (the owner decides at Gate A).** It would change the engine, so it is cheaper to add before six more chapters exist.
+
+### NQ-10 · Remove dead ends and outdated instructions
+
+Files: `lua/neoquest/init.lua`, `plugin/neoquest.lua`, `tests/neoquest/`, `AGENTS.md` (new), `CLAUDE.md`, `docs/design/`.
+
+- [ ] `:NeoQuest battle` opens Duel. `leaderboard` and `login` are removed from the commands and from completion. All three only say "coming in Phase 10" today (`init.lua:103-113`).
+- [ ] A short `AGENTS.md` covers the four modes, the file map, the test commands, the frozen modes and the owner's language and approval rules.
+- [ ] `CLAUDE.md` points to `AGENTS.md`. Its 500 lines describe only Vim RPG and still say "No multiplayer". Move that text to `docs/design/vim-rpg.md`; do not delete it.
+
+### NQ-11 · Install only approved releases
+
+Files: `install.sh`, `scripts/neoquest`, `tests/install.sh`, `.gitattributes` (new), `.github/workflows/test.yml`.
+
+- [ ] The installer downloads the `stable` branch by default. Today it downloads `master`, so every push reaches new players at once (`install.sh:11`). The owner moves `stable` forward for each release. `NEOQUEST_REF` can still select another branch for testing.
+- [ ] `docs/` and `tests/` are left out of the source archive. The game download drops from 4.25 MB to 0.4 MB or less, starting with the first release that includes this change.
+- [ ] The installer and launcher use the bundled Neovim when the system one is older than 0.10, and CI runs the Arcade tests on 0.10 and stable.
+
+### NQ-20 · Separate chapters from the engine
+
+Files: `lua/neoquest/arcade/`, `scripts/gen-deck.lua`, `scripts/check-chapter.lua` (new), `tests/arcade.lua`, `tests/arcade/` (new), `Makefile`. Players should see no change.
+
+```lua
+-- lua/neoquest/arcade/chapters/ch02.lua
+return {
+  id = 2,
+  name = 'Cut and Copy',
+  lessons = {
+    {
+      id = '2.1', name = 'Copy a Line', desc = 'Copy with yy and paste with p',
+      skills = { 'yy', 'p' }, goal_seconds = 20, goal_keys = 25,
+      reps = {
+        { lines = { 'one', 'two' }, cursor = { 1, 0 }, solution = 'yyp', skill = 'yy',
+          coach = 'yy copies the line. p puts it below.' },
+      },
+    },
+  },
+  boss = { id = 'boss2', name = '...', hp = 200, phases = { 130, 65 }, phase_skills = {}, art = {} },
+}
+```
+
+A lesson has either a fixed `reps` list or a `rep(n, rng, skill)` function. Chapter 1 keeps its generators as `rep`. `scripts/check-chapter.lua` fills in `goal` and `par`.
+
+- [ ] The registry finds `ch01.lua` to `ch08.lua` by itself, so adding a chapter edits no shared file.
+- [ ] Regenerating the Duel deck leaves `link/internal/deck/deck.json` identical byte for byte, so no new helper release is needed.
+- [ ] No lesson id, boss name or "Chapter 1" text is left in the engine files, apart from the `boss1` default that old saves need (`store.lua:306,666`).
+- [ ] A sample chapter in the tests, added as one file, can be played, saved, unlocked and seen on the dashboard.
+- [ ] A player with 34 cleared lessons can start a Duel. The helper refuses more than 16 (`proto.go:303`), so the client sends only lessons that are in the deck.
+- [ ] `scripts/check-chapter.lua 2` fails when a solution misses its goal, uses a key not taught yet, starts already solved, or does not fit 80 columns. `make test-arcade` runs it for every chapter.
+- [ ] `make test-arcade` also runs every file in `tests/arcade/`, so later tickets add a file instead of editing a shared one.
+- [ ] Old saves load unchanged.
+
+### NQ-21 · Support edits that take several steps
+
+Files: `arena.lua`, `editbox.lua`, `session.lua`, `init.lua` and `duel.lua` in `lua/neoquest/arcade/`, plus `tests/arcade/editing.lua` (new).
+
+- [ ] Only keys the player types are counted: `A;<Esc>j.` is 5, `qaA;<Esc>jq@a` is 9 and `/two<CR>` is 5. Today replayed keys count and search keys do not (`arena.lua:1287`, `editbox.lua:494`).
+- [ ] Playing any official solution one key at a time never shows a mistake. Today the coach calls the first `dd` of `ddp` a mistake (`editbox.lua:63`).
+- [ ] A player's own key mappings cannot change a lesson. Today a global mapping on `j` breaks lesson 1.1 when NeoQuest runs as a plugin.
+- [ ] At 80x24, a goal that changes three lines is fully visible.
+- [ ] When the target is off screen, the arena shows its line number and direction.
+- [ ] Opening Arcade on a Neovim older than 0.10 explains why it cannot run and points to Vim RPG.
+
+### NQ-22 to NQ-28 · Chapters 2 to 8
+
+Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN.lua`.
+
+| Ticket | Chapter | Topics to cover |
+| --- | --- | --- |
+| NQ-22 | 2, pilot | copy and paste, delete, Visual by character, Visual by line, Visual block, indent |
+| NQ-23 | 3 | operator with a motion (`dw`, `cw`); operator with `i` or `a` and an object (`ciw`, `da"`) |
+| NQ-24 | 4 | open a line, paste in the right place, replace, substitute, insert and append, insert and append at line ends, delete and change to the line end |
+| NQ-25 | 5 | `f` `F` `t` `T`; operators with them; line start and end |
+| NQ-26 | 6 | move through a file, go to a line number, move by paragraph |
+| NQ-27 | 7 | search with `/` `n` `N`; search the word under the cursor with `*` `#` |
+| NQ-28 | 8 | change numbers, macros, matching brackets, repeat with `.`, join lines, change case |
+
+- [ ] `scripts/check-chapter.lua` passes. Each lesson has at least 20 exercises and uses only keys taught so far.
+- [ ] Every exercise, name and piece of boss art is original.
+- [ ] The boss has three phases built from the chapter's own skills.
+- [ ] The chapter is played from start to finish in a real terminal at 80x24 and 120x35.
+- [ ] NQ-27 only: `?` stays the help key. Teach `N` for going back.
+
+### NQ-29 · Bring the new lessons to Duel
+
+Files: `link/`, `scripts/gen-deck.lua`, `lua/neoquest/arcade/duel.lua`, `install.sh`, `tests/duel.lua`, `tests/deck.lua`. The owner publishes the helper release.
+
+- [ ] The deck includes Chapters 2 to 8, and a match uses only lessons both players have cleared.
+- [ ] The helper reads lesson ids from the deck instead of a fixed list, and accepts all 34.
+- [ ] Players with different versions see a message telling them to update.
+
+### NQ-30 · Chapter map and command summary
+
+Files: `lua/neoquest/arcade/home.lua`, `scripts/neoquest`, `tests/arcade/map.lua` (new).
+
+- [ ] The dashboard shows all eight chapters, with progress, best time and a mark for lessons solved without help.
+- [ ] A chapter opens when the previous boss is beaten. People who already know Vim can unlock every chapter from the map after confirming once.
+- [ ] `neoquest cheatsheet` prints every command taught, generated from the chapter files, so it can be saved or printed.
+
+### NQ-01 to NQ-05 · Bring people in
+
+| Ticket | Result |
+| --- | --- |
+| NQ-01 | Summit Sprint, a browser demo in `docs/demo/summit-sprint/`, tested and free of known bugs |
+| NQ-02 | The demo works on phones and has a share button |
+| NQ-03 | The demo is live on GitHub Pages, so its link can be used to find testers for NQ-31. Publish only that folder. The owner turns Pages on. |
+| NQ-04 | The README leads with the demo link, a short video and the install command |
+| NQ-05 | Launch posts, each approved by the owner before it goes out |
+
+### NQ-31 · Test with real people
+
+Owner only.
+
+- [ ] Browser demo: at least 4 of 5 people new to Vim collect the first gem within 10 seconds.
+- [ ] Terminal: at least 4 of 5 people new to Vim install the game and finish lesson 1.1 without help. Note where each person hesitates.
+- [ ] Duel: two physical computers on one home Wi-Fi finish two matches, each hosting once.
+
+### After v1.0
+
+- NQ-40 Expedition mode, with choices and risk. Write the design first. It may move ahead of Chapter 3 at Gate A.
+- NQ-41 Public Duel server. Only if people play on Wi-Fi, and only after a new security review.
