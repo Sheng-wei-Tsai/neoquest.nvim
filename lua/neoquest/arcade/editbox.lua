@@ -6,6 +6,7 @@ if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
 local api = vim.api
 local fn = vim.fn
+local session = require('neoquest.arcade.session')
 
 local EDIT_NS = api.nvim_create_namespace('neoquest_editbox_marks')
 local box_seq = 0
@@ -34,10 +35,26 @@ function M.mode_display()
   return m:upper(), c
 end
 
+-- True for an exercise that is more than plain moves (hjkl, words) to a target, or such
+-- moves and one insertion at rep.mark. The coach can plan a route for those simple ones only.
+function M.is_multi_step(rep)
+  local solution = rep and rep.solution or ''
+  if rep and rep.goal and rep.goal.lines then
+    return not (rep.mark and solution:match('^[hjkl]*i[^<]*<Esc>$'))
+  end
+  return not solution:match('^[hjklwbeWBE]*$')
+end
+
+local function is_recording()
+  return fn.reg_recording() ~= ''
+end
+
 function M.is_goal_met(rep, buf, win)
   if not rep or not buf or not api.nvim_buf_is_valid(buf) or not win or not api.nvim_win_is_valid(win) then
     return false
   end
+  -- The q that ends a recording belongs to this exercise, not to the next one.
+  if is_recording() and M.is_multi_step(rep) then return false end
   local mode = api.nvim_get_mode().mode
   if mode ~= (rep.mode or 'n') then
     return false
@@ -59,9 +76,11 @@ function M.is_goal_met(rep, buf, win)
 end
 
 -- Describes the first change outside the target, which the goal check would reject without a reason.
--- Movement reps have no line to edit, so any change there counts.
+-- Movement reps have no line to edit, so any change there counts. An edit in several steps can
+-- pass through any text on the way, so nothing counts there.
 function M.stray_change(rep, buf)
   if not rep or not buf or not api.nvim_buf_is_valid(buf) then return nil end
+  if rep.goal and rep.goal.lines and M.is_multi_step(rep) then return nil end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
   local target = rep.goal and rep.goal.lines and rep.mark and rep.mark[1] or nil
   if #lines < #rep.lines then return 'A line was deleted' end
@@ -198,14 +217,43 @@ local function move_hint(rep, lines, win, tr, tc, place)
     M.format_move_steps(moves), place), on_track
 end
 
+-- For edits in several steps. There are many good ways, so this never judges the way there.
+-- It only says what is still different once the player has used more keys than par.
+local function difference(rep, lines, keys)
+  if is_recording() then
+    return vim.deep_equal(lines, rep.goal.lines) and 'Text matches! Press q to stop recording.' or nil
+  end
+  if keys <= (rep.par or 0) or vim.deep_equal(lines, rep.lines) then return nil end
+  local extra = #lines - #rep.goal.lines
+  if extra ~= 0 then
+    local n = math.abs(extra)
+    return string.format('%d line%s too %s. Press u to take back a change.', n, n == 1 and '' or 's', extra > 0 and 'many' or 'few')
+  end
+  for i, line in ipairs(lines) do
+    if line ~= rep.goal.lines[i] then
+      return string.format('Line %d is not as wanted yet. Press u to take back a change.', i)
+    end
+  end
+end
+
 -- Returns recovery guidance when the player made a wrong move or typed wrong text
 -- on the target line, plus true when it is only the next step of a good route.
 -- hide_moves keeps the route secret (goal-only reps before the player asks for help).
-function M.recovery_hint(rep, buf, win, mode_kind, hide_moves)
+-- keys is how many the player has used in this rep.
+function M.recovery_hint(rep, buf, win, mode_kind, hide_moves, keys)
   if not rep or not buf or not api.nvim_buf_is_valid(buf) or not win or not api.nvim_win_is_valid(win) then
     return nil
   end
   local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+
+  if M.is_multi_step(rep) then
+    if mode_kind ~= 'n' then return nil end
+    if rep.goal.lines then return difference(rep, lines, keys or 0), true end
+    if is_recording() and vim.deep_equal(api.nvim_win_get_cursor(win), rep.goal.cursor) then
+      return 'On target! Press q to stop recording.', true
+    end
+    return nil
+  end
 
   if rep.goal and rep.goal.lines then
     local target_row = (rep.mark and rep.mark[1]) or 1
@@ -249,8 +297,8 @@ function M.is_countable_key(raw_key, mode, extra_ignored)
   -- Ignore Neovim internal/special key codes (3-byte 0x80 ... sequences like mouse/arrows/K_IGNORE)
   local b1 = raw_key:byte(1)
   if b1 == 0x80 then return false end
-  -- Ignore command-line mode keys
-  if mode:sub(1, 1) == 'c' then return false end
+  -- A search is part of the solution. The : command line is only for leaving.
+  if mode:sub(1, 1) == 'c' then return fn.getcmdtype():match('^[/?=]$') ~= nil end
   -- In Normal mode, ignore meta/quit/help/window-prefix keys and redundant <Esc>
   if mode == 'n' then
     if raw_key == '?' or raw_key == 'Q' or raw_key == 'Z' or raw_key == ':' or raw_key == '\3' or raw_key == '\23' or raw_key == '\27' then
@@ -261,6 +309,163 @@ function M.is_countable_key(raw_key, mode, extra_ignored)
     end
   end
   return true
+end
+
+-- 'jk' -> { 'j', 'k' }. A special key is three bytes that start with 0x80.
+local function split_keys(raw)
+  local out, i = {}, 1
+  while i <= #raw do
+    local b = raw:byte(i)
+    local n = (b == 0x80 or (b >= 0xE0 and b < 0xF0)) and 3 or b >= 0xF0 and 4 or b >= 0xC0 and 2 or 1
+    out[#out + 1] = raw:sub(i, i + n - 1)
+    i = i + n
+  end
+  return out
+end
+
+-- Normal mode keys that take the next key as an argument, so f: and r? are two real keys.
+local TAKES_KEY = {}
+for k in ('fFtTrmq@`\'"gz'):gmatch('.') do TAKES_KEY[k] = true end
+
+-- Turns vim.on_key calls into the keys that count. read() returns those keys, and true when
+-- the call was no typed key but a replay by . or @, or the inside of a command such as D.
+-- Needs Neovim 0.10, which passes an empty `typed` for these.
+function M.key_reader(extra_ignored)
+  local reader, is_argument = {}, false
+
+  function reader.reset() is_argument = false end
+
+  function reader.read(key, typed, mode, blocked)
+    if key == '' then return {}, false end
+    if typed == '' then return {}, key:byte(1) ~= 0x80 end
+    local arg = is_argument
+    is_argument = false
+    -- Internal codes, including the callbacks of the game's own mappings such as ZZ
+    if key:byte(1) == 0x80 then return {}, false end
+
+    local keys = {}
+    for _, k in ipairs(split_keys(typed)) do
+      if arg and k ~= '\27' and k ~= '\3' then
+        keys[#keys + 1] = k
+        arg = false
+      elseif not (blocked and blocked[k] and mode:match('^[nvV\22]')) then
+        if M.is_countable_key(k, mode, extra_ignored) then keys[#keys + 1] = k end
+        arg = mode == 'n' and TAKES_KEY[k] == true and not (k == 'q' and is_recording())
+      end
+    end
+    is_argument = arg
+    return keys, false
+  end
+
+  return reader
+end
+
+-- The last search must not light up, or stay on the command line, in the next exercise.
+function M.clear_search()
+  if vim.v.hlsearch == 0 then return end
+  vim.schedule(function()
+    vim.v.hlsearch = 0
+    if api.nvim_get_mode().mode == 'n' then api.nvim_echo({ { '' } }, false, {}) end
+  end)
+end
+
+-- Neovim does not repaint windows by itself while a search is being typed.
+function M.repaint_in_search()
+  if fn.getcmdtype():match('^[/?]$') then pcall(vim.cmd, 'redraw') end
+end
+
+-- Ends a recording that is still running when an exercise starts over.
+function M.stop_recording(rep)
+  if is_recording() and M.is_multi_step(rep) and api.nvim_get_mode().mode == 'n' then
+    pcall(vim.cmd, 'normal! q')
+  end
+end
+
+-- What a goal changes: { kind, row, text } for each line to show. kind is WANTED for a line that
+-- must read like this, ADD or REMOVE when all other lines stay the same.
+local function changes(rep)
+  local from, to, out = rep.lines, rep.goal.lines, {}
+  if #from == #to then
+    for i, line in ipairs(to) do
+      if line ~= from[i] then out[#out + 1] = { kind = 'WANTED', row = i, text = line } end
+    end
+    return out
+  end
+  local head, tail = 0, 0
+  local short = math.min(#from, #to)
+  while head < short and from[head + 1] == to[head + 1] do head = head + 1 end
+  while tail < short - head and from[#from - tail] == to[#to - tail] do tail = tail + 1 end
+  local gone = head + tail == #to
+  local kind = gone and 'REMOVE' or (head + tail == #from and 'ADD' or 'WANTED')
+  local lines = gone and from or to
+  for i = head + 1, #lines - tail do out[#out + 1] = { kind = kind, row = i, text = lines[i] } end
+  return out
+end
+
+-- Text on the panel around the buffer has to be as wide as it looks in the buffer.
+local function expand_tabs(text)
+  while text:find('\t', 1, true) do
+    text = text:gsub('^([^\t]*)\t', function(head) return head .. (' '):rep(8 - fn.strdisplaywidth(head) % 8) end)
+  end
+  return text
+end
+
+-- The changed lines as rows for a small screen, at most max of them.
+function M.wanted_rows(rep, max)
+  if not (rep and rep.goal and rep.goal.lines) then return {} end
+  local list, rows = changes(rep), {}
+  for i, c in ipairs(list) do
+    if i == max and #list > max then
+      rows[i] = string.format('  ... and %d more lines', #list - max + 1)
+      break
+    end
+    local label = string.format(c.row < 10 and '  %s (line %d):' or '  %s (L%d):', c.kind, c.row)
+    rows[i] = string.format(#list > 1 and '%-18s %s' or '%s %s', label, expand_tabs(c.text))
+  end
+  return rows
+end
+
+-- The whole goal for a wide screen: rows of { text, changed }, scrolled to the first change
+-- when it has more than max lines, and the number of the first line shown.
+function M.goal_rows(rep, max)
+  local is_changed, first = {}, nil
+  for _, c in ipairs(changes(rep)) do
+    first = first or c.row
+    if c.kind ~= 'REMOVE' then is_changed[c.row] = true end
+  end
+  local lines, rows = rep.goal.lines, {}
+  local top = math.max(1, math.min((first or 1) - 1, #lines - max + 1))
+  for i = top, math.min(#lines, top + max - 1) do
+    rows[#rows + 1] = { text = expand_tabs(lines[i]), changed = is_changed[i] }
+  end
+  return rows, top
+end
+
+-- Widest line of the text and its goal
+function M.text_width(rep)
+  local w = 0
+  for _, lines in ipairs({ rep.lines, rep.goal and rep.goal.lines or {} }) do
+    for _, line in ipairs(lines) do w = math.max(w, fn.strdisplaywidth(line)) end
+  end
+  return w
+end
+
+-- ' - target on line 25, below' when the next line to reach is scrolled out of view, else ''.
+function M.offscreen_hint(rep, buf, win)
+  if not (rep and rep.goal and buf and api.nvim_buf_is_valid(buf) and win and api.nvim_win_is_valid(win))
+    or api.nvim_win_get_buf(win) ~= buf then
+    return ''
+  end
+  local row = rep.goal.cursor and rep.goal.cursor[1]
+  if not row then
+    local lines = api.nvim_buf_get_lines(buf, 0, -1, false)
+    for i = 1, math.max(#lines, #rep.goal.lines) do
+      if lines[i] ~= rep.goal.lines[i] then row = math.min(i, #lines) break end
+    end
+  end
+  local top, bottom = unpack(api.nvim_win_call(win, function() return { fn.line('w0'), fn.line('w$') } end))
+  if not row or row > api.nvim_buf_line_count(buf) or (row >= top and row <= bottom) then return '' end
+  return string.format('- target on line %d, %s ', row, row < top and 'above' or 'below')
 end
 
 function M.create_rep_buffer(rep)
@@ -371,8 +576,9 @@ function M.open(opts)
     paused = false,
     closing = false,
     transitioning = false,
-    extra_ignored = opts.extra_ignored_keys or {},
+    replaying = false,
   }
+  local reader = M.key_reader(opts.extra_ignored_keys)
 
   local function ensure_pause_buf()
     if box.pause_buf and api.nvim_buf_is_valid(box.pause_buf) then
@@ -455,8 +661,10 @@ function M.open(opts)
   vim.wo[box.win].signcolumn = 'no'
   vim.wo[box.win].winhighlight = 'NormalFloat:Normal,FloatBorder:NeoQuestArcadeBorder,FloatTitle:NeoQuestArcadeTitle'
 
-  local function check_state()
+  local function check_state(when_idle)
     if box.closing or box.paused or box.transitioning or not box.rep then return end
+    -- The rest of a replay must not run on into the next exercise.
+    if box.replaying and not when_idle then return end
     if not box.buf or not api.nvim_buf_is_valid(box.buf) or not box.win or not api.nvim_win_is_valid(box.win) then return end
     if api.nvim_get_current_win() ~= box.win then return end
 
@@ -494,25 +702,30 @@ function M.open(opts)
   vim.on_key(function(key, typed)
     if box.closing or box.paused or box.transitioning then return end
     if not box.win or api.nvim_get_current_win() ~= box.win then return end
-    if type(key) == 'string' and key:byte(1) == 0x80 then return end
-    local raw = (type(typed) == 'string' and #typed > 0) and typed or key
-    local mode = api.nvim_get_mode().mode
-    local m1 = mode:sub(1, 1)
-    if (m1 == 'n' or m1 == 'v' or m1 == 'V' or m1 == '\22') and box.blocked_set[raw] then
-      return
+    if box.replaying and typed ~= '' then
+      -- The replay is over, and this key comes after it.
+      check_state(true)
+      box.replaying = false
+      if box.closing or box.paused or box.transitioning then return end
     end
-    if not M.is_countable_key(raw, mode, box.extra_ignored) then
-      return
-    end
-    box.rep_keys = box.rep_keys + 1
-    if opts.on_key then
-      opts.on_key(raw, box.rep_keys)
+    local keys, replayed = reader.read(key, typed, api.nvim_get_mode().mode, box.blocked_set)
+    if replayed then box.replaying = true end
+    if #keys == 0 and not replayed then return end
+    for _, raw in ipairs(keys) do
+      box.rep_keys = box.rep_keys + 1
+      if opts.on_key then
+        opts.on_key(raw, box.rep_keys)
+      end
     end
     if not box.flush_scheduled then
       box.flush_scheduled = true
+      -- Runs when no key is waiting, so after the whole replay
       vim.schedule(function()
         box.flush_scheduled = false
-        check_state()
+        session.hold()
+        check_state(true)
+        box.replaying = false
+        M.repaint_in_search()
       end)
     end
   end, ns)
@@ -521,8 +734,12 @@ function M.open(opts)
     if box.closing then return end
     load_opts = load_opts or {}
     box.transitioning = true
+    M.stop_recording(box.rep)
+    M.clear_search()
+    reader.reset()
     box.rep = rep
     box.rep_keys = 0
+    box.replaying = false
     if load_opts.overrun_limit ~= nil then
       box.overrun_limit = load_opts.overrun_limit
     end
@@ -535,7 +752,7 @@ function M.open(opts)
 
     local old_buf = box.buf
     local nb = M.create_rep_buffer(rep)
-    attach_buf_maps(nb, blocked_keys)
+    session.own_maps(nb, function() attach_buf_maps(nb, blocked_keys) end)
     box.buf = nb
 
     if box.win and api.nvim_win_is_valid(box.win) then
@@ -548,6 +765,7 @@ function M.open(opts)
         vim.wo[box.win].number = true
         vim.wo[box.win].relativenumber = false
         vim.wo[box.win].numberwidth = 3
+        session.guard_edit(nb, box.win)
         M.set_cursor_clean(box.win, rep and rep.cursor)
       end
     end
@@ -592,6 +810,7 @@ function M.open(opts)
         end
         vim.bo[box.buf].bufhidden = 'wipe'
         vim.bo[box.buf].modifiable = true
+        session.guard_edit(box.buf, box.win)
         if box.rep and box.rep.cursor then
           M.set_cursor_clean(box.win, box.rep.cursor)
         end

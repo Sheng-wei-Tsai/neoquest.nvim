@@ -441,10 +441,7 @@ local function wrap_chunks(text, max_w)
   return out
 end
 
-cleanup = function(s)
-  if not s or s.closing then return end
-  s.closing = true
-  active = nil
+local function tear_down(s)
   session.clear_quit_handler(s.quit_handler)
   stop_timer(s.fx_timer)
   stop_fog_blink(s)
@@ -479,7 +476,16 @@ cleanup = function(s)
     s.on_exit = nil
     cb()
   end
+end
+
+cleanup = function(s)
+  if not s or s.closing then return end
+  s.closing = true
+  active = nil
+  -- Whatever goes wrong, the player gets their mappings and options back.
+  local ok, err = pcall(tear_down, s)
   session.leave()
+  if not ok then error(err, 0) end
 end
 
 local function close_match_box(s)
@@ -711,12 +717,10 @@ local function ensure_match_box(s)
       end, kopts)
       for _, k in ipairs({ '1', '2', '3' }) do
         vim.keymap.set('n', k, function()
-          if s.spell_armed then
-            cast_spell_by_key(k)
-          else
-            api.nvim_feedkeys(k, 'n', false)
-          end
-        end, kopts)
+          if not s.spell_armed then return k end -- still a typed key, so a count such as 3j counts it
+          vim.schedule(function() cast_spell_by_key(k) end)
+          return '<Ignore>'
+        end, vim.tbl_extend('force', kopts, { expr = true }))
       end
       -- Disable '?' in Hardcore mode
       if s.mode == 'hardcore' then
@@ -1559,10 +1563,8 @@ render = function(s)
     -- Wanted line for edit reps
     local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
     if local_rep and local_rep.goal and local_rep.goal.lines then
-      local want_row = rows - 4
-      if want_row > 6 then
-        local tline = local_rep.goal.lines[3] or local_rep.goal.lines[1] or ''
-        set_row(want_row, '  WANTED: ' .. tline, 'NeoQuestArcadeGood')
+      for i, text in ipairs(s.wanted_rows or {}) do
+        set_row(rows - 4 - #s.wanted_rows + i, text, 'NeoQuestArcadeGood')
       end
     end
 
@@ -1588,6 +1590,14 @@ render = function(s)
       coach_hl = 'NeoQuestArcadeDim'
     end
     set_row(rows - 2, coach_line, coach_hl)
+    if s.box and not s.too_small then
+      local title = ' Duel Arena ' .. (s.cur_rep and s.cur_rep.curse == 'FOG' and ''
+        or editbox.offscreen_hint(local_rep, s.box.buf, s.box.win))
+      if s.title_shown ~= title then
+        s.title_shown = title
+        s.box.set_win_config({ title = title, title_pos = 'center' })
+      end
+    end
 
     local mlabel = editbox.mode_display()
     local short_spells = {}
@@ -1707,6 +1717,14 @@ layout = function(s)
       local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
       local avail_h = math.max(4, rows - 12)
       local want_h = local_rep and math.min(avail_h, math.max(4, #local_rep.lines)) or 6
+      s.wanted_rows = {}
+      if local_rep and local_rep.goal and local_rep.goal.lines then
+        local room = rows - 11 -- for the buffer, its lower border and the goal
+        s.wanted_rows = editbox.wanted_rows(local_rep, room - 5)
+        want_h = math.min(math.max(want_h, math.min(avail_h, #local_rep.goal.lines)), room - 1 - #s.wanted_rows)
+        -- Chapter 1 marks the line in the buffer, so its number is not needed here.
+        if #s.wanted_rows == 1 then s.wanted_rows[1] = s.wanted_rows[1]:gsub('^  WANTED %(.-%):', '  WANTED:') end
+      end
       local edit_w = math.min(cols - 6, 72)
       local edit_col = math.max(2, math.floor((cols - edit_w) / 2))
       local edit_row = 6
@@ -1720,6 +1738,7 @@ layout = function(s)
         title = ' Duel Arena ',
         title_pos = 'center',
       })
+      s.title_shown = nil
     end
   end
 
@@ -1775,8 +1794,6 @@ function M.open(opts)
     on_exit = function() require('neoquest.arcade.home').open({ instant = true }) end
   end
 
-  session.enter()
-
   local loaded_deck, deck_err = M.load_deck(opts.deck_path)
 
   local s = {
@@ -1811,6 +1828,7 @@ function M.open(opts)
     closing = false,
   }
 
+  session.enter()
   local ok_init, init_err = pcall(function()
     setup_highlights(colour)
     local bg_buf = api.nvim_create_buf(false, true)
@@ -1832,6 +1850,7 @@ function M.open(opts)
       focusable = false,
       zindex = 40,
     })
+    session.plain_window(s.bg_win)
     vim.wo[s.bg_win].wrap = false
     vim.wo[s.bg_win].cursorline = false
     vim.wo[s.bg_win].winhighlight = 'NormalFloat:Normal'
