@@ -376,15 +376,7 @@ local function flash_hit(s, text, hl)
   end
 end
 
-local function leave_insert_and_cmd()
-  local mode = api.nvim_get_mode().mode
-  if mode ~= 'n' then
-    pcall(vim.cmd, 'stopinsert')
-    if api.nvim_get_mode().mode ~= 'n' then
-      pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-    end
-  end
-end
+local leave_insert_and_cmd = session.to_normal
 
 local function stop_helper(s)
   if s.helper then

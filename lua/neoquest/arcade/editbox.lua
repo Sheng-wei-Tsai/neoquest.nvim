@@ -777,13 +777,7 @@ function M.open(opts)
     box.paused = (paused == true)
     if not box.win or not api.nvim_win_is_valid(box.win) then return end
     if box.paused then
-      local mode = api.nvim_get_mode().mode
-      if mode ~= 'n' then
-        pcall(vim.cmd, 'stopinsert')
-        if api.nvim_get_mode().mode ~= 'n' then
-          pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-        end
-      end
+      session.to_normal()
       if box.buf and api.nvim_buf_is_valid(box.buf) then
         vim.bo[box.buf].bufhidden = 'hide'
         vim.bo[box.buf].modifiable = false
@@ -822,12 +816,6 @@ function M.open(opts)
     box.closing = true
     pcall(vim.on_key, nil, ns)
     pcall(api.nvim_del_augroup_by_id, aug)
-    if api.nvim_get_mode().mode ~= 'n' then
-      pcall(vim.cmd, 'stopinsert')
-      if api.nvim_get_mode().mode ~= 'n' then
-        pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-      end
-    end
     session.focus(nil)
     close_win_safe(box.win)
     delete_buf_safe(box.buf)

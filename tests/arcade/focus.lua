@@ -158,7 +158,8 @@ local OPEN = {
       { t = 'countdown', round = 1, ms = 10 },
       { t = 'deal', round = 1, idx = 1, rep = 't-1', par = PAR },
     }), c.data .. '/server')
-    fn.writefile({ '#!/bin/sh', 'read -r target', 'cat "$NQ_SERVER"', 'while IFS= read -r line; do :; done' }, c.data .. '/link')
+    fn.writefile({ '#!/bin/sh', 'read -r target', 'cat "$NQ_SERVER"',
+      'while [ ! -f "$HOME/more" ]; do sleep 0.02; done; cat "$HOME/more"', 'while IFS= read -r line; do :; done' }, c.data .. '/link')
     fn.setfperm(c.data .. '/link', 'rwxr-xr-x')
     c.lua([[
       local dir = ...
@@ -187,7 +188,7 @@ local KEYS = {
   -- tabs
   '<C-w>gt', '<C-w>gT', '<C-w>g<Tab>', 'gt', 'gT', '2gt', 'g<Tab>', '<C-PageDown>', '<C-PageUp>',
   -- buffers, marks and jumps
-  '<C-o>', '3<C-o>', '<C-^>', "'B", '`B', "'C", '`C', "'Z", 'gf', 'K', '<C-l>', '<C-k>', '<Tab>',
+  '<C-o>', '3<C-o>', '<C-^>', "'B", '`B', "'C", '`C', "'Z", 'gf', 'K', '<F1>', '<Help>', 'ZR', 'zg', 'zug', 'zW', '<C-l>', '<C-k>', '<Tab>',
   -- the command-line window
   'q:', 'q/', 'q?', ':<C-f><Esc>', '/<C-f><Esc>',
   -- commands
@@ -260,15 +261,15 @@ end
 local ONLY = vim.env.NQ_FOCUS_SCREEN
 if not ONLY then
   local codes, output = {}, {}
-  for i, screen in ipairs({ 'dashboard', 'lesson', 'lobby', 'fight', 'leaving', 'plugins' }) do
+  for i, screen in ipairs({ 'dashboard', 'lesson', 'lobby', 'fight', 'leaving', 'plugins', 'together' }) do
     local function keep(_, data) output[i] = (output[i] or '') .. table.concat(data, '\n') end
     fn.jobstart({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', 'tests/arcade/focus.lua' },
       { env = { NQ_FOCUS_SCREEN = screen }, on_stdout = keep, on_stderr = keep,
         on_exit = function(_, code) codes[i] = code end })
   end
-  vim.wait(100000, function() return vim.tbl_count(codes) == 6 end, 20)
+  vim.wait(100000, function() return vim.tbl_count(codes) == 7 end, 20)
   vim.wait(50, function() return false end)
-  for i = 1, 6 do
+  for i = 1, 7 do
     local code = codes[i] or 'nothing, it hangs'
     print(vim.trim(output[i] or ''))
     if code ~= 0 then failures[#failures + 1] = 'screen ' .. i .. ' exited with ' .. code end
@@ -309,7 +310,7 @@ for _, screen in ipairs({ OPEN[ONLY] and ONLY }) do
       if key ~= '<Tab>' and not key:find('^[qg@`%]%[]') and key ~= "'C" and key ~= "'Z" or key:find('^g[tT]$') or key == ']b' then try('i<C-o>', key, 'i') end
     end
     for _, key in ipairs({ '<C-w>w', 'gt', '<C-o>', ':bnext<CR>' }) do try('i<C-Bslash><C-o>', key, 'i') end
-    for _, key in ipairs({ '<C-PageDown>', '<C-PageUp>' }) do try('i', key, 'i') end
+    for _, key in ipairs({ '<C-PageDown>', '<C-PageUp>', '<F1>', '<Help>' }) do try('i', key, 'i') end
   end
   check(screen .. ' closes', function()
     close(c, screen)
@@ -346,6 +347,96 @@ if ONLY == 'leaving' then
         c.settle()
         assert(not is_open(c, screen), key .. ' must leave the ' .. screen)
         same(before, c.lua(SNAPSHOT), screen .. ' left with ' .. key)
+      end)
+    end
+    c.stop()
+  end
+
+  -- Neovim must not go back to Insert or Replace mode in the player's file
+  for _, screen in ipairs({ 'lesson', 'fight' }) do
+    local c = start()
+    local before = c.lua(SNAPSHOT)
+    for _, prefix in ipairs({ 'i<C-o>', 'R<C-o>', 'v' }) do
+      for _, key in ipairs({ ':q<CR>', ':qa<CR>', 'ZZ', 'ZQ', '<C-w>c', 'Q' }) do
+        if not (prefix == 'v' and key:sub(1, 1) == ':') then
+          check('LEAVE', function()
+            open(c, screen)
+            c.type(prefix)
+            c.type(key)
+            if screen == 'fight' then close(c, screen) end
+            c.settle()
+            assert(not is_open(c, screen), prefix .. key .. ' must leave the ' .. screen)
+            assert(c.mode().mode == 'n', prefix .. key .. ' leaves the player in mode ' .. c.mode().mode)
+            c.type('l')
+            c.type('h')
+            same(before, c.lua(SNAPSHOT), screen .. ' left with ' .. prefix .. key)
+          end)
+        end
+      end
+    end
+    -- One key after the other, <C-c> interrupts Neovim while it waits for the key after <C-w>
+    check('LEAVE', function()
+      open(c, screen)
+      c.type('<C-w>')
+      vim.wait(30, function() return false end)
+      c.type('<C-c>')
+      vim.wait(30, function() return false end)
+      if screen == 'fight' then
+        assert(c.lua('return require("neoquest.arcade.duel").debug_state().confirm_forfeit'), '<C-w> <C-c> must ask first')
+        close(c, screen)
+      end
+      assert(not is_open(c, screen), '<C-w> <C-c> must leave the ' .. screen)
+      same(before, c.lua(SNAPSHOT), screen .. ' left with <C-w> <C-c>')
+    end)
+    -- Insert mode works as usual afterwards
+    c.type('iab')
+    assert(c.mode().mode == 'i' and line(c):sub(1, 2) == 'ab', 'Insert mode ends by itself after the game')
+    c.stop()
+  end
+
+  -- A lesson and a match that end by themselves
+  check('ENDS', function()
+    local c, before = lesson()
+    c.lua('NQ_REP.goal = { cursor = { 1, 5 } } NQ_REP.mark = { 1, 5 }')
+    -- The last key ends the lesson, and the player has already typed on
+    for _, more in ipairs({ '', 'iab', 'R', 'v', 'i<C-o>', 'A', ':', '/', 'd' }) do
+      close(c, 'lesson')
+      c.lua('require("neoquest.arcade.arena").play("1.1", { seed = 1, no_standalone_quit = true })')
+      c.type(('l'):rep(9))
+      c.type('i<Esc>ll' .. more)
+      assert(c.mode().blocking or c.lua('return require("neoquest.arcade.arena").debug_state().showing_result'), 'the lesson must end before ' .. more)
+      if c.mode().blocking then c.type('<Esc>') end
+      close(c, 'lesson')
+      assert(c.mode().mode == 'n', 'l' .. more .. ' leaves the player in mode ' .. c.mode().mode)
+      same(before, c.lua(SNAPSHOT), 'after l' .. more)
+    end
+    c.stop()
+  end)
+  local modes = { 'i', 'iab', 'R', 'v', 'i<C-o>', 'R<C-o>', 'i<C-o>v', ':', ':bn', '/ab', 'i<C-o>/ab', 'd', '<C-w>', 'i<C-r>' }
+  local ends = { { t = 'countdown', round = 2, ms = 3000 }, { t = 'match_end', winner = 'foe', reason = 'forfeit' } }
+  for _, message in ipairs(ends) do
+    local c = start()
+    local before = c.lua(SNAPSHOT)
+    for _, keys in ipairs(modes) do
+      check('ENDS', function()
+        fn.delete(c.data .. '/more')
+        open(c, 'fight')
+        c.type(keys)
+        fn.writefile({ vim.json.encode(message) }, c.data .. '/more')
+        vim.wait(120, function() return false end)
+        local where = keys .. ' when a ' .. message.t .. ' arrives'
+        if c.mode().blocking then c.type('l') c.settle() vim.wait(30, function() return false end) end
+        assert(c.lua('return require("neoquest.arcade.duel").debug_state().screen') ~= 'match', where .. ': still in the match')
+        assert(c.mode().mode == 'n', where .. ': mode ' .. c.mode().mode)
+        assert(c.lua('return vim.api.nvim_win_get_config(0).relative') == 'editor', where .. ': the cursor is not in the game')
+        close(c, 'fight')
+        assert(c.mode().mode == 'n', where .. ': mode ' .. c.mode().mode .. ' after the game')
+        c.type('l')
+        c.type('h')
+        same(before, c.lua(SNAPSHOT), where)
+        c.type('i')
+        assert(c.mode().mode == 'i', where .. ': the next Insert mode ends by itself')
+        c.type('<Esc>')
       end)
     end
     c.stop()
@@ -590,5 +681,88 @@ if ONLY == 'plugins' then
     c.stop()
   end)
   print((#failures == 0 and 'PASS' or 'DONE') .. ' focus: slow keys and windows of other plugins')
+end
+if ONLY == 'together' then
+  -- Keys that arrive together: Neovim takes the longest mapping, so nowait on the first key does not help
+  local OWN = [[
+    local map = vim.keymap.set
+    for _, lhs in ipairs({ '<Space>tn', 'gx', 'gt', 'qx', 'ZZ', 'ZR', 'zgg', '<C-w>d', '<C-w>c', '<C-w>xx', '<Esc>x', 'jx' }) do
+      map({ 'n', 'x' }, lhs, '<Cmd>tabnew<CR>')
+    end
+    map('n', 'dd', '<Cmd>let g:leaked = "dd"<CR>')
+    map('n', 'gg', '<Cmd>let g:leaked = "gg"<CR>')
+    map('i', 'jk', '<Cmd>let g:leaked = "jk"<CR>')
+    map('i', '<F1>x', '<Cmd>tabnew<CR>')
+    map('c', 'bn', '<Cmd>let g:leaked = "bn"<CR>')]]
+  for _, screen in ipairs({ 'dashboard', 'lesson', 'lobby', 'fight' }) do
+    local c = start()
+    c.lua(OWN)
+    local before = c.lua(SNAPSHOT)
+    open(c, screen)
+    local inside = c.lua(SNAPSHOT, true)
+    local function together(keys, mode, text)
+      check('TOGETHER', function()
+        local where = screen .. ' ' .. keys .. ' in one go'
+        if EDITS[screen] then reset_text(c) end
+        c.type(keys)
+        assert(is_open(c, screen), where .. ' closed the game')
+        assert(c.mode().mode == mode, where .. ' went on in mode ' .. c.mode().mode)
+        if text then assert(line(c) == text, where .. ' gave ' .. line(c)) end
+        if mode ~= 'n' then c.type('<C-Bslash><C-n>') end
+        assert(c.lua('return vim.g.leaked') == vim.NIL, where .. ' ran a mapping of the player')
+        same(inside, c.lua(SNAPSHOT, true), where)
+      end)
+    end
+    together('<Space>tn', 'n')
+    for _, keys in ipairs({ '<C-w>d', '<C-w>xx', ':bn<C-u><C-c>' }) do together(keys, 'n') end
+    if screen ~= 'lobby' and screen ~= 'dashboard' then
+      for _, keys in ipairs({ 'gx', 'gt', 'ZR' }) do together(keys, 'n', TEXT[1]) end
+      together('dd', 'n', TEXT[2])
+      together('Ggg', 'n', TEXT[1])
+      together('ijk', 'i', 'abcdjkefghijklmnopqrstuvwxyz')
+      together('ijkl', 'i', 'abcdjklefghijklmnopqrstuvwxyz')
+      together('i<C-o><C-w>d', 'i', TEXT[1])
+      together('i<C-o>gt', 'i', TEXT[1])
+      together('i<F1>x', 'i')
+      together('jx', 'n', 'secod line')
+    end
+    if screen == 'dashboard' then
+      -- The game's own key acts at once, alone and with more keys behind it
+      check('AT ONCE', function()
+        c.lua('vim.o.timeoutlen = 60000')
+        local graphics = 'return require("neoquest.arcade.store").load().settings.graphics or "auto"'
+        for _, keys in ipairs({ 'g', 'gx', 'gt', 'g' }) do
+          local was = c.lua(graphics)
+          c.type(keys)
+          assert(c.lua(graphics) ~= was, keys .. ' must change the graphics at once')
+          same(inside, c.lua(SNAPSHOT, true), 'dashboard ' .. keys)
+        end
+      end)
+    end
+    check('AT ONCE', function()
+      c.lua('vim.o.timeoutlen = 60000')
+      local leave = ({ dashboard = 'q', lobby = 'q', lesson = 'ZZ', fight = 'ZZ' })[screen]
+      c.type(leave)
+      if screen == 'fight' then
+        assert(c.lua('return require("neoquest.arcade.duel").debug_state().confirm_forfeit'), 'ZZ of the player won over the game')
+        close(c, screen)
+      end
+      assert(not is_open(c, screen), leave .. ' must leave the ' .. screen .. ' at once')
+      same(before, c.lua(SNAPSHOT), screen .. ' left with ' .. leave)
+    end)
+    c.stop()
+  end
+
+  check('SPELL FILE', function()
+    local c = lesson('vim.o.spellfile = vim.fn.getcwd() .. "/words.utf-8.add"')
+    for _, keys in ipairs({ 'zg', 'zw', 'zG', 'zW', 'zug', 'zuw', 'zuG', 'zuW', '3zg', 'viwzg' }) do c.type(keys) c.type('<Esc>') end
+    assert(fn.filereadable(c.data .. '/words.utf-8.add') == 0, 'the spell file was written')
+    c.lua([[local l = {} for i = 1, 60 do l[i] = 'line ' .. i end vim.api.nvim_buf_set_lines(0, 0, -1, false, l) vim.api.nvim_win_set_cursor(0, { 30, 0 })]])
+    local top = {}
+    for _, keys in ipairs({ 'zt', 'zz', 'zb' }) do c.type(keys) top[#top + 1] = c.lua('return vim.fn.line("w0")') end
+    assert(top[1] == 30 and top[1] > top[2] and top[2] > top[3], 'zt, zz and zb must still scroll: ' .. vim.inspect(top))
+    c.stop()
+  end)
+  print((#failures == 0 and 'PASS' or 'DONE') .. ' focus: keys that arrive together')
 end
 assert(#failures == 0, #failures .. ' failures\n' .. table.concat(failures, '\n'))

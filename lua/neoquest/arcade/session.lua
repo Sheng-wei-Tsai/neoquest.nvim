@@ -76,7 +76,7 @@ end
 local function window_key(on_quit)
   local ok, key
   repeat ok, key = pcall(fn.getcharstr) until not ok or not key:match('^%d$')
-  if not ok then return end
+  if not ok then key = '\3' end -- <C-c> interrupts the wait
   if key == 'g' then
     pcall(fn.getcharstr)
   elseif key == 'c' or key == 'q' or key == '\3' or key == '\17' then
@@ -114,11 +114,18 @@ function M.attach_quit_guard(buf, on_quit, opts)
   end
 
   -- The guard below also stops these. Here they stop before the player's autocommands see anything.
-  local function map(mode, lhs, rhs) vim.keymap.set(mode, lhs, rhs, { buffer = buf, silent = true }) end
+  local function map(mode, lhs, rhs) vim.keymap.set(mode, lhs, rhs, { buffer = buf, silent = true, nowait = true }) end
+  local function nothing() end
   map({ 'n', 'x' }, '<C-w>', function() window_key(on_quit) end)
-  for _, lhs in ipairs({ 'gt', 'gT', 'g<Tab>', '<C-^>', 'K' }) do map({ 'n', 'x' }, lhs, function() end) end
-  for _, lhs in ipairs({ '<C-PageDown>', '<C-PageUp>' }) do map({ 'n', 'x', 'i' }, lhs, function() end) end
+  for _, lhs in ipairs({ '<C-^>', 'K' }) do map({ 'n', 'x' }, lhs, nothing) end
+  for _, lhs in ipairs({ '<C-PageDown>', '<C-PageUp>', '<F1>', '<Help>' }) do map({ 'n', 'x', 'i' }, lhs, nothing) end
   map('c', '<C-f>', '<Nop>')
+  -- Tab pages, a restart of Neovim, and the player's spell file
+  local used = {}
+  for _, m in ipairs(api.nvim_buf_get_keymap(buf, 'n')) do used[m.lhs] = true end
+  for lhs in ('gt gT g<Tab> ZR zg zG zw zW zug zuG zuw zuW'):gmatch('%S+') do
+    if not used[lhs:sub(1, 1)] then map({ 'n', 'x' }, lhs, nothing) end -- g alone is a key of the dashboard
+  end
 end
 
 -- Decline opening on a Neovim that cannot count keys, or as a Neovim plugin while the
@@ -176,13 +183,7 @@ function M.stop_recording()
   local rec = ''
   pcall(function() rec = fn.reg_recording() end)
   if rec == '' then return end
-  local mode = api.nvim_get_mode().mode
-  if mode ~= 'n' then
-    pcall(vim.cmd, 'stopinsert')
-    if api.nvim_get_mode().mode ~= 'n' then
-      pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
-    end
-  end
+  M.to_normal()
   if fn.reg_recording() ~= '' then
     -- 'nx' = noremap + execute synchronously so buffer-local `q` maps never interfere
     pcall(api.nvim_feedkeys, 'q', 'nx', false)
@@ -242,34 +243,54 @@ local function unmapped(key, mode)
   return mode == 'c' and rhs:gsub('^<Esc>', '<C-C>'):gsub('^<C%-%[>$', '<C-C>') or rhs
 end
 
--- Makes each key that starts a global mapping do in the game's buffer what it does in plain
--- Neovim. The global mappings stay as they are: other windows need them, and plugins such as
--- nvim-cmp remember the mapping they find. Returns true when a key was added.
+local function plain_keys(raw) return table.concat(vim.tbl_map(M.plain_key, M.split_keys(raw))) end
+
+-- Neovim looks at the newest mapping first, and 'nowait' only counts when it is found before a
+-- longer mapping. So the single keys are created again after all others.
+local function raise_single_keys(guarded)
+  for _, k in pairs(guarded.firsts) do
+    if k.set then api.nvim_buf_del_keymap(guarded.buf, k.mode, k.lhs) end
+    k.set = true
+    api.nvim_buf_set_keymap(guarded.buf, k.mode, k.lhs, unmapped(k.lhs, k.mode), { noremap = true, nowait = true })
+  end
+  api.nvim_buf_call(guarded.buf, function()
+    for _, m in ipairs(guarded.singles) do fn.mapset(m) end
+  end)
+end
+
+-- Makes each global mapping do in the game's buffer what its keys do in plain Neovim: the first key,
+-- and the whole mapping, because Neovim takes the longest one when the keys arrive together. The
+-- global mappings stay as they are: other windows need them, and plugins such as nvim-cmp remember
+-- the mapping they find. Returns true when a key was added.
 local function cover(guarded, global)
   local changed = false
-  local function add(id, mode, lhs, rhs, nowait)
+  local function add(id, mode, lhs, rhs, remap)
     if guarded.covered[id] then return end
     guarded.covered[id] = true
     changed = true
-    api.nvim_buf_set_keymap(guarded.buf, mode, lhs, rhs, { noremap = true, nowait = nowait })
+    api.nvim_buf_set_keymap(guarded.buf, mode, lhs, rhs, { noremap = not remap })
   end
   for _, m in ipairs(global) do
     -- lhsraw has 0x80 inside a character written as 0x80 0xFE X.
     local raw = m.lhsraw:gsub('\128\254X', '\128')
     local first = M.split_keys(raw)[1] or ''
-    local name = first:byte(1) == 0x80 and first or first:gsub('\128', '\128\254X')
+    local name = fn.keytrans(first:byte(1) == 0x80 and first or first:gsub('\128', '\128\254X'))
+    local whole, keys = fn.keytrans(m.lhsraw), plain_keys(raw)
     for mode in m.mode:gsub('.', EACH_MODE):gmatch('[' .. COVERED_MODES .. ']') do
       if m.abbr == 1 then
-        local word = fn.keytrans(m.lhsraw)
-        add(mode .. 'a' .. word, mode .. 'a', word, word)
-      elseif first:sub(1, 2) ~= '\128\253' then -- <Plug> and the like, which nobody types
+        add(mode .. 'a' .. whole, mode .. 'a', whole, whole)
+      elseif first:sub(1, 2) ~= '\128\253' and not guarded.keys[mode .. keys] then -- <Plug> is not typed
         local id = mode .. M.plain_key(first)
-        if guarded.starts[id] and not guarded.keys[id] then
-          -- The game has a longer mapping such as ZZ, so Neovim must go on waiting for that.
-          local whole = fn.keytrans(m.lhsraw)
-          add(mode .. raw, mode, whole, whole)
-        elseif not guarded.keys[id] then
-          add(mode .. first, mode, fn.keytrans(name), unmapped(fn.keytrans(name), mode), true)
+        if guarded.keys[id] then
+          -- The game's own key. After <C-w> it reads one more, and must not get the one of the mapping.
+          add(mode .. raw, mode, whole, name:upper() == '<C-W>' and name .. '<Esc>' or name, true)
+        else
+          -- When the game has a longer mapping such as ZZ, Neovim must go on waiting for that.
+          if #raw > #first or guarded.starts[id] then add(mode .. raw, mode, whole, unmapped(whole, mode)) end
+          if not guarded.starts[id] and not guarded.firsts[id] then
+            guarded.firsts[id] = { mode = mode, lhs = name }
+            changed = true
+          end
         end
       end
     end
@@ -292,9 +313,10 @@ local function hold_maps(full, buf)
     api.nvim_buf_call(guarded.buf, function()
       for _, m in ipairs(guarded.own) do fn.mapset(m) end
     end)
-    guarded.covered = {}
+    guarded.covered, guarded.firsts = {}, {}
   end
   if cover(guarded, global) or reset then
+    raise_single_keys(guarded)
     guarded.maps, guarded.all = buffer_maps(guarded.buf), (all_maps(guarded.buf))
   end
   guarded.checked = now
@@ -371,18 +393,22 @@ function M.own_maps(buf, add)
     add(buf)
   end
   local own = all_maps(buf)
-  local keys, starts = {}, {} -- mode and lhs of each mapping, and mode and first key of the longer ones
+  local keys, starts, singles = {}, {}, {} -- mode and lhs of each mapping, mode and first key of the longer ones
   for _, m in ipairs(own) do
     local parts = M.split_keys(m.lhsraw)
+    if #parts == 1 then singles[#singles + 1] = m end
     for mode in m.mode:gsub('.', EACH_MODE):gmatch('.') do
-      if #parts == 1 then keys[mode .. M.plain_key(parts[1])] = true else starts[mode .. M.plain_key(parts[1])] = true end
+      keys[mode .. plain_keys(m.lhsraw)] = true
+      if #parts > 1 then starts[mode .. M.plain_key(parts[1])] = true end
     end
   end
   for old in pairs(guarded) do
     if not api.nvim_buf_is_valid(old) then guarded[old] = nil end
   end
-  guarded[buf] = { buf = buf, own = own, keys = keys, starts = starts, covered = {},
-    maps = buffer_maps(buf), all = own, checked = 0 }
+  guarded[buf] = { buf = buf, own = own, keys = keys, starts = starts, singles = singles, covered = {}, firsts = {},
+    checked = 0 }
+  raise_single_keys(guarded[buf])
+  guarded[buf].maps, guarded[buf].all = buffer_maps(buf), (all_maps(buf))
   hold_maps(true, buf)
 end
 
@@ -420,10 +446,22 @@ local function fix_buffer(win, on)
   vim.o.eventignore = ignored
 end
 
+-- Leaves every mode for Normal mode, also when the player is in the middle of a command.
+function M.to_normal()
+  local function mode() return api.nvim_get_mode().mode end
+  local function feed(keys, how) api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), how, false) end
+  if mode():find('^[vVsS\22\19]') then pcall(feed, '<Esc>', 'nx') end
+  -- In the other modes, :stopinsert would end the next Insert mode as soon as it starts.
+  if mode():find('^[iR]') or mode():find('^ni') then pcall(vim.cmd, 'stopinsert') end
+  -- A command line, or an operator that waits for a motion, only ends when it reads a key. The second
+  -- time is for Insert mode, which goes on when the command line was opened after <C-o>.
+  if mode():find('^c') or mode():find('^no') then pcall(feed, '<C-Bslash><C-n><C-Bslash><C-n>', 'ni') end
+end
+
 -- Keeps the cursor in this window of the game. Call it with nil before closing the window.
 function M.focus(win)
   focus = win
-  if not win then return end
+  if not win then return M.to_normal() end
   fix_buffer(win, true)
   -- A new window copies the jump list, which leads to the player's files.
   api.nvim_win_call(win, function() vim.cmd('clearjumps') end)
@@ -494,6 +532,12 @@ local function feed_first(keys)
   api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, false, true), 'ni', false)
 end
 
+-- After <C-o> the command-line window opens in Insert mode, and Neovim 0.10 carries out :quit only
+-- when that ends. Newer versions have left the window by now, and are back in the mode before <C-o>.
+function M.leave_cmdwin()
+  if fn.getcmdwintype() ~= '' then feed_first('<C-Bslash><C-n>') end
+end
+
 local function last_places()
   return fn.win_getid(fn.winnr('#')), api.nvim_list_tabpages()[fn.tabpagenr('#')]
 end
@@ -518,7 +562,9 @@ local function watch_focus()
     fresh = nil
   end, true)
   -- Nothing else works in the command-line window before Neovim has left it.
-  on('CmdwinEnter', function() feed_first('<Cmd>quit<CR>') end)
+  on('CmdwinEnter', function()
+    feed_first('<Cmd>quit<CR><Cmd>lua require("neoquest.arcade.session").leave_cmdwin()<CR>')
+  end)
   on('CmdlineLeave', check_command)
   on('CmdlineEnter', function()
     if fn.mode(1) == 'cv' then feed_first('visual<CR>') end -- gQ
