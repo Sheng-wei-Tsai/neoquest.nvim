@@ -16,7 +16,7 @@ end, {
   complete = function()
     return {
       "arcade", "duel", "learn", "start", "hint", "skip", "stats", "dashboard",
-      "reset", "scan", "battle", "leaderboard", "login",
+      "reset", "scan", "battle",
       "chapter", "chapters", "coach", "create",
     }
   end,
