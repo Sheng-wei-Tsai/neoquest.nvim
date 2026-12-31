@@ -3,6 +3,7 @@ local M = {}
 -- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
 if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
+local battle = require('neoquest.arcade.battle')
 local chapters = require('neoquest.arcade.chapters')
 
 local ROUND_REPS = 10 -- keep in step with total_reps in battle.lua
@@ -54,8 +55,27 @@ local function skill_rep(skill, n, rng)
   return from_list(#reps > 0 and reps or lesson.reps, n, rng)
 end
 
+-- The earliest exercise of each phase: a fight without mistakes, where every solve is a crit.
+local function first_n(boss)
+  local b, first = battle.new('boss', boss.phases, boss.hp), {}
+  while not b.finished do
+    first[b.phase] = first[b.phase] or b.solved_reps + 1
+    battle.start_rep(b, 1)
+    battle.apply(b, { type = 'solve', keys = 1 })
+  end
+  return first
+end
+
+-- n counts on through the whole fight. The best player starts each phase with its first pair.
+local function from_pairs(boss, n, rng, phase)
+  local reps = boss.reps[phase]
+  local pair = (n - first_n(boss)[phase]) % math.floor(#reps / 2)
+  return vim.deepcopy(reps[2 * pair + rng(1, 2)])
+end
+
 local function boss_rep(boss, n, rng, phase)
   if boss.rep then return boss.rep(n, rng, phase) end
+  if boss.reps then return from_pairs(boss, n, rng, phase) end
   local skills = boss.phase_skills[phase].skills
   return skill_rep(skills[(n - 1) % #skills + 1], math.floor((n - 1) / #skills) + 1, rng)
 end

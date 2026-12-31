@@ -4,14 +4,21 @@
 --   id, name
 --   lessons = { { id, name, desc, skills, goal_seconds, goal_keys, reps | rep }, ... }
 --     reps          fixed exercises, easiest first: { lines, cursor, solution, skill, coach,
---                   goal, par }. scripts/check-chapter.lua --write fills in goal and par.
+--                   goal, par, task }. scripts/check-chapter.lua --write fills in goal and
+--                   par. A round plays one of each pair in order, so exercises 1 and 2 are
+--                   one step told in two ways, with the same par.
+--                   task is optional and says what to do, such as 'Find the lantern', without
+--                   a period, at most 51 wide. The arena shows it while the coach text is hidden.
 --     rep           or a generator, function(n, rng, skill). skill is set for weak-spot drills.
 --     duel_starter  optional: every Duel player gets this lesson, cleared or not
 --     duel_lock     optional: the Duel LOCK spell may ban a key in this lesson
 --   boss = { id, name, hp, phases, phase_skills = { { label, skills, desc } x3 },
 --            art = { idle, hurt, phase }, attack }
---     rep           optional generator, function(n, rng, phase). Without it, each phase
---                   uses the chapter's own exercises for that phase's skills.
+--     reps          { {...}, {...}, {...} }, one list of fixed exercises for each phase. A
+--                   fight plays one of each pair in order; here their par may differ. Nothing
+--                   comes up twice if a phase has a pair for every 10 HP it lasts.
+--     rep           or a generator, function(n, rng, phase). Without either, each phase uses
+--                   the chapter's own exercises for that phase's skills.
 local M = {}
 -- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
 if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end

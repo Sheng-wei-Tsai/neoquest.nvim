@@ -632,10 +632,6 @@ local BOSS_REPS = {
   },
 }
 
--- n counts on through the whole fight. These are the earliest n for each phase, so a player
--- without mistakes starts every phase with its first pair.
-local FIRST_N = { 1, 5, 8 }
-
 chapter.boss = {
   id = 'boss2',
   name = 'Echo Crab',
@@ -667,11 +663,7 @@ chapter.boss = {
       '!! _/_/  \\_\\_ !!',
     },
   },
-  rep = function(n, rng, phase)
-    local reps = BOSS_REPS[phase]
-    local pair = (n - FIRST_N[phase]) % (#reps / 2)
-    return vim.deepcopy(reps[2 * pair + rng(1, 2)])
-  end,
+  reps = BOSS_REPS,
 }
 
 return chapter
