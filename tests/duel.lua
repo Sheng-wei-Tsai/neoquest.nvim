@@ -499,7 +499,7 @@ assert_eq(loaded.duel.best_combo, 6, 'duel best_combo persisted')
 
 local jp = store.path()
 local before_bytes = read_file(jp)
-local old_store_src = fn.system({ 'git', 'show', '11ce614:lua/neoquest/arcade/store.lua' })
+local old_store_src = fn.system({ 'git', 'show', 'refs/tags/11ce614:lua/neoquest/arcade/store.lua' })
 assert_eq(vim.v.shell_error, 0, 'git show 11ce614:store.lua succeeded')
 local old_store = assert(loadstring(old_store_src))()
 local old_st, old_err = old_store.load()
