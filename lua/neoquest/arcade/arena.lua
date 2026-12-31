@@ -161,10 +161,7 @@ local function delete_buf_safe(b)
   end
 end
 
-local function cleanup(s, result)
-  if not s or s.closing then return end
-  s.closing = true
-  active = nil
+local function tear_down(s, result)
   session.clear_quit_handler(s.quit_handler)
 
   stop_timer(s.fx_timer)
@@ -205,7 +202,16 @@ local function cleanup(s, result)
     s.on_exit = nil
     cb(result)
   end
+end
+
+local function cleanup(s, result)
+  if not s or s.closing then return end
+  s.closing = true
+  active = nil
+  -- Whatever goes wrong, the player gets their mappings and options back.
+  local ok, err = pcall(tear_down, s, result)
   session.leave()
+  if not ok then error(err, 0) end
 end
 
 local is_goal_met = editbox.is_goal_met
@@ -229,7 +235,8 @@ local function goal_only_text(rep)
     return string.format('Goal: Move to "%s" (L%d, C%d). Press ? for hint.', ch, tr, tc + 1)
   end
   if rep.goal.lines then
-    local tr = (rep.mark and rep.mark[1]) or 1
+    if editbox.is_multi_step(rep) then return 'Goal: Match WANTED in Normal mode. (? for hint)' end
+    local tr = rep.mark[1]
     return string.format('Goal: Match WANTED on line %d in Normal mode. (? for hint)', tr)
   end
   return ''
@@ -279,6 +286,13 @@ try_leave = function(s, result, cmd)
   else
     cleanup(s, result)
   end
+end
+
+-- Title of the edit window. It also points to a target that is scrolled out of view.
+local function edit_title(s)
+  local rep = s.rep
+  local name = rep and rep.goal and rep.goal.lines and ' Edit Buffer ' or ' Vim Arena '
+  return name .. editbox.offscreen_hint(rep, s.edit_buf, s.edit_win)
 end
 
 render_bg = function(s)
@@ -425,35 +439,35 @@ render_bg = function(s)
 
     -- Wanted box for edit reps
     if rep and rep.goal and rep.goal.lines then
-      if cols >= 96 then
-        local right_x = math.floor(cols / 2) + 2
-        local w_col = right_x
+      if s.side_by_side then
         local w_row = s.edit_top + 2
-        set_row(w_row - 1, string.rep(' ', math.max(0, w_col - 2)) .. 'WANTED RESULT (Normal mode):', 'NeoQuestArcadeGood')
-        for idx, gl in ipairs(rep.goal.lines) do
-          local r = w_row + idx - 1
-          if r < rows - 3 then
-            set_row(r, string.rep(' ', math.max(0, w_col - 2)) .. '| ' .. gl,
-              (rep.mark and rep.mark[1] == idx) and 'NeoQuestArcadeGood' or 'NeoQuestArcadeDim')
-          end
+        local pad = string.rep(' ', math.floor(cols / 2))
+        local goal, top = editbox.goal_rows(rep, rows - 3 - w_row)
+        set_row(w_row - 1, pad .. (top == 1 and 'WANTED RESULT (Normal mode):'
+          or string.format('WANTED RESULT (from line %d):', top)), 'NeoQuestArcadeGood')
+        for i, line in ipairs(goal) do
+          set_row(w_row + i - 1, pad .. '| ' .. line.text, line.changed and 'NeoQuestArcadeGood' or 'NeoQuestArcadeDim')
         end
       else
-        local want_row = s.edit_top + s.edit_height + 4
-        if want_row < rows - 3 then
-          local target_line = rep.mark and rep.goal.lines[rep.mark[1]] or rep.goal.lines[1]
-          set_row(want_row, '  WANTED (line ' .. (rep.mark and rep.mark[1] or 1) .. '): ' .. target_line, 'NeoQuestArcadeGood')
-        end
+        local want = s.wanted_rows or {}
+        -- One blank row above them if there is room
+        local want_row = math.min(s.edit_top + s.edit_height + 4, rows - 3 - #want)
+        for i, text in ipairs(want) do set_row(want_row + i - 1, text, 'NeoQuestArcadeGood') end
       end
     end
 
     set_rule(rows - 3, ml, mr)
     local is_edit_rep = rep and rep.goal and rep.goal.lines ~= nil
+    local multi_step = editbox.is_multi_step(rep)
+    -- Edits in several steps may need any mode, and longer moves an operator, Visual mode or a search.
     local wrong_mode = (mode_kind ~= 'n') and not (mode_kind == 'i' and is_edit_rep)
+      and not (multi_step and (is_edit_rep or mode_kind == 'o' or mode_kind == 'v' or mode_kind == 'c'))
     local stray = stray_change(rep, s.edit_buf)
     local recovery, on_track
     if not stray then
       recovery, on_track = editbox.recovery_hint(rep, s.edit_buf, s.edit_win, mode_kind,
-        is_goal_only(s) and not s.show_solution)
+        is_goal_only(s) and not s.show_solution, s.rep_keys)
+      if multi_step and s.show_solution then recovery = nil end
     end
     local coach_msg
     local coach_hl = 'NeoQuestArcadeGood'
@@ -470,7 +484,7 @@ render_bg = function(s)
     elseif recovery then
       coach_msg = '  Coach: ' .. recovery
       if not on_track then coach_hl = 'NeoQuestArcadeWarn' end
-    elseif mode_kind == 'i' and is_edit_rep then
+    elseif is_edit_rep and (mode_kind == 'i' or (multi_step and mode_kind ~= 'n')) then
       -- Check if text already matches wanted lines while still in Insert mode
       local cur_lines = (s.edit_buf and api.nvim_buf_is_valid(s.edit_buf)) and api.nvim_buf_get_lines(s.edit_buf, 0, -1, false) or {}
       if vim.deep_equal(cur_lines, rep.goal.lines) then
@@ -479,6 +493,8 @@ render_bg = function(s)
       elseif rep and is_goal_only(s) and not s.show_solution then
         coach_msg = '  ' .. goal_only_text(rep)
         coach_hl = 'NeoQuestArcadeTitle'
+      elseif multi_step and s.show_solution then
+        coach_msg = '  Solution: ' .. rep.solution .. '   (' .. rep.coach .. ')'
       else
         coach_msg = '  Coach: ' .. (rep and rep.coach or '')
       end
@@ -506,6 +522,12 @@ render_bg = function(s)
     end
     set_row(rows - 1, footer, mode_kind ~= 'n' and 'NeoQuestArcadeWarn' or 'NeoQuestArcadeDim')
     set_rule(rows, bl, br)
+
+    local edit_name = edit_title(s)
+    if s.title_shown ~= edit_name then
+      s.title_shown = edit_name
+      pcall(api.nvim_win_set_config, s.edit_win, { title = edit_name, title_pos = 'center' })
+    end
   end
 
   vim.bo[s.bg_buf].modifiable = true
@@ -605,13 +627,19 @@ local function layout_windows(s)
       local rep = s.rep
       local is_edit = rep and rep.goal and rep.goal.lines ~= nil
       local avail_h = math.max(4, rows - 14)
-      local want_h = rep and math.min(avail_h, math.max(4, #rep.lines)) or 6
-      if is_edit and cols < 96 then
-        want_h = math.min(want_h, math.max(4, rows - 16))
+      local count = 6
+      if rep then count = math.max(#rep.lines, is_edit and #rep.goal.lines or 0) end
+      local want_h = math.max(4, math.min(rows - 15, count)) -- the lower border needs a row too
+      -- The goal goes next to the buffer if both fit, else below it.
+      s.side_by_side = is_edit and cols >= 96 and editbox.text_width(rep) <= math.floor(cols / 2) - 8
+      if is_edit and not s.side_by_side then
+        local room = rows - 14 -- for the buffer, its lower border and the goal
+        s.wanted_rows = editbox.wanted_rows(rep, room - 5)
+        want_h = math.min(want_h, room - 1 - #s.wanted_rows)
       end
 
       local edit_w, edit_col
-      if is_edit and cols >= 96 then
+      if s.side_by_side then
         edit_w = math.max(30, math.floor(cols / 2) - 5)
         edit_col = 3
       else
@@ -620,7 +648,7 @@ local function layout_windows(s)
       end
 
       local edit_row = 9
-      if rows > 26 and not (is_edit and cols < 96) then
+      if rows > 26 and (s.side_by_side or not is_edit) then
         edit_row = 9 + math.floor((avail_h - want_h) / 3)
       end
 
@@ -636,6 +664,7 @@ local function layout_windows(s)
         title = is_edit and ' Edit Buffer ' or ' Vim Arena ',
         title_pos = 'center',
       })
+      s.title_shown = nil
     end
   end
 
@@ -964,6 +993,10 @@ end
 start_rep = function(s, idx, is_retry, keep_held_chain)
   if s.closing or s.showing_result then return end
   s.transitioning = true
+  editbox.stop_recording(s.rep)
+  editbox.clear_leftovers()
+  s.reader.reset()
+  s.replaying = false
   s.rep_index = idx
   s.rep_keys = 0
   s.pending_queue = {}
@@ -997,7 +1030,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   local old_buf = s.edit_buf
   local buf = editbox.create_rep_buffer(s.rep)
 
-  attach_edit_keymaps(s, buf)
+  session.own_maps(buf, function() attach_edit_keymaps(s, buf) end)
   s.edit_buf = buf
 
   if s.edit_win and api.nvim_win_is_valid(s.edit_win) then
@@ -1010,6 +1043,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     vim.wo[s.edit_win].number = true
     vim.wo[s.edit_win].relativenumber = false
     vim.wo[s.edit_win].numberwidth = 3
+    session.guard_edit(buf, s.edit_win)
     editbox.set_cursor_clean(s.edit_win, s.rep.cursor)
   end
 
@@ -1038,8 +1072,10 @@ local function solve_current_rep(s)
   end
 end
 
-local function check_progress(s)
+local function check_progress(s, when_idle)
   if not s or s.closing or s.transitioning or s.showing_result or s.too_small then return end
+  -- The rest of a replay must not run on into the next exercise.
+  if s.replaying and not when_idle then return end
   if not s.edit_buf or not s.edit_win then return end
   if api.nvim_get_current_win() ~= s.edit_win then return end
 
@@ -1082,8 +1118,6 @@ local function check_progress(s)
   end
   render_bg(s)
 end
-
-local is_countable_key = editbox.is_countable_key
 
 function M.play(id, opts)
   opts = opts or {}
@@ -1155,6 +1189,8 @@ function M.play(id, opts)
     transitioning = false,
     recorded = false,
     flush_scheduled = false,
+    replaying = false,
+    reader = editbox.key_reader(),
   }
 
   local ok_init, init_err = pcall(function()
@@ -1179,6 +1215,7 @@ function M.play(id, opts)
       focusable = false,
       zindex = 40,
     })
+    session.plain_window(s.bg_win)
     vim.wo[s.bg_win].wrap = false
     vim.wo[s.bg_win].cursorline = false
     vim.wo[s.bg_win].winhighlight = 'NormalFloat:Normal'
@@ -1272,59 +1309,55 @@ function M.play(id, opts)
       if api.nvim_get_current_win() ~= s.edit_win then
         return
       end
-      -- Ignore internal/special key codes (0x80..., including Lua keymap callbacks like ZZ/ZQ/<C-w>c)
-      if type(key) == 'string' and key:byte(1) == 0x80 then
-        return
-      end
-      -- Neovim 0.9 has no `typed` argument; use `typed` when present and non-empty, else `key`.
-      local raw = (type(typed) == 'string' and #typed > 0) and typed or key
       local mode = api.nvim_get_mode().mode
 
       -- If the preceding key in a fast typeahead burst already satisfied the rep goal
       -- before Neovim fired CursorMoved, advance synchronously without dropping this key.
-      if #s.pending_queue > 0 and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
-        solve_current_rep(s)
-        if s.closing or s.showing_result then
-          return
+      if typed ~= '' and key:byte(1) ~= 0x80 then
+        if (#s.pending_queue > 0 or s.replaying) and is_goal_met(s.rep, s.edit_buf, s.edit_win) then
+          solve_current_rep(s)
+          if s.closing or s.showing_result then
+            return
+          end
+          mode = api.nvim_get_mode().mode
         end
-        mode = api.nvim_get_mode().mode
+        s.replaying = false
       end
 
-      -- Ignore the completion key of <C-w>c / <C-w>q window-quit chords
-      local prev_raw = s.prev_raw_key
-      s.prev_raw_key = raw
-      if mode == 'n' and prev_raw == '\23' and (raw == 'c' or raw == 'q' or raw == '\3' or raw == '\17') then
-        return
-      end
-
-      if not is_countable_key(raw, mode) then
-        return
-      end
-      -- Track whether this rep consists solely of continuous repeats of the previous solving key
-      local t = now_ms()
-      if s.held_chain_active then
-        if raw ~= s.prev_solve_key or (t - s.last_key_at) > HELD_GAP_MS then
-          s.held_chain_active = false
+      local keys, replayed = s.reader.read(key, typed, mode)
+      if replayed then s.replaying = true end
+      for _, raw in ipairs(keys) do
+        -- Track whether this rep consists solely of continuous repeats of the previous solving key
+        local t = now_ms()
+        if s.held_chain_active then
+          if raw ~= s.prev_solve_key or (t - s.last_key_at) > HELD_GAP_MS then
+            s.held_chain_active = false
+          end
         end
+        s.last_key_at = t
+
+        -- Clear temporary arrow/mouse/discard flash on real Vim input
+        session.arm_discard(false)
+        s.confirm_discard = false
+        if s.flash_msg then s.flash_msg = nil end
+        s.last_counted_key = raw
+        s.rep_keys = s.rep_keys + 1
+        s.total_keys = s.total_keys + 1
+        s.pending_queue[#s.pending_queue + 1] = s.held_chain_active
       end
-      s.last_key_at = t
 
-      -- Clear temporary arrow/mouse/discard flash on real Vim input
-      session.arm_discard(false)
-      s.confirm_discard = false
-      if s.flash_msg then s.flash_msg = nil end
-      s.last_counted_key = raw
-      s.rep_keys = s.rep_keys + 1
-      s.total_keys = s.total_keys + 1
-      s.pending_queue[#s.pending_queue + 1] = s.held_chain_active
-
-      if not s.flush_scheduled then
+      if (#keys > 0 or replayed) and not s.flush_scheduled then
         s.flush_scheduled = true
+        -- Runs when no key is waiting, so after the whole replay
         vim.schedule(function()
           s.flush_scheduled = false
-          if not s.closing and not s.transitioning and not s.showing_result and #s.pending_queue > 0 then
-            check_progress(s)
+          if s.closing then return end
+          session.hold()
+          if not s.transitioning and not s.showing_result and (#s.pending_queue > 0 or s.replaying) then
+            check_progress(s, true)
           end
+          s.replaying = false
+          editbox.repaint_in_search()
         end)
       end
     end, KEY_NS)
