@@ -46,7 +46,7 @@ nvim_version_ok() {
   if [ "$_nv_maj" -gt 0 ] 2>/dev/null; then
     return 0
   fi
-  if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 9 ] 2>/dev/null; then
+  if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 10 ] 2>/dev/null; then
     return 0
   fi
   return 1
@@ -239,7 +239,7 @@ case "$CMD" in
     ;;
   --self-test)
     NVIM_BIN=$(find_nvim) || {
-      printf 'Error: Neovim >= 0.9 not found (and bundled Neovim unavailable).\n' >&2
+      printf 'Error: Neovim >= 0.10 not found (and bundled Neovim unavailable).\n' >&2
       printf 'Run the installer again to bundle Neovim:\n' >&2
       printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
       exit 1
@@ -267,7 +267,7 @@ case "$CMD" in
 esac
 
 NVIM_BIN=$(find_nvim) || {
-  printf 'Error: Neovim >= 0.9 is required but was not found.\n' >&2
+  printf 'Error: Neovim >= 0.10 is required but was not found.\n' >&2
   printf 'Run the installer again to bundle Neovim:\n' >&2
   printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
   exit 1

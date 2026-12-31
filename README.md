@@ -18,7 +18,7 @@ neoquest
 You don't need to know Vim or have Neovim. The first launch starts with `j` and `k`.
 
 - Works on macOS and Linux, on ARM and x86-64. Needs `curl`, `tar` and `gzip`, and a terminal of 80×24 or larger.
-- Uses your Neovim if it is 0.9 or newer. Otherwise it downloads its own copy and checks the SHA-256.
+- Uses your Neovim if it is 0.10 or newer. Otherwise it downloads its own copy and checks the SHA-256.
 - Never uses `sudo`, and never edits your shell profile or Neovim config.
 - No account and no telemetry. Your progress stays on your computer.
 

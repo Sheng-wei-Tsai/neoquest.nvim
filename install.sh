@@ -8,7 +8,7 @@ set -eu
 {
 
 NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
-NEOQUEST_REF="${NEOQUEST_REF:-master}"
+NEOQUEST_REF="${NEOQUEST_REF:-stable}"
 NVIM_VERSION="v0.12.7"
 # Duel helper release. "none" installs single-player only.
 LINK_VERSION="${NEOQUEST_LINK_VERSION:-0.1.0}"
@@ -57,7 +57,7 @@ nvim_version_ok() {
   if [ "$_nv_maj" -gt 0 ] 2>/dev/null; then
     return 0
   fi
-  if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 9 ] 2>/dev/null; then
+  if [ "$_nv_maj" -eq 0 ] 2>/dev/null && [ "$_nv_min" -ge 10 ] 2>/dev/null; then
     return 0
   fi
   return 1
@@ -169,7 +169,7 @@ detect_nvim_asset() {
       NVIM_SHA256="bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12"
       ;;
     *)
-      die "Unsupported platform ($_da_os $_da_arch). Please install Neovim >= 0.9 via your package manager first."
+      die "Unsupported platform ($_da_os $_da_arch). Please install Neovim >= 0.10 via your package manager first."
       ;;
   esac
 }
@@ -311,7 +311,7 @@ else
   fi
 fi
 
-# 4. Use system Neovim >= 0.9, reuse pinned bundled Neovim, or download pinned v0.12.7
+# 4. Use system Neovim >= 0.10, reuse pinned bundled Neovim, or download pinned v0.12.7
 SYS_NVIM=$(command -v nvim 2>/dev/null || true)
 VERIFY_NVIM=""
 NEW_NVIM_DIR=""
@@ -359,7 +359,7 @@ else
   mv "$NVIM_TOP" "$STAGE_DIR/nvim"
   if ! nvim_version_ok "$STAGE_DIR/nvim/bin/nvim"; then
     printf 'Error: Bundled Neovim could not run on this system (for example musl libc or an older glibc).\n' >&2
-    printf 'Please install Neovim >= 0.9 via your system package manager (e.g. apt, apk, dnf, or brew) and re-run install.sh.\n' >&2
+    printf 'Please install Neovim >= 0.10 via your system package manager (e.g. apt, apk, dnf, or brew) and re-run install.sh.\n' >&2
     exit 1
   fi
   NEW_NVIM_DIR="$STAGE_DIR/nvim"

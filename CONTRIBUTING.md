@@ -31,6 +31,6 @@ make link            # only for Duel, needs Go 1.26 or newer
 | `cd link && go vet ./... && go test -race ./...` | Duel server |
 | `scripts/arcade-smoke.sh` | A full Arcade run in a real terminal (needs tmux) |
 
-CI runs these on Neovim 0.9.5 and stable. The smoke test runs only on your computer.
+CI runs everything on Neovim 0.10.4 and stable, and the plugin modes (`make test`, `make test-engineering`, `make test-forge`) on 0.9.5. The smoke test runs only on your computer.
 
 Please add a test for a bug you fix, and write your own exercises instead of copying them from other courses. A change under `link/` also needs a new helper version. See [the helper program](docs/DUEL.md#the-helper-program).
