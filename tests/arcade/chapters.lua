@@ -63,6 +63,24 @@ do
   code, out = run(with('--cmd', 'lua if vim.loader then vim.loader.enable() end; vim.opt.packpath:prepend(vim.env.NQ_PACK)',
     '-c', 'lua ' .. probe), { NQ_PACK = pack })
   assert(code == 0, 'plugin: ' .. out)
+
+  -- A weak-spot drill uses the first lesson with exercises for the skill, not one that only lists it.
+  -- Without any such lesson it is the first that lists the skill.
+  local third = chapter_dir .. '/ch03.lua'
+  fn.writefile(vim.split([[
+    local two = assert(loadfile(vim.env.NQ_CHAPTER_2))()
+    local function lesson(id, skills, skill)
+      local rep = vim.tbl_extend('force', vim.deepcopy(two.lessons[1].reps[1]), { skill = skill })
+      return { id = id, name = id, desc = id, skills = skills, goal_seconds = 9, goal_keys = 9, reps = { rep } }
+    end
+    two.id, two.boss.id = 3, 'boss3'
+    two.lessons = { lesson('3.1', { 'R', 'X', 'p' }, 'X'), lesson('3.2', { 'R', 'U', 'p' }, 'R'), lesson('3.3', { 'R', 'U' }, 'R') }
+    return two]], '\n'), third)
+  probe = 'local d = require("neoquest.arcade.drills"); io.write(table.concat(vim.tbl_map(d.skill_lesson, { "R", "U", "p", "j" }), " "), " ", d.rep("skill:R", 1, 1).skill)'
+  code, out = run(with('-c', 'lua vim.opt.runtimepath:prepend(vim.env.NQ_GAME); ' .. probe, '-c', 'qa!'),
+    { NQ_GAME = (game:gsub('([%[%]])', '\\%1')), NQ_CHAPTER_2 = chapter_dir .. '/ch02.lua' })
+  fn.delete(third)
+  assert(code == 0 and out:find('3.2 3.2 2.1 1.1 R', 1, true), 'lessons for R, U, p and j: ' .. out)
   print('PASS chapters 1: the registry finds a new file as an install, a plugin and a script, in a path with spaces')
 end
 
