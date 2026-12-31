@@ -17,7 +17,7 @@ Frozen modes get bug fixes only. `lua/neoquest/init.lua` routes the commands, `p
 
 - `arcade/chapters/chNN.lua` holds one chapter: lessons, exercises and boss. `chapters/init.lua` finds the files by itself and documents their format. Keep lesson content out of the engine files.
 - `arena.lua` is the battle screen, `battle.lua` the rules, `home.lua` the dashboard, `store.lua` the saves. Duel shares `editbox.lua`, `canvas.lua`, `session.lua` and `store.lua`.
-- `scripts/check-chapter.lua` runs every solution in real Neovim. Check one chapter with `nvim --headless -u NONE -i NONE -n -l scripts/check-chapter.lua 1`.
+- Check a chapter with two commands: `nvim --headless -u NONE -i NONE -n -l scripts/check-chapter.lua 3 --write` fills in goals and pars, runs every solution and checks the rules; the same with `scripts/shorter-ways.lua 3` looks for solutions shorter than par. `make test-arcade` then plays the chapter by itself.
 - The Go server decides damage, health and results. `scripts/gen-deck.lua` writes its puzzles to `link/internal/deck/deck.json`. A change under `link/` needs a new helper release; see `docs/DUEL.md`.
 - Arcade and the installer need Neovim 0.10. As a plugin, Vim RPG still runs on 0.9. The installer downloads the `stable` branch, not `master`.
 

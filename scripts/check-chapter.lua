@@ -1,4 +1,5 @@
--- Checks Arcade chapters by running every solution in real Neovim.
+-- Checks Arcade chapters by running every solution in real Neovim, and the rules for fixed
+-- exercises that need no player. scripts/shorter-ways.lua then looks for shorter solutions.
 -- Usage: nvim --headless -u NONE -i NONE -n -l scripts/check-chapter.lua [chapter] [--write]
 --   chapter   check only this one, for example 2. Default: every chapter.
 --   --write   first fill in goal and par for fixed exercises that have none
@@ -12,6 +13,7 @@ package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.pa
 
 local chapters = require('neoquest.arcade.chapters')
 local drills = require('neoquest.arcade.drills')
+local editbox = require('neoquest.arcade.editbox')
 
 -- Room in an 80-column terminal: the edit window is 72 wide with 3 for line numbers, and
 -- the rows around it have 78 minus their labels. See render_bg in arena.lua.
@@ -22,6 +24,17 @@ local MAX_NAME = 16
 local MAX_ART = 16
 local MAX_LABEL = 19
 local MAX_BOSS_DESC = 41
+local MAX_TASK = 51
+local MAX_HINT = 61 -- the keys and the coach text share one row after ?
+
+local MIN_LESSON = 20
+local MIN_PHASE = 14
+local MAX_CHANGES = 4 -- lines to change that fit at 80x24
+local SHORT_TEXT = 8 -- a text of more lines may come back with another cursor or goal
+
+-- The tests check tiny chapters about one thing, always with NQ_TEST_HOME set. Those skip the
+-- rules on the size and content of a real chapter. make test-arcade checks the real ones without.
+local is_real = (vim.env.NQ_TEST_HOME or '') == ''
 
 local only, write
 for _, a in ipairs(arg or {}) do
@@ -33,6 +46,7 @@ api.nvim_set_current_buf(buf)
 vim.bo[buf].swapfile = false
 vim.wo.wrap = false
 vim.o.showmode = false
+vim.o.report = 9999
 vim.opt.shortmess:append('sSq')
 
 local function width(s) return fn.strdisplaywidth(s) end
@@ -64,6 +78,7 @@ end
 -- key was typed in. Returns nil if a key failed, because Neovim then drops the rest.
 local KEY_NS = api.nvim_create_namespace('neoquest_check_chapter')
 local function type_solution(rep, count)
+  vim.wo.scroll = 4 -- as in the arena, so <C-d> and <C-u> have one answer on every screen
   api.nvim_buf_set_lines(buf, 0, -1, false, rep.lines)
   api.nvim_win_set_cursor(0, rep.cursor)
   -- An exercise must not lean on text or a search left over from the one before.
@@ -201,10 +216,89 @@ local function check_text(where, what, text, max)
   end
 end
 
+-- A chapter's fixed exercises: { where, reps, min } for each lesson and each boss phase. A
+-- lesson has one goal_keys for every round, so there both exercises of a pair need the same par.
+local function fixed_lists(chapter)
+  local lists, boss = {}, chapter.boss
+  for _, ls in ipairs(chapter.lessons) do
+    if ls.reps then lists[#lists + 1] = { where = ls.id, reps = ls.reps, min = MIN_LESSON, same_par = true } end
+  end
+  if #lists > 0 and not boss.rep then
+    for phase = 1, #boss.phase_skills do
+      local reps = boss.reps and boss.reps[phase] or {}
+      lists[#lists + 1] = { where = boss.id .. ' phase ' .. phase, reps = reps, min = MIN_PHASE }
+    end
+  end
+  return lists
+end
+
+-- What the text, the goal and the hints of fixed exercises have to keep to.
+local function check_fixed(chapter)
+  local by_text = {}
+  for _, list in ipairs(fixed_lists(chapter)) do
+    local reps = list.reps
+    if #reps < list.min then problem(list.where, 'has %d exercises, needs at least %d', #reps, list.min) end
+    if #reps % 2 == 1 then problem(list.where, 'has %d exercises. They come in pairs, so write an even number', #reps) end
+    for i = 2, #reps, 2 do
+      local a, b = reps[i - 1].par, reps[i].par
+      if list.same_par and a and b and a ~= b then
+        problem(list.where, '#%d and #%d are a pair, but have par %d and %d', i - 1, i, a, b)
+      end
+    end
+
+    for i, rep in ipairs(reps) do
+      local where = string.format('%s #%d (%s)', list.where, i, tostring(rep.solution))
+      local text = table.concat(rep.lines, '\n')
+      by_text[text] = by_text[text] or {}
+      for _, other in ipairs(by_text[text]) do
+        if vim.deep_equal(other.rep.cursor, rep.cursor) and vim.deep_equal(other.rep.goal, rep.goal) then
+          problem(where, 'is the same exercise as %s', other.where)
+          break
+        elseif #rep.lines <= SHORT_TEXT then
+          problem(where, 'has the same text as %s. Only a text over %d lines may come back', other.where, SHORT_TEXT)
+          break
+        end
+      end
+      table.insert(by_text[text], { where = where, rep = rep })
+
+      local changes = #editbox.wanted_rows(rep, math.huge)
+      if changes > MAX_CHANGES then problem(where, 'changes %d lines, at most %d fit', changes, MAX_CHANGES) end
+      for n, line in ipairs(rep.goal and rep.goal.lines or {}) do
+        if line:find('%s$') then problem(where, 'has a space at the end of goal line %d, which nobody can see', n) end
+      end
+      local hint = width(tostring(rep.solution) .. tostring(rep.coach or ''))
+      if hint > MAX_HINT then problem(where, 'does not fit 80 columns: keys and coach text are %d wide, %d fit', hint, MAX_HINT) end
+      if rep.task ~= nil then
+        if type(rep.task) ~= 'string' or rep.task == '' then
+          problem(where, 'has a task that is not a text')
+        else
+          if rep.task:find('%.%s*$') then problem(where, 'has a task with a period at the end. The arena adds one') end
+          if width(rep.task) > MAX_TASK then problem(where, 'does not fit 80 columns: task over %d wide', MAX_TASK) end
+        end
+      end
+    end
+  end
+end
+
 -- Generated exercises are sampled over several rounds.
 local function sample(source, phase, check)
   for seed = 1, 5 do
     for n = 1, 20 do check(string.format('%s #%d seed %d', source, n, seed), drills.rep(source, n, seed, phase)) end
+  end
+end
+
+local function check_art(where, art)
+  for _, pose in ipairs(art.poses) do
+    local lines = art.of[pose] or {}
+    if #lines ~= 4 then problem(where, '%s%s needs 4 lines', art.label, pose) end
+    for _, line in ipairs(lines) do
+      if width(line) > MAX_ART then
+        problem(where, 'does not fit 80 columns: %s%s over %d wide', art.label, pose, MAX_ART)
+      end
+      if not line:find('^[ -~]*$') then
+        problem(where, '%s%s may only use printable ASCII characters: %s', art.label, pose, line)
+      end
+    end
   end
 end
 
@@ -225,9 +319,17 @@ local function check_chapter(chapter)
       for i, rep in ipairs(ls.reps) do check(ls.id .. ' #' .. i, rep) end
     end
     if problems == before then
-      local keys = 0
-      for n = 1, 10 do keys = keys + drills.rep(ls.id, n, 1).par end
-      if ls.goal_keys ~= keys then problem(ls.id, 'goal_keys must be %d, the par of one round', keys) end
+      local low, high = math.huge, 0
+      for seed = 1, ls.reps and 50 or 1 do
+        local keys = 0
+        for n = 1, 10 do keys = keys + drills.rep(ls.id, n, seed).par end
+        low, high = math.min(low, keys), math.max(high, keys)
+      end
+      if low < high and is_real then
+        problem(ls.id, 'has rounds with par %d to %d. Exercises that take turns need the same par', low, high)
+      elseif ls.goal_keys ~= low then
+        problem(ls.id, 'goal_keys must be %d, the par of one round', low)
+      end
     end
   end
 
@@ -249,20 +351,18 @@ local function check_chapter(chapter)
         problem(where, 'uses %s, which is not taught yet', skill)
       end
     end
+    local function check(at, rep)
+      reps = reps + 1
+      check_rep(at, rep, taught)
+    end
     if boss.rep and known then
-      sample(boss.id, phase, function(at, rep)
-        reps = reps + 1
-        check_rep(at .. ' phase ' .. phase, rep, taught)
-      end)
+      sample(boss.id, phase, function(at, rep) check(at .. ' phase ' .. phase, rep) end)
+    elseif boss.reps then
+      for i, rep in ipairs(boss.reps[phase] or {}) do check(where .. ' #' .. i, rep) end
     end
   end
-  for _, pose in ipairs({ 'idle', 'hurt', 'phase' }) do
-    local art = boss.art[pose] or {}
-    if #art ~= 4 then problem(boss.id, 'art.%s needs 4 lines', pose) end
-    for _, line in ipairs(art) do
-      if width(line) > MAX_ART then problem(boss.id, 'does not fit 80 columns: art.%s over %d wide', pose, MAX_ART) end
-    end
-  end
+  check_art(boss.id, { label = 'art.', of = boss.art, poses = { 'idle', 'hurt', 'phase' } })
+  if is_real then check_fixed(chapter) end
   return reps
 end
 
@@ -276,6 +376,39 @@ local function goal_source(goal)
   return '{ lines = { ' .. table.concat(vim.tbl_map(quote, goal.lines), ', ') .. ' } }'
 end
 
+local function all_fixed(chapter)
+  local reps = {}
+  for _, list in ipairs(fixed_lists(chapter)) do vim.list_extend(reps, list.reps) end
+  return reps
+end
+
+-- Every solution = '...' in a chapter file, as the positions of its first and last character
+local function solutions_in(text)
+  local found, pos = {}, 1
+  while true do
+    local first, open, q = text:find("%f[%w_]solution%s*=%s*(['\"])", pos)
+    if not first then return found end
+    local close = open + 1
+    while close <= #text and text:sub(close, close) ~= q do
+      close = close + (text:sub(close, close) == '\\' and 2 or 1)
+    end
+    found[#found + 1] = { first, close }
+    pos = close + 1
+  end
+end
+
+-- The text with add[i] put right after solution number i
+local function insert_after(text, places, add)
+  local out, pos = {}, 1
+  for i, place in ipairs(places) do
+    if add[i] then
+      out[#out + 1] = text:sub(pos, place[2]) .. add[i]
+      pos = place[2] + 1
+    end
+  end
+  return table.concat(out) .. text:sub(pos)
+end
+
 -- Adds the missing goal and par right after each solution in the chapter file.
 local function fill_in(chapter)
   local path = string.format('%s/lua/neoquest/arcade/chapters/ch%02d.lua', root, chapter.id)
@@ -283,48 +416,44 @@ local function fill_in(chapter)
   local text = f:read('*a')
   f:close()
 
-  local reps = {}
-  for _, ls in ipairs(chapter.lessons) do vim.list_extend(reps, ls.reps or {}) end
+  -- Exercises can stand anywhere in the file. So number the solutions in a copy, load it,
+  -- and see which exercise got which number.
+  local places, numbers = solutions_in(text), {}
+  for i = 1, #places do numbers[i] = ', written_at = ' .. i end
+  local numbered = loadstring(insert_after(text, places, numbers), '@' .. path)
+  if not numbered then return problem(path, 'could not be read again. The file is unchanged.') end
+  numbered = all_fixed(numbered())
 
-  local out, pos, filled = {}, 1, 0
-  for _, rep in ipairs(reps) do
-    local _, open, q = text:find("solution%s*=%s*(['\"])", pos)
-    local close = open and open + 1
-    while close and close <= #text and text:sub(close, close) ~= q do
-      close = close + (text:sub(close, close) == '\\' and 2 or 1)
-    end
-    local written = open and loadstring('return ' .. text:sub(open, close))
-    if not written or written() ~= rep.solution then
-      return problem(path, 'cannot find the solution %s in the file. Write each one as solution = \'...\'', rep.solution)
-    end
-    out[#out + 1] = text:sub(pos, close)
-    pos = close + 1
-
+  local reps, add, filled = all_fixed(chapter), {}, 0
+  for i, rep in ipairs(reps) do
     if not rep.goal or not rep.par then
+      local at = numbered[i].written_at
+      if not at then
+        return problem(path, 'cannot find the solution %s in the file. Write each one as solution = \'...\'', rep.solution)
+      end
       local count = #keys_of(rep.solution)
       local result = type_solution(rep, count)
       if not result then
         return problem(path, 'the solution %s fails in Neovim', rep.solution)
       end
+      add[at] = ''
       if not rep.goal then
         rep.goal = vim.deep_equal(result.lines, rep.lines) and { cursor = result.cursor } or { lines = result.lines }
-        out[#out + 1] = ', goal = ' .. goal_source(rep.goal)
+        add[at] = ', goal = ' .. goal_source(rep.goal)
       end
       if not rep.par then
         rep.par = count
-        out[#out + 1] = ', par = ' .. count
+        add[at] = add[at] .. ', par = ' .. count
       end
       filled = filled + 1
     end
   end
   if filled == 0 then return end
-  out[#out + 1] = text:sub(pos)
 
   -- Never replace the author's file with something that reads differently.
-  local new = table.concat(out)
-  local again, got = loadstring(new, '@' .. path), {}
-  for _, ls in ipairs(again and again().lessons or {}) do vim.list_extend(got, ls.reps or {}) end
-  if not vim.deep_equal(got, reps) then
+  local new = insert_after(text, places, add)
+  local again = loadstring(new, '@' .. path)
+  if not again or not vim.deep_equal(all_fixed(again()), reps) then
     return problem(path, 'could not fill in goal and par. The file is unchanged.')
   end
   f = assert(io.open(path, 'wb'))

@@ -12,7 +12,8 @@ local chapter_dir = game .. '/lua/neoquest/arcade/chapters'
 local function run(cmd, env)
   local out = {}
   local function collect(_, data) vim.list_extend(out, data or {}) end
-  local job = fn.jobstart(cmd, { env = env, on_stdout = collect, on_stderr = collect, cwd = '/' })
+  local job = fn.jobstart(cmd, { env = env, on_stdout = collect, on_stderr = collect, cwd = '/',
+    stdout_buffered = true, stderr_buffered = true })
   local code = fn.jobwait({ job }, 60000)[1]
   vim.wait(20)
   return code, table.concat(out, '\n')
@@ -28,8 +29,9 @@ for _, dir in ipairs({ 'lua', 'plugin' }) do
   assert(vim.v.shell_error == 0, 'could not copy ' .. dir)
 end
 for n = 2, 8 do fn.delete(string.format('%s/ch%02d.lua', chapter_dir, n)) end
-copy(repo .. '/scripts/check-chapter.lua', game .. '/scripts/check-chapter.lua')
-copy(repo .. '/scripts/neoquest', game .. '/scripts/neoquest')
+for _, name in ipairs({ 'check-chapter.lua', 'shorter-ways.lua', 'neoquest' }) do
+  copy(repo .. '/scripts/' .. name, game .. '/scripts/' .. name)
+end
 fn.setfperm(game .. '/scripts/neoquest', 'rwxr-xr-x')
 copy(repo .. '/tests/arcade/sample/ch02.lua', chapter_dir .. '/ch02.lua')
 
@@ -197,13 +199,18 @@ do
   print('PASS chapters 2-4: a one-file chapter is unlocked, played, saved and shown on the dashboard')
 end
 
+local env -- for the scripts. With NQ_TEST_HOME set, the checker expects a tiny chapter.
+local function script(name, ...)
+  return run({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', game .. '/scripts/' .. name .. '.lua', ... }, env)
+end
+
 -- 5) check-chapter.lua accepts the sample and rejects each kind of mistake
 do
   local sample = table.concat(fn.readfile(repo .. '/tests/arcade/sample/ch02.lua'), '\n')
   local path = chapter_dir .. '/ch02.lua'
   local function check(text, ...)
     fn.writefile(vim.split(text, '\n'), path)
-    return run({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', game .. '/scripts/check-chapter.lua', ... })
+    return script('check-chapter', ...)
   end
   local function edit(from, to)
     local s, e = sample:find(from, 1, true)
@@ -236,14 +243,14 @@ do
 return { id = 2, name = 'Keys', lessons = { { id = '2.1', name = 'Keys', desc = 'Keys',
   skills = { 'A', '.', 'q', '@', '/', '5G', 'ci"', 'dit', 'ct', 'r', '<C-v>', 'I' }, goal_seconds = 1, goal_keys = %d, reps = {
   { lines = { 'a', 'b' }, cursor = { 1, 0 }, solution = 'A;<Esc>j.', skill = '.', coach = 'x' },
-  { lines = { 'a', 'b' }, cursor = { 1, 0 }, solution = 'qaA;<Esc>jq@a', skill = 'q', coach = 'x' },
+  { lines = { 'e', 'f' }, cursor = { 1, 0 }, solution = 'qaA;<Esc>jq@a', skill = 'q', coach = 'x' },
   { lines = { 'a', 'two' }, cursor = { 1, 0 }, solution = '/two<CR>', skill = '/', coach = 'x' },
   { lines = { 'a', 'b', 'c' }, cursor = { 1, 0 }, solution = '3G', skill = '5G', coach = 'x' },
   { lines = { 'say "hi"' }, cursor = { 1, 6 }, solution = 'ci"it\'s \\ | < <Esc>', skill = 'ci"', coach = 'x' },
   { lines = { '<b>x</b>' }, cursor = { 1, 3 }, solution = 'dit', skill = 'dit', coach = 'x' },
   { lines = { 'f(a)' }, cursor = { 1, 2 }, solution = 'ct)b<Esc>', skill = 'ct', coach = 'x' },
   { lines = { 'cat' }, cursor = { 1, 0 }, solution = 'rh', skill = 'r', coach = 'x' },
-  { lines = { 'a', 'b' }, cursor = { 1, 0 }, solution = '<C-v>jI-<Esc>', skill = '<C-v>', coach = 'x' },
+  { lines = { 'c', 'd' }, cursor = { 1, 0 }, solution = '<C-v>jI-<Esc>', skill = '<C-v>', coach = 'x' },
 } } }, boss = ]]
   local boss = sample:match('boss = (%b{})'):gsub(' skills = %b{}', " skills = { 'A' }")
   code, out = check(keys_chapter:format(5 + 9 + 5 + 2 + 15 + 3 + 5 + 2 + 5 + 5) .. boss .. ' }', '2', '--write')
@@ -259,7 +266,134 @@ return { id = 2, name = 'Keys', lessons = { { id = '2.1', name = 'Keys', desc = 
   assert(code == 0, out)
   local filled = assert(loadfile(path))()
   assert(vim.deep_equal(filled, assert(loadstring(sample))()), '--write must fill in the same goals')
-  code, out = run({ vim.v.progpath, '--headless', '-u', 'NONE', '-i', 'NONE', '-n', '-l', game .. '/scripts/check-chapter.lua', '2' })
+  code, out = script('check-chapter', '2')
   assert(code == 0, out)
   print('PASS chapters 5: check-chapter.lua rejects bad exercises and fills in goal and par')
+end
+
+-- 6) The rules for a real chapter. Each case breaks one of them in a copy of Chapter 2.
+do
+  local path = chapter_dir .. '/ch02.lua'
+  local function check(change, ...)
+    local chapter = assert(loadfile(repo .. '/lua/neoquest/arcade/chapters/ch02.lua'))()
+    change(chapter)
+    fn.writefile(vim.split('return ' .. vim.inspect(chapter), '\n'), path)
+    return script('check-chapter', '2', ...)
+  end
+  local function first(c) return c.lessons[1].reps end
+  local function last_phase(c) return c.boss.reps[3] end
+  local function lines(n)
+    local out = {}
+    for i = 1, n do out[i] = 'line ' .. i end
+    return out
+  end
+  -- Two exercises in one text: the pair 1 and 2 of the first lesson, with par 3
+  local function same_text(n)
+    return function(c)
+      for i = 1, 2 do
+        first(c)[i] = { lines = lines(n), cursor = { i, 0 }, solution = 'yyp', skill = 'yy', coach = 'x' }
+      end
+    end
+  end
+
+  env = { NQ_TEST_HOME = '' }
+  assert(check(function() end) == 0, 'Chapter 2 must pass')
+  for _, case in ipairs({
+    { '2.1: has 18 exercises, needs at least 20', function(c) first(c)[20], first(c)[19] = nil, nil end },
+    { 'write an even number', function(c) first(c)[21] = vim.deepcopy(first(c)[1]) end },
+    { 'boss2 phase 3: has 12 exercises, needs at least 14', function(c) last_phase(c)[14], last_phase(c)[13] = nil, nil end },
+    { 'boss2 phase 1: has 0 exercises', function(c) c.boss.reps = nil end },
+    { '2.1: #1 and #2 are a pair, but have par 3 and 4', function(c) first(c)[2], first(c)[3] = first(c)[3], first(c)[2] end },
+    { 'boss2 phase 3 #5 (<<): par is 2, not 9', function(c) last_phase(c)[5].par = 9 end },
+    { 'boss2 phase 3 #14 (<C-v>jjdp): misses its goal', function(c) last_phase(c)[14].goal.lines[1] = 'no' end },
+    { 'changes 5 lines', function(c) first(c)[1].solution = 'yyppppp'; first(c)[1].goal, first(c)[1].par = nil, nil end, '--write' },
+    { 'has a space at the end of goal line 2', function(c) first(c)[1].lines[2] = 'la '; first(c)[1].goal = nil end, '--write' },
+    { 'keys and coach text are 62 wide, 61 fit', function(c) first(c)[1].coach = ('x'):rep(59) end },
+    { '2.1 #2 (yyp): is the same exercise as 2.1 #1 (yyp)', function(c) first(c)[2] = vim.deepcopy(first(c)[1]) end },
+    { 'boss2 phase 3 #1 (<C-v>jjd): is the same exercise as 2.5', function(c) last_phase(c)[1] = vim.deepcopy(c.lessons[5].reps[1]) end },
+    { '2.1 #2 (yyp): has the same text as 2.1 #1 (yyp)', same_text(8), '--write' },
+    { 'a period at the end', function(c) first(c)[1].task = 'Find the lantern.' end },
+    { 'task over 51 wide', function(c) first(c)[1].task = ('x'):rep(52) end },
+  }) do
+    local code, out
+    -- vim.inspect writes solution = "...", so --write finds each one
+    if case[3] then code, out = check(case[2], case[3]) else code, out = check(case[2]) end
+    assert(code == 1 and out:find(case[1], 1, true), string.format('expected "%s", got %s: %s', case[1], code, out))
+  end
+  -- What just fits is accepted, and so is a text over 8 lines that comes back
+  local code, out = check(function(c)
+    same_text(9)(c)
+    first(c)[1].coach = ('x'):rep(58)
+    first(c)[1].task = ('x'):rep(51)
+  end, '--write')
+  assert(code == 0, out)
+  -- --write fills in the boss too, wherever it stands: vim.inspect puts it before the lessons
+  code, out = check(function(c)
+    for _, reps in ipairs(c.boss.reps) do for _, rep in ipairs(reps) do rep.goal, rep.par = nil, nil end end
+    first(c)[7].goal = nil
+  end, '--write')
+  assert(code == 0 and out:find('Filled in 43 exercises', 1, true), out)
+  local real = assert(loadfile(repo .. '/lua/neoquest/arcade/chapters/ch02.lua'))()
+  assert(vim.deep_equal(assert(loadfile(path))().boss, real.boss), '--write must give the boss the same goals and pars')
+  -- As a real chapter, the sample is far too small
+  copy(repo .. '/tests/arcade/sample/ch02.lua', path)
+  code, out = script('check-chapter', '2')
+  assert(code == 1 and out:find('2.1: has 3 exercises, needs at least 20', 1, true), out)
+  env = nil
+  print('PASS chapters 6: check-chapter.lua knows the rules for a real chapter and fills in its boss')
+end
+
+-- 7) shorter-ways.lua finds a way with fewer keys, through each kind of command, and stays
+-- quiet about an exercise that has none
+do
+  local path = chapter_dir .. '/ch02.lua'
+  -- Skills of a lesson of its own, text, cursor, a long way, and the short way to find.
+  -- A lesson knows the skills of those above it.
+  local cases = {
+    { 'a move', { 'x' }, { 'one two' }, { 1, 0 }, 'llllx', 'wx' },
+    { 'an operator before it is taught', { 'yy', 'dd', 'p' }, { 'one two three' }, { 1, 0 }, 'xxxx', nil },
+    { 'a paste', {}, { 'la' }, { 1, 0 }, 'yypyyp', 'yypp' },
+    { 'a paste over a selection', { 'v', 'y', 'd', 'V' }, { 'big', 'x small', 'end' }, { 1, 0 }, 'yyjpkdd', 'yyjVp' },
+    { 'a shift that turns spaces into a tab', { '>' }, { '        a b' }, { 1, 8 }, 'vl>', 'v>' },
+    { 'a selection of lines', {}, { 'a', 'b', 'c', 'd' }, { 1, 0 }, 'jdddd', 'jVjd' },
+    { 'a block, as long as the solution', { '<C-v>' }, { '-a', '-b' }, { 1, 0 }, 'xjx', nil },
+    { 'an operator with a move', { 'dw' }, { 'one two' }, { 1, 0 }, 'vwhd', 'dw' },
+    { 'an operator with a text object', { 'cw', 'ci"' }, { 'say "hi you" now' }, { 1, 8 }, 'bdwcwme<Esc>', 'ci"me<Esc>' },
+    { 'f', { 'f' }, { 'a.b.c.d.e(f)' }, { 1, 0 }, 'wwwwwwwww', 'f(' },
+    { 'an operator with f', {}, { 'a.b.c.d.e(f)' }, { 1, 0 }, 'vf(d', 'df(' },
+    { 'a repeated f', { ';' }, { 'a-a-a-a-a-a-a-a' }, { 1, 0 }, 'f-f-f-', 'lf-;' },
+    { 'one letter', { 'r' }, { 'cat' }, { 1, 0 }, 'xih<Esc>', 'rh' },
+    { 'an open line', { 'A', 'o' }, { 'a', 'b' }, { 1, 0 }, 'A<CR>new<Esc>', 'onew<Esc>' },
+    { '.', { '.' }, { 'a cat', 'a dog', 'a bee', 'a cow' }, { 1, 0 }, 'ddjdd', 'ddj.' },
+    { '. after typed text', {}, { 'one', 'two' }, { 1, 0 }, 'A;<Esc>jA;<Esc>', 'A;<Esc>j.' },
+    { 'the word under the cursor', { '/', '*' }, { 'cat a b c', 'd e f cat' }, { 1, 0 }, '/cat<CR>', '*' },
+    { '<C-d>', { '<C-d>' }, { 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h' }, { 1, 0 }, 'jjjjj', 'j<C-d>' },
+    { 'a count', { '5G' }, { 'a', 'b', 'c', 'd' }, { 1, 0 }, 'dddddd', '3dd' },
+    { 'a count with typed text', {}, { 'song:' }, { 1, 0 }, 'ola<Esc>ola<Esc>', '2ola<Esc>' },
+    { 'the next number', { '<C-a>' }, { '5 cats' }, { 1, 0 }, 'r6', '<C-a>' },
+    { 'a sum', { 'q' }, { 'x = 5;' }, { 1, 0 }, 'wwcw17<Esc>', '12<C-a>' },
+  }
+  local lessons = {}
+  for i, c in ipairs(cases) do
+    lessons[i] = string.format('{ id = "2.%d", name = %q, desc = "x", skills = %s, goal_seconds = 1, goal_keys = 1, reps = {\n'
+      .. '{ lines = %s, cursor = { %d, %d }, solution = \'%s\', skill = "x", coach = "x" } } }',
+      i, c[1], vim.inspect(c[2]), vim.inspect(c[3]), c[4][1], c[4][2], c[5])
+  end
+  local boss = table.concat(fn.readfile(repo .. '/tests/arcade/sample/ch02.lua'), '\n'):match('boss = (%b{})')
+  fn.writefile(vim.split('return { id = 2, name = "Long Ways", lessons = {\n' .. table.concat(lessons, ',\n') .. ' }, boss = ' .. boss .. ' }', '\n'), path)
+  local _, out = script('check-chapter', '2', '--write')
+  assert(out:find('Filled in ' .. #cases .. ' exercises', 1, true), out)
+  local code
+  code, out = script('shorter-ways', '2')
+  assert(code == 1, out)
+  for i, c in ipairs(cases) do
+    local line = out:match(string.format('[^\n]*2%%.%d #1 [^\n]*', i))
+    if c[6] then
+      assert(line and line:find(': ' .. c[6] .. ' takes', 1, true), string.format('%s: expected %s, got %s', c[1], c[6], tostring(line)))
+    else
+      assert(not line, c[1] .. ': ' .. tostring(line))
+    end
+  end
+  assert(out:find('NOT TRIED: q', 1, true) and out:find(#cases .. ' searched to the end, 0 not', 1, true), out)
+  print('PASS chapters 7: shorter-ways.lua finds shorter solutions with every kind of command')
 end
