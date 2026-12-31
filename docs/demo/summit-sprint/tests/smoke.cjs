@@ -16,7 +16,7 @@ const game = new vm.Script(scripts[0][1], { filename: 'index.html:game' })
 const fixture = 'https://sheng-wei-tsai.github.io/neoquest.nvim/demo/summit-sprint/?route=2026-12-31'
 
 function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyCopy = false,
-  share, files = true, phone = true, device = {} } = {}) {
+  share, files = true, phone = true, device = {}, today } = {}) {
   const el = {}, labels = [], effects = {}, timers = new Map()
   let clock = 0, timerId = 0, keydown
   const drawing = {
@@ -64,6 +64,7 @@ function launch({ href = fixture, language = 'en-AU', storage = new Map(), denyC
   const context = vm.createContext({
     document, location: new URL(href), URL,
     File, atob, Uint8Array,
+    ...(today && { Date: class extends Date { constructor(...args) { super(...(args.length ? args : [today])) } } }),
     navigator: { language, ...device, ...(share && { share, canShare: data => files && !!data.files }), clipboard: { async writeText(text) {
       if (denyCopy) throw new Error('Clipboard disabled')
       effects.clipboard = text
@@ -483,4 +484,56 @@ test('On an iPhone, saving opens the sheet that can put the picture in Photos.',
   const android = finished({ device: { platform: 'Linux armv81' }, share: async () => assert.fail('No sheet') })
   await android.el.save.click()
   assert.equal(android.effects.download, 'NeoQuest-2026-12-31-1.png')
+})
+
+test('A shared link opens its own route on a later day, and shares that route again.', async () => {
+  const today = '2027-01-05T09:00:00Z'
+  const publicDemo = fixture.split('?')[0]
+  function open(href) {
+    const g = launch({ href, today })
+    const targets = []
+    for (let i = 0; i < 12; i++) {
+      targets.push(g.state('target'))
+      const delta = g.state('target - pos')
+      g.press(String(Math.abs(delta)))
+      g.press(delta > 0 ? 'j' : 'k')
+    }
+    return { g, targets }
+  }
+  const daily = open(publicDemo)
+  assert.equal(daily.g.el.route.textContent, 'Route / 2027-01-05 UTC')
+  const shared = open(fixture)
+  assert.equal(shared.g.el.route.textContent, 'Route / 2026-12-31 UTC')
+  assert.notDeepEqual(shared.targets, daily.targets)
+  shared.g.advance(20000)
+  await shared.g.el.share.click()
+  assert.ok(shared.g.effects.clipboard.endsWith(fixture))
+  assert.deepEqual(open(shared.g.effects.clipboard.match(/https:\S+$/)[0]).targets, shared.targets)
+  // A date that does not exist falls back to today.
+  assert.equal(open(publicDemo + '?route=2026-02-30').g.state('date'), '2027-01-05')
+})
+
+// Preview apps read the HTML as it was sent and run no scripts.
+const head = html.split('</head>')[0]
+const tags = {}
+for (const [, name, content] of head.matchAll(/<meta (?:name|property)="([^"]+)" content="([^"]*)">/g)) {
+  assert.ok(!(name in tags), 'Duplicate tag: ' + name)
+  tags[name] = content
+}
+
+test('A pasted link has a title, a sentence and a large picture with a text alternative.', () => {
+  for (const name of ['og:title', 'og:description', 'og:image:alt']) assert.ok(tags[name], name)
+  assert.equal(tags['og:type'], 'website')
+  assert.equal(tags['twitter:card'], 'summary_large_image')
+  const png = readFileSync(join(__dirname, '..', 'cover.png'))
+  assert.equal(png.toString('latin1', 1, 4), 'PNG')
+  assert.deepEqual([tags['og:image:width'], tags['og:image:height']], ['1200', '630'])
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [1200, 630])
+})
+
+test('The picture address is the public address used for sharing. No tag replaces the shared link.', () => {
+  const publicDemo = scripts[0][1].match(/publicDemo='([^']+)'/)[1]
+  assert.equal(tags['og:image'], publicDemo + 'cover.png')
+  // Some apps open og:url or the canonical link instead of the shared one, which would lose the route.
+  assert.doesNotMatch(html, /og:url|rel=["']?canonical/i)
 })
