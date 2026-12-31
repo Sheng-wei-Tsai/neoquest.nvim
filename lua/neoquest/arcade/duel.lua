@@ -456,6 +456,7 @@ local function tear_down(s)
     s.augroup = nil
   end
   session.stop_recording()
+  session.focus(nil)
   close_win_safe(s.ui_win)
   close_win_safe(s.bg_win)
   s.ui_win = nil
@@ -467,7 +468,7 @@ local function tear_down(s)
 
   if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
     pcall(api.nvim_set_current_win, s.orig_win)
-    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) then
+    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) and api.nvim_win_get_buf(s.orig_win) ~= s.orig_buf then
       pcall(api.nvim_win_set_buf, s.orig_win, s.orig_buf)
     end
   end
@@ -500,6 +501,7 @@ local function close_match_box(s)
 end
 
 local function close_ui_win(s)
+  session.focus(nil)
   close_win_safe(s.ui_win)
   delete_buf_safe(s.ui_buf)
   s.ui_win = nil
@@ -534,13 +536,15 @@ local function focus_ui_buf(s, keymaps_fn)
       border = 'none',
       zindex = 55,
     })
+    session.focus(s.ui_win)
     vim.wo[s.ui_win].winhighlight = 'NormalFloat:Normal'
   else
-    api.nvim_win_set_buf(s.ui_win, ub)
+    session.show(s.ui_win, ub)
     api.nvim_set_current_win(s.ui_win)
   end
   delete_buf_safe(old)
 
+  session.clear_maps(ub)
   local opts = { buffer = ub, silent = true, nowait = true }
   -- Swallow editing keys so stray typing never leaks or raises E21
   for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
@@ -557,6 +561,7 @@ local function focus_ui_buf(s, keymaps_fn)
   if keymaps_fn then
     keymaps_fn(ub, opts)
   end
+  session.own_maps(ub)
 end
 
 local function sync_box_pause(s)
@@ -1200,6 +1205,8 @@ local function handle_server_msg(s, msg)
     s.foe = { hp = MAX_HP, energy = 0, combo = 0, shields = s.mode == 'hardcore' and 0 or 3, round_wins = 0 }
     s.incoming = {}
     s.sudden_ms = 90000
+    -- After a round the match box is gone, and the cursor would wait in the player's file.
+    if not s.ui_win then focus_ui_buf(s) end
     render(s)
   elseif t == 'deal' then
     local rep_id = msg.rep

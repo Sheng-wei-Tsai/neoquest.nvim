@@ -263,6 +263,7 @@ local function close_home(s, launch_cb)
     s.augroup = nil
   end
 
+  session.focus(nil)
   if s.win and api.nvim_win_is_valid(s.win) then
     pcall(api.nvim_win_close, s.win, true)
   end
@@ -274,7 +275,7 @@ local function close_home(s, launch_cb)
 
   if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
     pcall(api.nvim_set_current_win, s.orig_win)
-    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) then
+    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) and api.nvim_win_get_buf(s.orig_win) ~= s.orig_buf then
       pcall(api.nvim_win_set_buf, s.orig_win, s.orig_buf)
     end
   end
@@ -834,6 +835,8 @@ function M.open(opts)
     style = 'minimal',
     zindex = 45,
   })
+  session.focus(s.win)
+  session.clear_maps(buf)
   vim.wo[s.win].wrap = false
   vim.wo[s.win].cursorline = false
   vim.wo[s.win].winhighlight = 'NormalFloat:Normal'
@@ -1109,6 +1112,7 @@ function M.open(opts)
   map('Q', try_quit, true)
   map('<Esc>', quit_action, true)
   map('<C-c>', try_quit, true)
+  session.own_maps(buf)
 
   active = s
   pcall(api.nvim_echo, { { '' } }, false, {})

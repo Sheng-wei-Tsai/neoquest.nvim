@@ -583,10 +583,12 @@ function M.open(opts)
       for _, qk in ipairs({ 'Q', '<C-c>' }) do
         vim.keymap.set('n', qk, function() opts.on_quit('q') end, kopts)
       end
+      session.attach_quit_guard(pb, opts.on_quit)
     end
     for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
       vim.keymap.set('n', ek, '<Nop>', kopts)
     end
+    session.own_maps(pb)
     box.pause_buf = pb
     return pb
   end
@@ -644,6 +646,7 @@ function M.open(opts)
 
   box.buf = init_buf
   box.win = api.nvim_open_win(init_buf, true, wopts)
+  session.focus(box.win)
   vim.wo[box.win].number = true
   vim.wo[box.win].relativenumber = false
   vim.wo[box.win].wrap = false
@@ -749,7 +752,7 @@ function M.open(opts)
         pcall(vim.cmd, 'stopinsert')
       end
       if not box.paused then
-        api.nvim_win_set_buf(box.win, nb)
+        session.show(box.win, nb)
         api.nvim_set_current_win(box.win)
         vim.wo[box.win].number = true
         vim.wo[box.win].relativenumber = false
@@ -787,12 +790,12 @@ function M.open(opts)
       end
       local pb = ensure_pause_buf()
       if api.nvim_win_get_buf(box.win) ~= pb then
-        api.nvim_win_set_buf(box.win, pb)
+        session.show(box.win, pb)
       end
     else
       if box.buf and api.nvim_buf_is_valid(box.buf) then
         if api.nvim_win_get_buf(box.win) ~= box.buf then
-          api.nvim_win_set_buf(box.win, box.buf)
+          session.show(box.win, box.buf)
           vim.wo[box.win].number = true
           vim.wo[box.win].relativenumber = false
           vim.wo[box.win].numberwidth = 3
@@ -825,6 +828,7 @@ function M.open(opts)
         pcall(api.nvim_feedkeys, api.nvim_replace_termcodes('<Esc>', true, false, true), 'nx', false)
       end
     end
+    session.focus(nil)
     close_win_safe(box.win)
     delete_buf_safe(box.buf)
     delete_buf_safe(box.pause_buf)

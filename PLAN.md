@@ -198,7 +198,7 @@ bb488a65a18b75c4bf35f128ac91b962eab845ba0e89685f33609b70f6090a12  nvim-linux-x86
 | 1 | NQ-20 and NQ-01, then NQ-11 and NQ-10 | Now. They change different files. |
 | 2 | NQ-21 and NQ-30 | NQ-20 and NQ-11 are merged |
 | 2 | NQ-02, then NQ-03, then NQ-04 | NQ-01 is merged |
-| 3 | NQ-22, the pilot chapter | NQ-21 is merged |
+| 3 | NQ-12, then NQ-22, the pilot chapter | NQ-21 is merged |
 | Gate A | The owner plays Chapter 2 and says it is fun | NQ-22 is ready |
 | 4 | NQ-23 to NQ-28 | Gate A is passed |
 | 5 | NQ-29 | Chapters 2 to 8 are merged |
@@ -227,6 +227,17 @@ Files: `install.sh`, `scripts/neoquest`, `tests/install.sh`, `.gitattributes` (n
 - [ ] The installer downloads the `stable` branch by default. Today it downloads `master`, so every push reaches new players at once (`install.sh:11`). The owner moves `stable` forward for each release. `NEOQUEST_REF` can still select another branch for testing.
 - [ ] `docs/` and `tests/` are left out of the source archive. The game download drops from 4.25 MB to 0.4 MB or less, starting with the first release that includes this change.
 - [ ] The installer and launcher use the bundled Neovim when the system one is older than 0.10, and CI runs the Arcade tests on 0.10 and stable.
+
+### NQ-12 · Keep the player's keys inside the game
+
+Files: `session.lua`, `arena.lua`, `home.lua`, `duel.lua` and `editbox.lua` in `lua/neoquest/arcade/`, plus `tests/arcade/focus.lua` (new) and `docs/USER_GUIDE.md`.
+
+When NeoQuest runs as a plugin, the player's files are open behind the game. Since 0.9.0, keys such as `<C-w>w`, `gt` and `<C-o>` could send the next keys into one of them.
+
+- [ ] While Arcade or Duel is open, no key changes a file of the player or leaves the game, except the keys that close it. This covers windows, tabs, buffers, marks, the jump list and the command-line window.
+- [ ] After a blocked key the exercise goes on where it was, with no error text on the screen.
+- [ ] `:q`, `ZZ`, `ZQ`, `<C-w>c` and `<C-w>q` still leave the game.
+- [ ] After the game, the player's windows, tabs, cursor positions, jump list and unsaved changes are the same as before.
 
 ### NQ-20 · Separate chapters from the engine
 
@@ -292,6 +303,8 @@ Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN
 - [ ] The boss has three phases built from the chapter's own skills.
 - [ ] The chapter is played from start to finish in a real terminal at 80x24 and 120x35.
 - [ ] NQ-27 only: `?` stays the help key. Teach `N` for going back.
+- [ ] An exercise changes at most 4 lines, because that is what fits at 80x24.
+- [ ] Solutions do not use `<BS>`. The command that shifts a line to the left is written `<<`, not `<lt><lt>`.
 
 ### NQ-29 · Bring the new lessons to Duel
 
