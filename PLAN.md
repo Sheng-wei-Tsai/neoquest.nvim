@@ -286,7 +286,7 @@ Files: `arena.lua`, `editbox.lua`, `session.lua`, `init.lua` and `duel.lua` in `
 
 ### NQ-22 to NQ-28 · Chapters 2 to 8
 
-Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN.lua`.
+Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN.lua`. NQ-22 also changes `scripts/arcade-smoke.sh`, so that it can play any chapter.
 
 | Ticket | Chapter | Topics to cover |
 | --- | --- | --- |
@@ -305,6 +305,9 @@ Files per ticket: `lua/neoquest/arcade/chapters/chNN.lua` and `tests/arcade/chNN
 - [ ] NQ-27 only: `?` stays the help key. Teach `N` for going back.
 - [ ] An exercise changes at most 4 lines, because that is what fits at 80x24.
 - [ ] Solutions do not use `<BS>`. The command that shifts a line to the left is written `<<`, not `<lt><lt>`.
+- [ ] The keys of a solution and its coach text together have at most 61 characters. At 80x24 the rest is cut off after `?`.
+- [ ] No goal depends on something the player cannot see, such as a space at the end of a line.
+- [ ] NQ-24 only: a weak-spot drill for `I` uses Chapter 4's exercises. Lesson 2.5 already lists `I`, and `lesson_by_skill` keeps the first lesson that lists a key.
 
 ### NQ-29 · Bring the new lessons to Duel
 
