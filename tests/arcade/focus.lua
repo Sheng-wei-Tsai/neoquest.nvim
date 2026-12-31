@@ -247,7 +247,7 @@ local function press(c, screen, prefix, key, mode, before)
       where .. 'xx gave ' .. c.lua('return vim.api.nvim_get_current_line()'))
   else
     c.type('xx')
-    local want = ({ v = TEXT[1]:gsub('ef', ''), i = 'abcdxxefghijklmnopqrstuvwxyz' })[mode]
+    local want = ({ v = TEXT[1]:gsub('ef', ''), i = 'abcdxxefghijklmnopqrstuvwxyz', R = 'abcdxxghijklmnopqrstuvwxyz' })[mode]
     if EDITS[screen] then
       local got = c.lua('return vim.api.nvim_get_current_line()')
       assert(got == (mode == 'v' and 'abcdghijklmnopqrstuvwxyz' or want), where .. 'xx gave ' .. got)
@@ -311,6 +311,8 @@ for _, screen in ipairs({ OPEN[ONLY] and ONLY }) do
     end
     for _, key in ipairs({ '<C-w>w', 'gt', '<C-o>', ':bnext<CR>' }) do try('i<C-Bslash><C-o>', key, 'i') end
     for _, key in ipairs({ '<C-PageDown>', '<C-PageUp>', '<F1>', '<Help>' }) do try('i', key, 'i') end
+    -- Neovim 0.10 opens the command-line window in Insert or Replace mode here, where :quit alone does not close it.
+    for _, key in ipairs({ 'q:', 'q/', 'q?' }) do try('i<C-o>', key, 'i') try('R<C-o>', key, 'R') end
   end
   check(screen .. ' closes', function()
     close(c, screen)
