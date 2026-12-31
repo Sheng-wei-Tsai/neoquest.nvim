@@ -1000,6 +1000,7 @@ NeoQuest Arcade is a beginner-friendly, battle-driven Vim trainer powered by rea
   - `neoquest` — Start Arcade (first launch drops straight into Lesson 1.1)
   - `neoquest learn` — Open the Engineering & Forge curriculum
   - `neoquest vim` — Open the 12-chapter Vim RPG campaign
+  - `neoquest cheatsheet` — Print every command the game teaches (see [Cheat Sheet](#cheat-sheet))
   - `neoquest uninstall` — Remove only the `neoquest` command symlink (never deletes folders itself), then print the program folder, its size, save locations, and the exact `rm -rf` command if you want to remove the program folder
 - **Inside Neovim (plugin users)**: run `:NeoQuest arcade`. Your existing windows, buffers, options, and writable registers are restored when you exit (note: Neovim's read-only last-insert register `.` cannot be restored via `setreg` and reflects edits made during play).
 
@@ -1014,7 +1015,24 @@ NeoQuest Arcade is a beginner-friendly, battle-driven Vim trainer powered by rea
 | `1.5` | Word Edges | `e` `W` `B` `E` |
 | `boss1` | **Null Wyrm** | 3-phase boss weak to `h j k l`, then `w b e`, then `i <Esc>` |
 
-Clearing each lesson once unlocks the next; clearing all five unlocks the Null Wyrm boss.
+Clearing each lesson once unlocks the next; clearing all five unlocks the Null Wyrm boss. Beating a boss unlocks the next chapter.
+
+### Chapter Map
+
+Press `c` on the Dashboard to see every chapter in the game, with the lessons you have cleared, whether you have beaten the boss, and your best time. A chapter's best time adds up the best times of its lessons, so it appears once you have cleared them all.
+
+- `j` / `k` — Choose a chapter
+- `Enter` — Open its lessons. Each cleared lesson shows its best time, and `★` (`*` in `ascii` mode) marks one you have finished at least once without help. Weak Spot drills and rounds saved before the game counted help do not earn the mark.
+- `u` — Unlock every chapter, if you already know Vim. The game asks once, and you cannot undo it. All lessons and bosses open, but you get no XP, clears or wins, and **Continue** still suggests the first lesson you have not cleared.
+- `c` or `Esc` — Go back: from the lessons to the map, then to the Dashboard. `Q` quits from anywhere.
+
+### Cheat Sheet
+
+`neoquest cheatsheet` prints each chapter, its lessons, their commands and what they do. It is plain text, at most 80 columns wide, so you can save or print it:
+
+```sh
+neoquest cheatsheet > vim.txt
+```
 
 ### Combat Rules
 
@@ -1028,10 +1046,10 @@ Clearing each lesson once unlocks the next; clearing all five unlocks the Null W
 
 ### Dashboard Controls & Graphics Modes
 
-- `j` / `k` — Move between Continue, Weak Spot, and Chapters
+- `j` / `k` — Move between Continue, Weak Spot, and the chapter map
 - `Enter` — Start the highlighted item (defaults to **Continue**)
 - `h` / `l` — Switch which lesson's rings and last-20 history charts are displayed
-- `c` — Open the Chapter 1 lesson & boss list
+- `c` — Open the [chapter map](#chapter-map)
 - `g` — Cycle graphics mode (`auto`, `full`, `256`, `ascii`) and save preference
 - `m` — Toggle animations on/off (`NO_COLOR` disables colour automatically)
 - `q` — Quit Dashboard

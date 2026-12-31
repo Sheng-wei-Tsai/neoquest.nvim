@@ -14,6 +14,7 @@ Usage:
   neoquest duel [CODE|INVITE] [--server URL]  Open Duel lobby or join a friend's room
   neoquest serve [--lan]                 Start a local (or LAN TLS 1.3) Duel server
   neoquest learn                         Open Engineering & Forge curriculum
+  neoquest cheatsheet                    Print every command the game teaches
   neoquest vim                           Open the 12-chapter Vim quest campaign
   neoquest uninstall                     Remove the neoquest command symlink (keeps folders & saves)
   neoquest --version                     Print version
@@ -259,6 +260,10 @@ case "$CMD" in
     if [ "$#" -gt 0 ]; then usage >&2; exit 2; fi
     NQ_EX="NeoQuest"
     ;;
+  cheatsheet)
+    if [ "$#" -gt 0 ]; then usage >&2; exit 2; fi
+    NQ_EX=""
+    ;;
   *)
     printf 'Unknown command: %s\n\n' "$CMD" >&2
     usage >&2
@@ -272,6 +277,10 @@ NVIM_BIN=$(find_nvim) || {
   printf '  curl -fsSL https://raw.githubusercontent.com/Sheng-wei-Tsai/neoquest.nvim/master/install.sh | sh\n' >&2
   exit 1
 }
+
+if [ "$CMD" = "cheatsheet" ]; then
+  exec "$NVIM_BIN" -u NONE -i NONE -n -l "$NEOQUEST_ROOT/lua/neoquest/arcade/cheatsheet.lua"
+fi
 
 # Neovim 0.13 stops at an E1568 "Press ENTER" prompt when a terminal answers its colour query late.
 export NVIM_NOTTYFAST="${NVIM_NOTTYFAST:-1}"

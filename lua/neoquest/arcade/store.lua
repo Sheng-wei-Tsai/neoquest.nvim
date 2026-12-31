@@ -272,6 +272,9 @@ local function apply_round_fast(st, r, defer_streak)
   rec.sum_keys = rec.sum_keys + keys
   rec.alone = (rec.alone or 0) + alone
   rec.helped = (rec.helped or 0) + helped
+  -- Kept here because only the last rounds stay in memory. Rounds from before help was
+  -- counted have no numbers, so they prove nothing.
+  if alone > 0 and r.helped == 0 then rec.solo = true end
   rec.best_ms = rec.best_ms and math.min(rec.best_ms, ms) or ms
   rec.fewest_keys = rec.fewest_keys and math.min(rec.fewest_keys, keys) or keys
   local rounds = rec.rounds
@@ -432,6 +435,11 @@ local function apply_event(st, ev, seen_ids, streak_days)
     seen_ids[ev.id] = true
     st.duel_nick = ev.nick
     return true
+  elseif ev.type == 'unlock_all' then
+    seen_ids[ev.id] = true
+    st.unlocked_all = true
+    st.onboarded = true
+    return true
   elseif ev.type == 'duel' then
     if type(ev.match_id) ~= 'string' or ev.match_id == ''
       or type(ev.result) ~= 'string'
@@ -584,6 +592,7 @@ end
 
 function M.pending_summary()
   local rounds, bosses, settings, xp = 0, 0, 0, 0
+  local unlocked = false
   for i = 1, #pending_ops do
     local op = pending_ops[i]
     local ev = op.event
@@ -597,6 +606,8 @@ function M.pending_summary()
       end
     elseif ev.type == 'settings' then
       settings = settings + 1
+    elseif ev.type == 'unlock_all' then
+      unlocked = true
     end
   end
   local parts = {}
@@ -608,6 +619,9 @@ function M.pending_summary()
   end
   if settings > 0 then
     parts[#parts + 1] = string.format('%d %s', settings, settings == 1 and 'setting' or 'settings')
+  end
+  if unlocked then
+    parts[#parts + 1] = 'chapter unlock'
   end
   if #parts == 0 then return 'unsaved progress' end
   local desc = table.concat(parts, ', ')
@@ -701,6 +715,18 @@ function M.save_settings(patch)
   return st, ok, err
 end
 
+-- Opens every lesson and boss, for players who already know Vim. Gives nothing else.
+-- 0.9.0 skips this event and keeps its own unlock rule.
+function M.save_unlock_all()
+  local ev = {
+    v = 1,
+    id = new_event_id(),
+    type = 'unlock_all',
+  }
+  pending_ops[#pending_ops + 1] = { event = ev, xp_gain = 0 }
+  return M.flush_pending()
+end
+
 function M.record_round(st, r)
   return apply_round_fast(st, r, nil)
 end
@@ -748,8 +774,11 @@ function M.save_duel_nick(nick)
 end
 
 -- A lesson opens when the one before it is cleared, a boss when its whole chapter is
--- cleared, and a chapter when the previous boss is beaten.
+-- cleared, and a chapter when the previous boss is beaten. A player can also open them all.
 function M.unlocked(st, id)
+  if st.unlocked_all then
+    return chapters.lesson_by_id[id] ~= nil or chapters.boss_by_id[id] ~= nil
+  end
   local open = true
   for _, chapter in ipairs(chapters.list) do
     local all_cleared = true
