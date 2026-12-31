@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NeoQuest · Summit Sprint</title>
+<meta name="description" content="A 20-second Vim movement challenge. Jump between lines with j and k. Can you beat today's route?">
+<meta name="theme-color" content="#101321">
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{background:radial-gradient(ellipse at 30% 35%,#202744,transparent 63%),#101321;color:#f5f4ff;font:16px/1.5 system-ui,-apple-system,'DejaVu Sans',sans-serif;margin:0;min-height:100vh;display:grid;place-items:center}
+button,a{color:inherit;font:inherit;cursor:pointer;touch-action:manipulation}a{text-underline-offset:4px}button{border:1px solid #47516e;border-radius:10px;background:#252b43;font-weight:650}button:focus-visible,a:focus-visible{outline:3px solid #fee399;outline-offset:4px}button:active{transform:translateY(2px)}button:hover{border-color:#c3d7f5}button:disabled{cursor:default;opacity:.6}
+main{width:min(1072px,94vw);padding:32px 0}header,footer,.row,.opp{display:flex;align-items:center;gap:14px}header,footer,.opp{justify-content:space-between}header{margin-bottom:38px}.brand{font-weight:850;font-size:22px;letter-spacing:-.8px;gap:10px}.small,.eyebrow,kbd,.counter,output,.tag{font-family:ui-monospace,'SFMono-Regular',Consolas,monospace;font-variant-numeric:tabular-nums}.small{font-size:13px;color:#c2c9df}#lang{font-size:13px;padding:5px 10px}
+.eyebrow{color:#9ff3d4;font-size:12px;letter-spacing:2px;text-transform:uppercase;font-weight:bold}
+h1{font-size:clamp(34px,5.2vw,62px);font-weight:800;line-height:1.1;letter-spacing:-.055em;margin:9px 0 23px}h1 span{color:#fdd58e}#hero{display:grid;grid-template-columns: minmax(0,2.1fr) minmax(266px,1fr);gap:24px}.machine,aside{background:#181e33;border:1px solid #3b435e;border-radius:18px;overflow:hidden}.bar{height:5px;background:#373d55}.bar div{background:#9ff3d4;height:100%}.hud{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;padding:11px 19px;align-items:center}.hud>div:nth-child(2){text-align:center}.hud>div:last-child{text-align:right}.tag{font-size:10px;letter-spacing:1px;color:#b9c2df;text-transform:uppercase;display:block}.counter{font-size:23px;font-weight:bold;line-height:1.1}
+#time{color:#a2fbd9}#score{color:#ffdc9a}#arena{position:relative}canvas{display:block;width:100%;image-rendering:pixelated}#result{position:absolute;top:0;right:0;bottom:0;left:0;background:#101426ee;display:grid;place-content:center;text-align:center;padding:8px;backdrop-filter:blur(4px)}[hidden]{display:none!important}
+#total{font-size:clamp(36px,6vw,66px);font-weight:800;line-height:1.2;color:#ffe0a5}.rbuttons{display:flex;flex-wrap:wrap;justify-content:center;margin-top:14px}.rbuttons button+button{margin-left:8px}.rbuttons button{padding:8px 16px;font-size:14px}.mint{background:#9ff3d4;border-color:#9ff3d4;color:#152438}#hint{padding:13px 16px;text-align:center;color:#e1e7fc;font-size:15px;min-height:49px}
+aside{padding:23px;display:flex;flex-direction:column;justify-content:center}h2{margin:0 0 8px;font-size:21px;letter-spacing:-.5px}p{margin:0 0 15px;font-size:14px;color:#c0c8df}.controls{display:grid;grid-template-columns:1fr 1fr;gap:10px}#controls button{user-select:none;-webkit-user-select:none;min-height:75px;font-size:13px;display:grid;justify-items:center;align-content:center;gap:1px;color:#e1e5fa;box-shadow:0 3px #0c1021}kbd{font-weight:bold;color:#affbdc;font-size:29px;line-height:1.2}.numbers{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:10px 0}.numbers button{padding:7px 0;font-family:monospace}.numbers button[aria-pressed=true]{background:#ffda95;color:#202034}.how{border-top:1px solid #383e54;margin-top:23px;padding-top:17px}#example{margin-bottom:0;font-size:13px;line-height:1.5}.how output{color:#ffda95;font-size:14px}#try{display:block;font-weight:650;text-align:center;padding:11px;border:1px solid #485570;border-radius:10px;text-decoration:none;margin-top:20px;font-size:14px}#try:hover{background:#323c56}footer{margin-top:20px;font-size:12px;color:#a5b1cd}#route{font-size:12px;color:#c3cfe6}.keys{min-width:0}.copymsg{font-size:12px;color:#9ff3d4}
+@media(max-width:760px){body{place-items:start center}main{width:min(94vw,570px);padding:16px 0}header{margin-bottom:18px}.brand{font-size:19px}.small{font-size:12px}header .row{gap:10px}#hero{grid-template-columns:1fr;gap:12px}aside{padding:13px 15px}.hud{padding:9px 14px}.counter{font-size:19px}h1{margin:5px 0 14px;font-size:36px}.eyebrow{font-size:11px}#hint{font-size:13px;min-height:0;padding:10px 7px}h2{display:none}p{margin-bottom:10px;font-size:13px}#controls button{min-height:58px;display:flex;justify-content:center;gap:0}kbd{font-size:24px}.how{border:0;margin-top:14px;padding:0}#try{margin-top:12px;padding:9px}footer{gap:6px;flex-wrap:wrap;margin-top:14px}.numbers{margin:6px 0;gap:8px}.numbers button{padding:8px 0}.rbuttons{margin-top:8px}.rbuttons button{padding:6px 10px}#total{font-size:34px}#example{font-size:12px}.tag{font-size:10px}}
+@media(max-width:360px){.brand svg{display:none}.rbuttons{margin-top:4px}#total{font-size:26px}#hint{font-size:12px}h1{font-size:32px}.rbuttons button{padding:5px 7px;font-size:12px}.rbuttons button+button{margin-left:3px}}
+#msg:not(:empty){text-align:center;margin-top:6px}#manual{display:block;width:calc(100% - 24px);margin:6px auto 0;padding:6px;font:16px monospace}
+header .row{gap:0}header .row>*+*{margin-left:10px}header .brand svg{margin-right:10px}#result{overflow:auto}
+@media(max-width:760px){.numbers button{min-height:42px}.rbuttons button{min-height:38px}#controls button{align-items:center}#controls kbd{margin-right:8px}}
+@media(max-width:360px){.rbuttons button{padding:5px 6px}#result{padding:3px}}
+/* Short screens: keep the start hint and the j / k buttons visible without scrolling. */
+@media(min-width:761px) and (max-height:760px){main{width:min(94vw,1072px,max(700px,270vh - 650px));padding:14px 0}header{margin-bottom:12px}h1{font-size:36px;margin:4px 0 10px}aside{padding:14px 23px}.how{margin-top:14px;padding-top:12px}#try{margin-top:12px}}
+@media(max-width:760px) and (max-height:600px){main{padding:8px 0}header{margin-bottom:8px}.eyebrow[data-t=intro]{display:none}h1{font-size:26px;margin:0 0 8px}}
+</style></head><body><main>
+<header><div class="row brand"><svg width="31" height="27" viewBox="0 0 31 27" aria-hidden="true"><path fill="#99f7ce" d="M1 4H8V8H12V12H16V16H20V4H26V25H20V21H16V17H12V13H8V25H1Z"/><path fill="#ffda95" d="M26 0H31V5H26Z"/></svg>NeoQuest</div>
+<div class="row small"><button id="lang">繁中</button><a href="https://github.com/Sheng-wei-Tsai/neoquest.nvim" target="_blank" rel="noopener">GitHub ↗</a></div></header>
+<div class="eyebrow" data-t="intro">Vim movement · 20 second challenge</div>
+<h1>Summit <span>Sprint</span></h1>
+<section id="hero">
+<div class="machine">
+<div class="hud"><div><label class="tag" data-t="clock">Time</label><output id="time" aria-live="off" class="counter">20.0s</output></div><div><span class="tag" data-t="gems">Gems</span><b id="score" class="counter">00</b></div><div><span class="tag" data-t="best">Route best</span><b id="best" class="counter">—</b></div></div>
+<div class="bar"><div id="meter"></div></div>
+<div id="arena"><canvas width="336" height="184" id="game" role="img" aria-label="Climber and a gold gem on seven ledges"></canvas>
+<div hidden id="result" role="region" aria-labelledby="end"><div class="eyebrow" id="end" data-t="end">Time's up</div><div id="total"></div><div class="small" id="stats"></div>
+<div class="rbuttons"><button id="again" class="mint" data-t="again">Play again</button><button id="share" data-t="copy">Copy score</button><button id="save" data-t="save">Save PNG</button></div>
+</div></div>
+<div id="msg" role="status" class="copymsg"></div>
+<input id="manual" aria-label="Score" readonly hidden>
+<div id="hint" role="status"></div></div>
+<aside>
+<h2 data-t="title">Reach the gold gem</h2>
+<p data-t="goal">Move the climber to the gem’s line. Collect as many as you can in 20 seconds.</p>
+<div class="controls" id="controls"><button id="down"><kbd>j</kbd><span data-t="down">↓ Down</span></button><button id="up"><kbd>k</kbd><span data-t="up">↑ Up</span></button></div>
+<div class="how"><div class="opp"><span class="tag" data-t="jump">Jump by line count</span><output id="count"></output></div><div class="numbers" id="numbers"></div><p id="example" data-t="example">Try 3 then j to move down three lines. Tap the same button again or press Esc to clear.</p></div>
+<a href="https://github.com/Sheng-wei-Tsai/neoquest.nvim#install" target="_blank" rel="noopener" id="try" data-t="try">Get the terminal game ↗</a>
+</aside>
+</section><footer><div id="route" class="small"></div><span data-t="note">Browser mini-game · No sign-in or tracking</span></footer>
+</main>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const en={intro:'Vim movement · 20 second challenge',clock:'Time',gems:'Gems',best:'Route best',end:"Time’s up",again:'Play again',copy:'Copy score',save:'Save PNG',title:'Reach the gold gem',goal:'Move the climber to the gem’s line. Collect as many as you can in 20 seconds.',down:'↓ Down',up:'↑ Up',jump:'Jump by line count',example:'Try 3 then j to move down three lines. Tap the same button again or press Esc to clear.',try:'Get the terminal game ↗',note:'Browser mini-game · No sign-in or tracking'}
+const zh={intro:'Vim 移動練習 · 20 秒挑戰',clock:'時間',gems:'寶石',best:'本關最佳',end:'時間到',again:'再玩一次',copy:'複製成績',save:'存圖',title:'登上寶石所在的那一行',goal:'用鍵盤或下方按鈕移動登山者。20 秒內，看你能拿到幾顆金色寶石。',down:'↓ 往下',up:'↑ 往上',jump:'指定移動行數',example:'先按 3 再按 j 可以往下移動三行。再點一次相同按鈕或按 Esc 可取消。',try:'取得完整版終端機遊戲 ↗',note:'瀏覽器小遊戲 · 免登入，無追蹤'}
+const repo='https://github.com/Sheng-wei-Tsai/neoquest.nvim'
+const url=new URL(location.href), day=url.searchParams.get('route')
+const date=day&&/^20\d\d-\d\d-\d\d$/.test(day)&&Number.isFinite(Date.parse(day))&&new Date(day).toISOString().slice(0,10)===day?day:new Date().toISOString().slice(0,10)
+let cn=navigator.language.startsWith('zh'), record=0
+const key='nqs1-'+date
+function readBest(){
+ try{
+  const value=Number(localStorage.getItem(key))
+  if(Number.isSafeInteger(value)&&value>record)record=value
+ }catch{} // Storage may be unavailable in private browsing.
+}
+readBest()
+let shareAttempt=0
+let pendingFrame=0, seed, phase='ready',pos=3,target=5,points=0,steps=0,prefix=0,deadline=0,ticker,hitAt=-1000,hitLine=0
+const tx=(a,b)=>cn?b:a, rng=x=> (Math.imul(1664525,x)+1013904223)>>>0
+function next(){seed=rng(seed);let t=(seed>>>12)%6;return t>=pos?t+1:t}
+const ctx=$('game').getContext('2d'),W=336,H=184
+let c=ctx
+const rect=(x,y,w,h,color)=>{c.fillStyle=color;c.fillRect(Math.round(x),Math.round(y),w,h)}
+const disk=(x,y,r,color)=>{for(let i=-r;i<=r;i++){let d=Math.floor(Math.sqrt(r*r-i*i));rect(x-d,y+i,2*d+1,1,color)}}
+const bg=document.createElement('canvas');bg.width=W;bg.height=H;c=bg.getContext('2d')
+let noise=432;const rnd=n=>(noise=rng(noise),Math.floor(noise/4294967296*n))
+const sky=['#332f68','#4c427f','#76548b','#ae6996','#e68992','#ffad91','#ffcf92','#ffe6a1']
+for(let i=0;i<sky.length;i++)rect(0,i*14,W,i===7?100:14,sky[i])
+for(let i=0;i<60;i++){let x=rnd(W),y=rnd(52);rect(x,y,1,1,'#ffd5bb');if(i%8===0){rect(x-1,y,3,1,'#ffcfcc');rect(x,y-1,1,3,'#ffcfcc')}}
+disk(249,76,32,'#ffad7e');disk(249,76,28,'#ffe4a3');disk(249,76,25,'#fff0bc')
+for(let i=0;i<22;i++){let x=rnd(W),y=25+rnd(62),w=9+rnd(44);rect(x,y,w,2,'#ffc294');rect(x+5,y-2,w>>1,2,'#ffb38f');rect(x-6,y+4,11,1,'#ffc294')}
+function ridge(arr,base,light){for(let i=0;i<arr.length-1;i++){let [a,b]=arr[i],[x,y]=arr[i+1];for(let u=a;u<x;u+=2){let top=Math.round((b+(y-b)*(u-a)/(x-a)+rnd(3))/2)*2;rect(u,top,2,190-top,base);if(y<b)rect(u,top,2,2+rnd(7),light)}}}
+ridge([[0,63],[48,94],[86,66],[116,92],[162,57],[194,90],[204,82],[244,110],[302,54],[336,85]],'#99618a','#d48390')
+ridge([[0,79],[30,99],[76,82],[132,119],[180,85],[204,108],[238,123],[284,95],[308,100],[336,67]],'#594776','#865982')
+function pine(x,y,h,color){rect(x,y-h,2,h,color);for(let j=1;j<h*.87;j+=2){let band=Math.floor((j/h*3)%1*2);let d=Math.floor(j*.22+band);rect(x-d,y-h+j,2*d+1,2,color)}}
+for(let layer=0;layer<3;layer++){let color=['#423c69','#292c50','#161e38'][layer];for(let x=0;x<W;x+=3){let y=137+layer*20-Math.abs(225-x)*.16+rnd(6);rect(x,y,3,190-y,color);if(rnd(3)===0)pine(x,y+6,7+rnd(24),color)}}
+for(let x of [20,39,99,307,327,337])pine(x,186,48+rnd(52),'#141c34')
+const px=i=>104+Math.round(Math.sin(i*1.2+.8)*18),py=i=>27+i*24
+for(let i=0;i<7;i++){let x=px(i)-25,y=py(i);rect(x+4,y+3,42,5,'#141d37');rect(x+10,y+7,30,3,'#141d37');rect(x,y,51,4,'#33405e');rect(x,y,51,2,'#78c4a4');for(let j=0;j<12;j++){let a=x+2+rnd(46);rect(a,y-1,2,2,'#a5e0a5');rect(a,y+3,2,1+rnd(5),'#445077')}}
+rect(0,0,23,184,'#101930ab')
+c=ctx
+function sprite(x,y,rows,pal){rows.forEach((line,j)=>[...line].forEach((p,i)=>{if(pal[p])rect(x+i,y+j,1,1,pal[p])}))}
+const knight=['....ddddd.....','...dwwwwwd....','..dwmmmmwwd...','..dwmbbbbbd...','..dmmbwbbwbd..','..dmmbwbbwbd..','...dmbbbbbd...','rrrroooooood..','..roooommd....','oro.dwmwmdd...','...dmwmwmmd...','...dmbbbdbd...','....dd.dd.....','...dbd.dbd....']
+const gem=['...ww...','..wyyw..','.wyffyw.','wyfffoyw','wyffooyw','.wyooyw.','..wyyw..','...ww...']
+function draw(now=performance.now()){
+ if(pendingFrame)cancelAnimationFrame(pendingFrame)
+ pendingFrame=0
+ c.drawImage(bg,0,0)
+ for(let i=0;i<7;i++){
+ let y=py(i),x=px(i),color=i===pos?'#a4f8da':i===target?'#ffde88':'#b8bad5'
+ if(i===pos||i===target){rect(0,y-16,2,18,color);rect(24,y-1,x-51,1,color);rect(x-25,y,51,2,color)}
+ c.font='bold 9px monospace';c.fillStyle=color;c.fillText(String(i+1),9,y-4)
+ if(i===target){disk(x,y-9,10,'#ffca542b');sprite(x-4,y-13,gem,{w:'#fff9c6',y:'#ffdc48',o:'#f89021',f:'#fff5a7'});for(let n of [-1,1]){rect(x+n*9-1,y-9,3,1,'#fff8d8');rect(x+n*9,y-10,1,3,'#fff8d8')}}
+ if(i===pos)sprite(x-8,y-14,knight,{d:'#16213a',b:'#203756',m:'#66e2c5',w:'#eaffeb',r:'#fb534c',o:'#ff9255'})
+ }
+ let dt=(now-hitAt)/340
+ if(dt>=0&&dt<1&&!matchMedia('(prefers-reduced-motion: reduce)').matches){for(let j=0;j<10;j++){let a=j*.628;rect(px(hitLine)+Math.sin(a)*(8+23*dt),py(hitLine)-8+Math.cos(a)*16*dt,2,2,'#fff2a2')}pendingFrame=requestAnimationFrame(draw)}
+}
+const buttons=[]
+for(let n=1;n<=6;n++){let b=document.createElement('button');b.textContent=n;b.onclick=()=>select(n);$('numbers').append(b);buttons.push(b)}
+function language(){
+ shareAttempt++
+ document.documentElement.lang=cn?'zh-Hant':'en'
+ document.querySelectorAll('[data-t]').forEach(el=>el.textContent=(cn?zh:en)[el.dataset.t])
+ $('lang').textContent=cn?'EN':'繁中'
+ $('route').textContent=tx('Route','關卡')+' / '+date+' UTC'
+ $('manual').hidden=true;$('msg').textContent=''
+ update()
+}
+function update(){
+ $('score').textContent=String(points).padStart(2,'0')
+ $('best').textContent=String(record||'—')
+ const cmd=(target>pos?'j':'k'),distance=Math.abs(target-pos),path=cmd.repeat(distance)
+ const line=tx('Line '+(pos+1)+' → '+(target+1),'第 '+(pos+1)+' 行 → 第 '+(target+1)+' 行')
+ $('count').textContent=prefix?prefix+' ×':''
+ $('hint').textContent=phase==='ready'&&!prefix?tx('Press j to start. Press it again for your first gem.','按一下 j 開始計時，再按一次拿到第一顆寶石。'):phase==='play'&&!points&&!prefix?tx('Press '+cmd+(distance===1?' once more':' '+distance+' more times')+' for your first gem.','再按 '+distance+' 次 '+cmd+'，拿到第一顆寶石。'):phase==='over'?tx('Same route, same 20 seconds. Try to beat your score.','相同路線，相同 20 秒，試試能不能超越自己。'):line+'   ·   '+(prefix?tx('Next move ×','下次移動 ×')+prefix:distance>1?distance+cmd+tx(' or ',' 或 ')+path:path)
+ $('game').setAttribute('aria-label',line)
+ buttons.forEach((b,i)=>{b.setAttribute('aria-pressed',String(prefix===i+1));b.disabled=phase==='over'})
+ $('up').disabled=$('down').disabled=phase==='over'
+ $('total').textContent=points+tx(points===1?' gem':' gems',' 顆寶石')
+ $('stats').textContent=steps+tx(steps===1?' move · best ':' moves · best ',' 次移動 · 最佳 ')+record
+}
+function reset(){
+ shareAttempt++
+ readBest()
+ phase='ready';pos=3;target=5;points=0;steps=0;prefix=0;hitAt=-1000
+ seed=Number(date.replace(/-/g,''));$('meter').style.width='100%';$('time').textContent='20.0s'
+ $('time').style.color='';$('result').hidden=true;$('manual').hidden=true;$('msg').textContent='';clearInterval(ticker);draw();update()
+}
+function tick(){
+ let ms=Math.max(0,deadline-performance.now())
+ $('time').textContent=(Math.ceil(ms/100)/10).toFixed(1)+'s';$('meter').style.width=ms/200+'%'
+ if(ms<=5000)$('time').style.color='#ff9c8b'
+ if(ms<=0&&phase==='play'){
+ phase='over';clearInterval(ticker);prefix=0;hitAt=-1000;draw()
+ readBest()
+ if(points>record){record=points;try{localStorage.setItem(key,record)}catch{}}
+ $('result').hidden=false;update();$('again').focus({preventScroll:true})}
+}
+function select(n){if(phase==='over')return;prefix=prefix===n?0:n;update()}
+function move(dir){
+ if(phase==='play')tick()
+ if(phase==='over')return
+ if(phase==='ready'){phase='play';deadline=performance.now()+20000;ticker=setInterval(tick,40)}
+ steps++;pos=Math.max(0,Math.min(6,pos+dir*(prefix||1)));prefix=0
+ if(pos===target){points++;hitAt=performance.now();hitLine=pos;target=next()}
+ update();draw()
+}
+$('down').onclick=()=>move(1);$('up').onclick=()=>move(-1)
+$('again').onclick=e=>{
+ // Focus lands here when time runs out, so Enter still being pressed on j or k must not skip the result.
+ if(e?.detail===0&&performance.now()-deadline<1000)return
+ reset();$('down').focus({preventScroll:true})}
+$('lang').onclick=()=>{cn=!cn;language()}
+document.addEventListener('keydown',e=>{
+ if(e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||e.isComposing||e.target===$('manual')||e.repeat)return
+ // Caps Lock sends J. Input modes such as Zhuyin send no Latin letter, so use the key's position.
+ const key=/^[ -~]$/.test(e.key)?e.key.toLowerCase():/^(Key[JK]|Digit\d)$/.test(e.code)?e.code.slice(-1).toLowerCase():e.key
+ if(key==='j'||key==='k')move(key==='j'?1:-1)
+ if(/^[0-9]$/.test(key)&&phase!=='over'){
+  // Typed digits form one Vim count. Repeated taps toggle the on-screen chips.
+  prefix=Math.min(999,prefix*10+Number(key))
+  update()
+ }
+ if(e.key==='Escape')select(0)
+})
+$('share').onclick=async()=>{
+ if(phase!=='over')return
+ const attempt=++shareAttempt
+ // Share a playable route only from the project's public Pages location.
+ const publicDemo='https://sheng-wei-tsai.github.io/neoquest.nvim/demo/summit-sprint/'
+ const path=url.origin+url.pathname
+ const link=(path===publicDemo||path===publicDemo+'index.html')?publicDemo+'?route='+date:repo
+ const score=tx(points+(points===1?' gem':' gems')+' in 20s. Can you beat my score? ',points+' 顆寶石，限時 20 秒。換你挑戰！ ')
+ const s='NeoQuest · Summit Sprint / '+date+' — '+score+link
+ $('manual').hidden=true
+ try{
+  await navigator.clipboard.writeText(s)
+  if(attempt===shareAttempt)$('msg').textContent=tx('Copied','已複製')
+ }catch{
+  if(attempt!==shareAttempt)return
+  $('manual').hidden=false
+  $('manual').value=s
+  $('manual').select()
+  $('msg').textContent=tx('Select and copy','請複製文字')
+ }
+}
+// Uses the same artwork as the stage. A score stays on this device until the player shares it.
+function card(cover=false){
+ const out=document.createElement('canvas')
+ out.width=1200;out.height=630
+ const p=out.getContext('2d')
+ p.imageSmoothingEnabled=false
+ p.fillStyle='#101526';p.fillRect(0,0,1200,630)
+ p.drawImage($('game'),23,0,270,184,382,0,818,630)
+ const fade=p.createLinearGradient(467,0,570,0)
+ fade.addColorStop(0,'#101526');fade.addColorStop(1,'#10152600')
+ p.fillStyle=fade;p.fillRect(382,0,208,630)
+ function line(s,x,y,font,color){p.font=font;p.fillStyle=color;p.fillText(s,x,y)}
+ const white='#f3f3fe',gold='#ffda95',mint='#9ff3d4'
+ line('NEOQUEST   /   VIM ARCADE',60,78,'bold 23px "DejaVu Sans Mono",monospace',mint)
+ if(cover){
+ line('Summit',53,216,'bold 92px "Inter",sans-serif',white)
+ line('Sprint',53,315,'bold 92px "Inter",sans-serif',gold)
+ line('Two keys. Twenty seconds.',60,395,'bold 28px "Inter",sans-serif',white)
+ line('How many gems can you reach?',60,440,'24px "Inter",sans-serif','#bdc9e5')
+ }else{
+ line('Summit Sprint',55,180,'bold 56px "Inter",sans-serif',white)
+ line(points+' '+(points===1?'gem':'gems'),55,306,'bold 78px "Inter",sans-serif',gold)
+ line('20 seconds   /   '+steps+(steps===1?' move':' moves'),60,383,'bold 27px monospace',white)
+ line('Route   '+date,60,433,'26px monospace','#bdc9e5')
+ }
+ for(let [x,k] of [[60,'j'],[138,'k']]){
+ p.fillStyle='#26354b';p.fillRect(x,506,62,62);p.fillStyle=mint;p.fillRect(x,566,62,3)
+ line(k,x+20,547,'bold 36px monospace',mint)
+ }
+ line(cover?'Play in your browser':'Can you beat me?',225,546,'bold 22px "Inter",sans-serif',white)
+ return out
+}
+$('save').onclick=()=>{
+ const a=document.createElement('a')
+ a.href=card().toDataURL('image/png')
+ a.download='NeoQuest-'+date+'-'+points+'.png'
+ a.click()
+}
+
+language();reset()
+</script></body></html>
