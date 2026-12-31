@@ -1174,18 +1174,31 @@ do
 
     -- Finding 5 / Part C: NEVER drain or drop input; held-key overrun keeps total keys,
     -- disqualifies crit for that rep, and refunds boss charge ONLY for continuous held chains.
+    -- arena.lua reads uv.hrtime at every key. A clock of our own makes each gap exact, however
+    -- slow the computer is.
+    local real_hrtime, clock_ms = uv.hrtime, 1e6
+    local function pause(ms)
+      for _ = 1, 2 do -- the arena first finishes what it scheduled, and what that scheduled
+        local done = false
+        vim.schedule(function() done = true end)
+        assert(vim.wait(10000, function() return done end, 1), 'Neovim is stuck')
+      end
+      clock_ms = clock_ms + ms
+    end
+    uv.hrtime = function() return clock_ms * 1e6 end
+
     -- C1) Deliberate fast taps 80ms apart MUST work (reach rep 3!)
     reset_save(store)
     vim.o.columns, vim.o.lines = 100, 30
     arena.play('1.1', { seed = 42 })
     assert(arena.current_rep().solution == 'j')
     feed('j') -- solves rep 1
-    vim.wait(80, function() return false end, 10)
+    pause(80)
     assert(arena.debug_state().rep_index == 2, 'C1: expected rep 2 after first j')
     feed('j') -- 1st j of rep 2 (par=2)
-    vim.wait(80, function() return false end, 10)
+    pause(80)
     feed('j') -- 2nd j of rep 2 -> MUST solve rep 2 and advance to rep 3!
-    vim.wait(40, function() return false end, 10)
+    pause(40)
     local fast_st = arena.debug_state()
     assert(fast_st.rep_index == 3, 'C1: deliberate 80ms taps were dropped! stuck at rep ' .. tostring(fast_st.rep_index))
     assert(fast_st.combo == 2 and fast_st.shield == 3, 'C1: unexpected combo/shield: ' .. vim.inspect(fast_st))
@@ -1195,7 +1208,7 @@ do
     reset_save(store)
     arena.play('1.1', { seed = 42 })
     feed('jjjjjjjj')
-    vim.wait(40, function() return false end, 10)
+    pause(40)
     local b8 = arena.debug_state()
     assert(b8.rep_index == 4 and b8.rep_keys == 2 and b8.total_keys == 8 and b8.combo == 3 and b8.crits == 3 and b8.shield == 3,
       'Finding 5 (8-j burst): buffered input was dropped or miscounted: ' .. vim.inspect(b8))
@@ -1206,13 +1219,13 @@ do
     arena.play('1.1', { seed = 42 })
     for _ = 1, 15 do
       feed('j')
-      vim.wait(35, function() return false end, 5)
+      pause(35)
     end
     local h15 = arena.debug_state()
     assert(h15.rep_index == 4 and h15.total_keys == 15 and h15.shield == 3 and h15.combo == 3 and h15.rep_no_crit == true,
       'Finding 5 (15-j overrun): unexpected state: ' .. vim.inspect(h15))
     feed('k')
-    vim.wait(30, function() return false end, 5)
+    pause(30)
     local h16 = arena.debug_state()
     assert(h16.rep_index == 5 and h16.total_keys == 16 and h16.crits == 3 and h16.combo == 4 and h16.shield == 3,
       'Finding 5 (15-j + k): rep 4 must not grant crit and must count all 16 keys: ' .. vim.inspect(h16))
@@ -1224,7 +1237,7 @@ do
       arena.play('1.1', { seed = 42 })
       for _ = 1, 20 do
         feed('j')
-        vim.wait(gap_ms, function() return false end, 10)
+        pause(gap_ms)
       end
       local hst = arena.debug_state()
       assert(hst.shield == 3 and hst.combo == 3 and hst.total_keys == 20 and hst.rep_no_crit == true,
@@ -1238,17 +1251,17 @@ do
     reset_save(store)
     arena.play('boss1', { seed = 42 })
     feed('kll')
-    vim.wait(35, function() return false end, 5)
+    pause(35)
     for _ = 1, 11 do
       feed('l')
-      vim.wait(35, function() return false end, 5)
+      pause(35)
     end
     local bp1 = arena.debug_state()
     assert(bp1.rep_index == 2 and bp1.shield == 3 and bp1.combo == 1 and bp1.charge_keys == 0
       and bp1.total_keys == 14 and bp1.rep_no_crit == true,
       'Finding 5 (boss 11-l): unexpected state: ' .. vim.inspect(bp1))
     feed('jjh')
-    vim.wait(30, function() return false end, 5)
+    pause(30)
     local bp2 = arena.debug_state()
     assert(bp2.rep_index == 3 and bp2.enemy_hp == 175 and bp2.crits == 1 and bp2.combo == 2
       and bp2.shield == 3 and bp2.total_keys == 17,
@@ -1261,17 +1274,17 @@ do
     reset_save(store)
     arena.play('boss1', { seed = 42 })
     feed('kll')
-    vim.wait(35, function() return false end, 5)
+    pause(35)
     for _ = 1, 10 do
       feed('l')
-      vim.wait(35, function() return false end, 5)
+      pause(35)
     end
     local bp_part = arena.debug_state()
     assert(bp_part.rep_index == 2 and bp_part.charge_keys == 0 and bp_part.total_keys == 13
       and bp_part.shield == 3 and bp_part.combo == 1,
       'Finding 7 (partial 10-l hold): held keys must not charge boss: ' .. vim.inspect(bp_part))
     feed('k') -- 1 wrong key after hold ends -> charge_keys becomes 1, NO Wyrm Blast!
-    vim.wait(30, function() return false end, 5)
+    pause(30)
     local bp_after_k = arena.debug_state()
     assert(bp_after_k.charge_keys == 1 and bp_after_k.shield == 3 and bp_after_k.combo == 1 and bp_after_k.total_keys == 14,
       'Finding 7 (10-l hold + wrong k): expected charge=1, shield=3, combo=1, total=14: ' .. vim.inspect(bp_after_k))
@@ -1281,12 +1294,12 @@ do
     reset_save(store)
     arena.play('boss1', { seed = 42 })
     feed('kll')
-    vim.wait(35, function() return false end, 5)
+    pause(35)
     feed('h') -- different key breaks held chain (charge_keys=1)
-    vim.wait(30, function() return false end, 5)
+    pause(30)
     for _ = 1, 10 do
       feed('l')
-      vim.wait(30, function() return false end, 5)
+      pause(30)
     end
     local bb_diff = arena.debug_state()
     assert(bb_diff.shield == 2 and bb_diff.combo == 0,
@@ -1296,15 +1309,17 @@ do
     reset_save(store)
     arena.play('boss1', { seed = 42 })
     feed('kll')
-    vim.wait(150, function() return false end, 10) -- gap > 120ms breaks held chain
+    pause(150) -- gap > 120ms breaks held chain
     for _ = 1, 11 do
       feed('l')
-      vim.wait(30, function() return false end, 5)
+      pause(30)
     end
     local bb_gap = arena.debug_state()
     assert(bb_gap.shield == 2 and bb_gap.combo == 0,
       'C6b (boss gap > 120ms breaks chain): expected Wyrm Blast shield=2 combo=0: ' .. vim.inspect(bb_gap))
     feed('Q')
+
+    uv.hrtime = real_hrtime
 
     -- C7) Normal deliberate wrong-key overrun in lesson still costs 1 shield and resets combo
     reset_save(store)
