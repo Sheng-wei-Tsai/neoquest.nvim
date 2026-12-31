@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        nvim: [v0.9.5, stable]
+        nvim: [v0.9.5, v0.10.4, stable]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,10 +25,15 @@ jobs:
       - name: Install plenary.nvim
         run: git clone --depth 1 https://github.com/nvim-lua/plenary.nvim "$RUNNER_TEMP/plenary.nvim"
 
-      - name: Run tests
+      - name: Run Vim RPG, Engineering and Forge tests
         env:
           PLENARY_PATH: ${{ runner.temp }}/plenary.nvim
-        run: make test && make test-engineering && make test-forge && make test-arcade && make test-install && make test-deck && make test-duel
+        run: make test && make test-engineering && make test-forge
+
+      # Arcade, Duel and the installer need Neovim 0.10. Plugin users on 0.9 keep the modes above.
+      - name: Run Arcade, installer and Duel tests
+        if: matrix.nvim != 'v0.9.5'
+        run: make test-arcade && make test-install && make test-deck && make test-duel
 
   duel-go:
     runs-on: ubuntu-latest

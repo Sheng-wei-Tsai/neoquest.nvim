@@ -136,7 +136,7 @@ set -e
 printf 'PASS Test 1: fresh install without nvim on PATH + unknown arg exit 2\n'
 
 # -------------------------------------------------------------------------
-# Test 2: Reuse system nvim >= 0.9 (does NOT download bundled nvim)
+# Test 2: Reuse system nvim >= 0.10 (does NOT download bundled nvim)
 # -------------------------------------------------------------------------
 H2="$TEST_ROOT/home2"
 mkdir -p "$H2"
@@ -145,7 +145,7 @@ env HOME="$H2" XDG_DATA_HOME="$H2/data" \
   NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
   sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 2: install reusing system nvim failed"
 BUNDLED_H2=$(find "$H2/data/neoquest" -path '*/nvim*/bin/nvim' -type f | head -n 1)
-[ -z "$BUNDLED_H2" ] || fail "Test 2: should not bundle nvim when system nvim >= 0.9 exists"
+[ -z "$BUNDLED_H2" ] || fail "Test 2: should not bundle nvim when system nvim >= 0.10 exists"
 env HOME="$H2" XDG_DATA_HOME="$H2/data" "$H2/.local/bin/neoquest" --self-test || fail "Test 2: self-test failed"
 printf 'PASS Test 2: reuse system nvim\n'
 
@@ -682,3 +682,87 @@ OUT18B=$("$REPO_ROOT/scripts/neoquest" duel --server 2>&1) || RC18B=$?
 [ "$RC18B" -eq 2 ] || fail "Test 18b: neoquest duel --server without value exited $RC18B, want 2"
 printf '%s' "$OUT18B" | grep -q 'Usage:' || fail "Test 18b: neoquest duel --server without value did not print usage"
 printf 'PASS Test 18 (Item 4): serve --lan returns real exit code and duel --server requires value\n'
+
+# -------------------------------------------------------------------------
+# Test 19: a system nvim older than 0.10 counts as missing; 0.10 itself is reused
+# -------------------------------------------------------------------------
+OLD19="$TEST_ROOT/old-nvim-bin"
+MIN19="$TEST_ROOT/min-nvim-bin"
+OLD_RAN19="$TEST_ROOT/old-nvim-ran"
+mkdir -p "$OLD19" "$MIN19"
+cat > "$OLD19/nvim" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "--version" ]; then echo "NVIM v0.9.5"; exit 0; fi
+touch "$OLD_RAN19"
+exit 1
+EOF
+cat > "$MIN19/nvim" <<EOF
+#!/bin/sh
+if [ "\${1:-}" = "--version" ]; then echo "NVIM v0.10.0"; exit 0; fi
+exec "$REAL_NVIM" "\$@"
+EOF
+chmod +x "$OLD19/nvim" "$MIN19/nvim"
+
+# 19a: the installer bundles its own copy, and the launcher runs that copy
+H19="$TEST_ROOT/home19"
+mkdir -p "$H19"
+OUT19=$(env -i HOME="$H19" XDG_DATA_HOME="$H19/data" PATH="$OLD19:$NO_NVIM_BIN" NEOQUEST_LINK_VERSION=none \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file://$NVIM_TAR" \
+  NEOQUEST_NVIM_SHA256="$NVIM_SHA" \
+  sh "$REPO_ROOT/install.sh" 2>&1) || fail "Test 19a: install with system nvim 0.9.5 failed: $OUT19"
+printf '%s\n' "$OUT19" | grep -q 'Downloading bundled Neovim v0.12.7' || fail "Test 19a: bundled nvim was not used: $OUT19"
+env -i HOME="$H19" XDG_DATA_HOME="$H19/data" PATH="$OLD19:$NO_NVIM_BIN" \
+  "$H19/.local/bin/neoquest" --self-test || fail "Test 19a: launcher did not use the bundled nvim"
+[ ! -e "$OLD_RAN19" ] || fail "Test 19a: nvim 0.9.5 was started"
+
+# 19b: with no bundled copy, both launcher errors name the new minimum
+for arg19 in --self-test arcade; do
+  ERR19=$(env -i HOME="$H19" PATH="$OLD19:$NO_NVIM_BIN" "$REPO_ROOT/scripts/neoquest" "$arg19" 2>&1) \
+    && fail "Test 19b ($arg19): launcher accepted nvim 0.9.5"
+  printf '%s\n' "$ERR19" | grep -q 'Neovim >= 0\.10 ' || fail "Test 19b ($arg19): wrong error: $ERR19"
+done
+
+# 19c: 0.10.0 is new enough for the installer and the launcher
+H19C="$TEST_ROOT/home19c"
+mkdir -p "$H19C"
+env -i HOME="$H19C" XDG_DATA_HOME="$H19C/data" PATH="$MIN19:$NO_NVIM_BIN" NEOQUEST_LINK_VERSION=none \
+  NEOQUEST_SOURCE_URL="file://$SRC_TAR" \
+  NEOQUEST_NVIM_URL="file:///nonexistent/must-not-download.tar.gz" \
+  sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 19c: system nvim 0.10.0 was not reused"
+env -i HOME="$H19C" XDG_DATA_HOME="$H19C/data" PATH="$MIN19:$NO_NVIM_BIN" \
+  "$H19C/.local/bin/neoquest" --self-test || fail "Test 19c: launcher rejected nvim 0.10.0"
+printf 'PASS Test 19: system nvim older than 0.10 is treated as missing\n'
+
+# -------------------------------------------------------------------------
+# Test 20: the default download is the stable branch; NEOQUEST_REF selects another (no network)
+# -------------------------------------------------------------------------
+CURL20="$TEST_ROOT/curl20"
+mkdir -p "$CURL20" "$TEST_ROOT/home20"
+cat > "$CURL20/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >> "$TEST_ROOT/curl20.log"
+exit 22
+EOF
+chmod +x "$CURL20/curl"
+for ref20 in "" some-branch; do
+  : > "$TEST_ROOT/curl20.log"
+  if env -i HOME="$TEST_ROOT/home20" PATH="$CURL20:$NO_NVIM_BIN" ${ref20:+NEOQUEST_REF="$ref20"} \
+    sh "$REPO_ROOT/install.sh" >/dev/null 2>&1; then
+    fail "Test 20: install succeeded without a download"
+  fi
+  grep -qF "https://github.com/Sheng-wei-Tsai/neoquest.nvim/archive/refs/heads/${ref20:-stable}.tar.gz" "$TEST_ROOT/curl20.log" \
+    || fail "Test 20: expected branch ${ref20:-stable}, got: $(cat "$TEST_ROOT/curl20.log")"
+done
+printf 'PASS Test 20: installer downloads the stable branch by default\n'
+
+# -------------------------------------------------------------------------
+# Test 21: the source archive leaves out docs/ and tests/ only, and stays at 400,000 bytes or less
+# -------------------------------------------------------------------------
+git -C "$REPO_ROOT" archive --worktree-attributes -o "$TEST_ROOT/archive21.tar" HEAD || fail "Test 21: git archive failed"
+tar -tf "$TEST_ROOT/archive21.tar" | grep -v '/$' | sort > "$TEST_ROOT/archive21.txt"
+git -C "$REPO_ROOT" ls-tree -r --name-only HEAD | grep -v -e '^docs/' -e '^tests/' | sort > "$TEST_ROOT/want21.txt"
+diff -u "$TEST_ROOT/want21.txt" "$TEST_ROOT/archive21.txt" || fail "Test 21: archive has the wrong files"
+SIZE21=$(gzip -9 < "$TEST_ROOT/archive21.tar" | wc -c | tr -d ' ')
+[ "$SIZE21" -le 400000 ] || fail "Test 21: archive is $SIZE21 bytes, more than 400000"
+printf 'PASS Test 21: source archive has no docs/ or tests/ (%s bytes)\n' "$SIZE21"
