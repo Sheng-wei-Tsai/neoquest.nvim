@@ -30,6 +30,7 @@ local MAX_HINT = 61 -- the keys and the coach text share one row after ?
 local MIN_LESSON = 20
 local MIN_PHASE = 14
 local MAX_CHANGES = 4 -- lines to change that fit at 80x24
+local MIN_ENEMIES = 3
 local SHORT_TEXT = 8 -- a text of more lines may come back with another cursor or goal
 
 -- The tests check tiny chapters about one thing, always with NQ_TEST_HOME set. Those skip the
@@ -302,6 +303,21 @@ local function check_art(where, art)
   end
 end
 
+-- Chapter 1 has none of its own and uses the ones in arena.lua.
+local function check_enemies(chapter)
+  local enemies, seen = chapter.enemies or {}, {}
+  if chapter.id >= 2 and #enemies < MIN_ENEMIES and is_real then
+    problem('chapter ' .. chapter.id, 'has %d enemies of its own, needs at least %d', #enemies, MIN_ENEMIES)
+  end
+  for i, enemy in ipairs(enemies) do
+    local where = 'enemy ' .. i
+    check_text(where, 'name', enemy.name, MAX_NAME)
+    if enemy.name and seen[enemy.name] then problem(where, 'has the same name as enemy %d', seen[enemy.name]) end
+    seen[enemy.name or i] = seen[enemy.name or i] or i
+    check_art(where, { label = '', of = enemy, poses = { 'idle', 'hurt', 'ko' } })
+  end
+end
+
 local function check_chapter(chapter)
   local reps = 0
   for _, ls in ipairs(chapter.lessons) do
@@ -362,6 +378,7 @@ local function check_chapter(chapter)
     end
   end
   check_art(boss.id, { label = 'art.', of = boss.art, poses = { 'idle', 'hurt', 'phase' } })
+  check_enemies(chapter)
   if is_real then check_fixed(chapter) end
   return reps
 end

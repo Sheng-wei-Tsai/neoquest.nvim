@@ -12,6 +12,10 @@
 --     rep           or a generator, function(n, rng, skill). skill is set for weak-spot drills.
 --     duel_starter  optional: every Duel player gets this lesson, cleared or not
 --     duel_lock     optional: the Duel LOCK spell may ban a key in this lesson
+--   enemies = { { name, idle, hurt, ko }, ... }
+--                   the chapter's own small enemies, three or more. Each pose is 4 lines of
+--                   plain ASCII, at most 16 wide. Without it the arena uses its own six, as
+--                   Chapter 1 does.
 --   boss = { id, name, hp, phases, phase_skills = { { label, skills, desc } x3 },
 --            art = { idle, hurt, phase }, attack }
 --     reps          { {...}, {...}, {...} }, one list of fixed exercises for each phase. A

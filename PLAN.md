@@ -242,12 +242,13 @@ When NeoQuest runs as a plugin, the player's files are open behind the game. Sin
 
 ### NQ-13 · Long texts and clear goals
 
-Files: `arena.lua`, `editbox.lua` and `home.lua` in `lua/neoquest/arcade/`, plus `tests/arcade/long_text.lua` (new).
+Files: `arena.lua`, `editbox.lua` and `home.lua` in `lua/neoquest/arcade/`, plus `tests/arcade/long_text.lua` (new) and `tests/arcade/enemies.lua` (new).
 
 - [ ] The edit window shows at most 8 lines on every screen, and `<C-d>` and `<C-u>` always move 4, so an exercise has one answer. Today the distance depends on the size of the terminal.
 - [ ] The screen names every line to add or remove, also when they are not next to each other. On a wide screen the title says which lines have to go.
 - [ ] An exercise can have a `task`, such as "Find the lantern". It is shown when the coach text is hidden, and the title then keeps the line number of the target to itself.
 - [ ] The lesson list is complete at 80 columns when a lesson lists keys such as `gg G <C-d> <C-u>`.
+- [ ] A chapter can have its own small enemies. Without them the arena uses the six it has today.
 
 ### NQ-14 · Tools for writing chapters
 
@@ -329,6 +330,7 @@ Files per ticket: only `lua/neoquest/arcade/chapters/chNN.lua`. NQ-22 also added
 - [ ] No goal depends on something the player cannot see, such as a space at the end of a line.
 - [ ] NQ-24 only: a weak-spot drill for `I` uses Chapter 4's exercises. Lesson 2.5 already lists `I`, and `lesson_by_skill` keeps the first lesson that lists a key.
 - [ ] `scripts/shorter-ways.lua NN` finds nothing. A shorter search pattern does not count.
+- [ ] The chapter has at least three small enemies of its own that fit its story.
 
 ### NQ-29 · Bring the new lessons to Duel
 

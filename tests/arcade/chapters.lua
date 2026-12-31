@@ -314,6 +314,12 @@ do
     { '2.1 #2 (yyp): has the same text as 2.1 #1 (yyp)', same_text(8), '--write' },
     { 'a period at the end', function(c) first(c)[1].task = 'Find the lantern.' end },
     { 'task over 51 wide', function(c) first(c)[1].task = ('x'):rep(52) end },
+    { 'chapter 2: has 2 enemies of its own, needs at least 3', function(c) c.enemies[3] = nil end },
+    { 'enemy 2: has the same name as enemy 1', function(c) c.enemies[2].name = c.enemies[1].name end },
+    { 'enemy 1: does not fit 80 columns: name over 16', function(c) c.enemies[1].name = ('x'):rep(17) end },
+    { 'enemy 3: ko needs 4 lines', function(c) c.enemies[3].ko[4] = nil end },
+    { 'enemy 3: does not fit 80 columns: hurt over 16', function(c) c.enemies[3].hurt[1] = ('x'):rep(17) end },
+    { 'enemy 1: idle may only use printable ASCII', function(c) c.enemies[1].idle[1] = '\226\152\133' end },
   }) do
     local code, out
     -- vim.inspect writes solution = "...", so --write finds each one
