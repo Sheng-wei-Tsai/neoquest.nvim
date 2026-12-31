@@ -8,14 +8,6 @@ local DEFAULT_CONFIG = {}
 -- Empty string = bare :NeoQuest with no subcommand.
 local COMMANDS = {
   ["arcade"] = function() require("neoquest.arcade").open() end,
-  ["duel"] = function()
-    local target = vim.env.NEOQUEST_DUEL_TARGET
-    local opts = {}
-    if type(target) == "string" and target ~= "" then
-      opts.code = target
-    end
-    require("neoquest.arcade.duel").open(opts)
-  end,
   ["learn"] = function() require("neoquest.learn").open() end,
   [""] = function()
     local state = require("neoquest.progress").load()
@@ -99,18 +91,6 @@ local COMMANDS = {
       end)
     end)
   end,
-
-  ["battle"] = function()
-    vim.notify("NeoQuest: Battle mode coming in Phase 10.", vim.log.levels.INFO)
-  end,
-
-  ["leaderboard"] = function()
-    vim.notify("NeoQuest: Leaderboard coming in Phase 10.", vim.log.levels.INFO)
-  end,
-
-  ["login"] = function()
-    vim.notify("NeoQuest: Login coming in Phase 10.", vim.log.levels.INFO)
-  end,
 }
 
 function M.setup(opts)
@@ -119,12 +99,18 @@ function M.setup(opts)
   require("neoquest.session").register_exit_autocmd()
 end
 
+-- These open their own screen, which the floating Vim RPG dashboard would cover.
+local OTHER_MODES = { arcade = true, learn = true, duel = true, battle = true }
+
 function M.command(args)
   local subcommand = args:match("^(%S*)") or ""
 
-  -- Special case: :NeoQuest duel [CODE|INVITE]
-  if subcommand == "duel" then
-    local arg = args:match("^duel%s+(%S+)")
+  local ui = package.loaded["neoquest.ui"]
+  if ui and OTHER_MODES[subcommand] then ui.close_dashboard() end
+
+  -- Special case: :NeoQuest duel [CODE|INVITE], also reachable as :NeoQuest battle
+  if subcommand == "duel" or subcommand == "battle" then
+    local arg = args:match("^%S+%s+(%S+)")
     local opts = {}
     if arg and arg ~= "" then
       opts.code = arg
