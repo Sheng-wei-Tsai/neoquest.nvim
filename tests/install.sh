@@ -58,7 +58,7 @@ mkdir -p "$SRC_STAGE_V2/scripts" "$SRC_STAGE_V2/link/internal/deck"
 cp -R "$REPO_ROOT/lua" "$SRC_STAGE_V2/lua"
 cp -R "$REPO_ROOT/plugin" "$SRC_STAGE_V2/plugin"
 cp "$REPO_ROOT/link/internal/deck/deck.json" "$SRC_STAGE_V2/link/internal/deck/deck.json"
-sed 's/NEOQUEST_VERSION="0.4.0"/NEOQUEST_VERSION="0.4.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
+sed 's/NEOQUEST_VERSION="0.9.0"/NEOQUEST_VERSION="0.9.1-updated"/' "$REPO_ROOT/scripts/neoquest" > "$SRC_STAGE_V2/scripts/neoquest"
 chmod +x "$SRC_STAGE_V2/scripts/neoquest"
 SRC_TAR_V2="$TEST_ROOT/neoquest-src-v2.tar.gz"
 tar -czf "$SRC_TAR_V2" -C "$TEST_ROOT/src-stage-v2" "neoquest.nvim-master"
@@ -122,7 +122,7 @@ BUNDLED_NVIM=$(find "$H1/data/neoquest/releases" -maxdepth 3 -path '*/nvim-v0.12
 printf '%s\n' "$OUT1" | grep -q 'export PATH=' || fail "Test 1: expected PATH instruction"
 
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.4.0' || fail "Test 1: --version failed"
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.9.0' || fail "Test 1: --version failed"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 1: --self-test failed without system nvim"
 
@@ -190,7 +190,7 @@ if env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   fail "Test 5: truncated tarball should have failed"
 fi
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.4.0' || fail "Test 5: old install broke after failed update"
+  "$H1/.local/bin/neoquest" --version | grep -q 'neoquest 0.9.0' || fail "Test 5: old install broke after failed update"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 5: old install failed self-test"
 printf 'PASS Test 5: interrupted download keeps old version working\n'
@@ -204,7 +204,7 @@ env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   NEOQUEST_NVIM_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
   sh "$REPO_ROOT/install.sh" >/dev/null || fail "Test 6: update did not reuse installed bundled Neovim"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
-  "$H1/.local/bin/neoquest" --version | grep -q '0.4.1-updated' || fail "Test 6: updated version not active"
+  "$H1/.local/bin/neoquest" --version | grep -q '0.9.1-updated' || fail "Test 6: updated version not active"
 env -i HOME="$H1" XDG_DATA_HOME="$H1/data" PATH="$NO_NVIM_BIN" \
   "$H1/.local/bin/neoquest" --self-test || fail "Test 6: updated install failed self-test"
 NVIM_DIRS=$(find "$H1/data/neoquest/releases" -mindepth 1 -maxdepth 1 -type d -name 'nvim-v0.12.7-*' | wc -l | tr -d ' ')

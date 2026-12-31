@@ -427,7 +427,7 @@ do
   reset_save(store)
   local ef_dir = vim.env.NQ_TEST_HOME .. '/ef6d83e_copy'
   fn.mkdir(ef_dir, 'p')
-  fn.system(string.format('git archive ef6d83e | tar -x -C %s', fn.shellescape(ef_dir)))
+  fn.system(string.format('git archive refs/tags/ef6d83e | tar -x -C %s', fn.shellescape(ef_dir)))
   assert(vim.v.shell_error == 0, 'failed to extract ef6d83e for concurrency test')
   local ef_lua = [[
     vim.opt.runtimepath:prepend(vim.env.EF_DIR)

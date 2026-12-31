@@ -3,7 +3,7 @@
 # neoquest-managed-launcher
 set -eu
 
-NEOQUEST_VERSION="0.4.0"
+NEOQUEST_VERSION="0.9.0"
 
 usage() {
   cat <<'EOF'
