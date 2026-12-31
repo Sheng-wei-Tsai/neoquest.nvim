@@ -176,6 +176,7 @@ local function tear_down(s, result)
   -- Stop any active macro recording before tearing down windows
   session.stop_recording()
 
+  session.focus(nil)
   close_win_safe(s.edit_win)
   close_win_safe(s.bg_win)
   s.edit_win = nil
@@ -192,7 +193,7 @@ local function tear_down(s, result)
 
   if s.orig_win and api.nvim_win_is_valid(s.orig_win) then
     pcall(api.nvim_set_current_win, s.orig_win)
-    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) then
+    if s.orig_buf and api.nvim_buf_is_valid(s.orig_buf) and api.nvim_win_get_buf(s.orig_win) ~= s.orig_buf then
       pcall(api.nvim_win_set_buf, s.orig_win, s.orig_buf)
     end
   end
@@ -565,6 +566,7 @@ local function ensure_pause_buf(s)
   for _, ek in ipairs({ 'x', 'X', 'd', 'D', 'c', 'C', 's', 'S', 'i', 'I', 'a', 'A', 'o', 'O', 'r', 'R', 'p', 'P', 'u', '<C-r>', 'J', '~' }) do
     vim.keymap.set('n', ek, '<Nop>', opts)
   end
+  session.own_maps(pb)
   s.pause_buf = pb
   return pb
 end
@@ -598,7 +600,7 @@ local function layout_windows(s)
         end
         local pb = ensure_pause_buf(s)
         if api.nvim_win_get_buf(s.edit_win) ~= pb then
-          api.nvim_win_set_buf(s.edit_win, pb)
+          session.show(s.edit_win, pb)
         end
       end
       api.nvim_win_set_config(s.edit_win, {
@@ -612,7 +614,7 @@ local function layout_windows(s)
     else
       if s.edit_buf and api.nvim_buf_is_valid(s.edit_buf) then
         if api.nvim_win_get_buf(s.edit_win) ~= s.edit_buf then
-          api.nvim_win_set_buf(s.edit_win, s.edit_buf)
+          session.show(s.edit_win, s.edit_buf)
           vim.wo[s.edit_win].number = true
           vim.wo[s.edit_win].relativenumber = false
           vim.wo[s.edit_win].numberwidth = 3
@@ -829,7 +831,7 @@ show_result_card = function(s, result)
   s.edit_buf = nil
 
   if s.edit_win and api.nvim_win_is_valid(s.edit_win) then
-    api.nvim_win_set_buf(s.edit_win, rbuf)
+    session.show(s.edit_win, rbuf)
     api.nvim_set_current_win(s.edit_win)
   end
   delete_buf_safe(old_buf)
@@ -860,6 +862,7 @@ show_result_card = function(s, result)
     M.play(id, opts)
   end
 
+  session.clear_maps(rbuf)
   local function map(lhs, rhs)
     vim.keymap.set('n', lhs, rhs, { buffer = rbuf, silent = true, nowait = true })
   end
@@ -883,6 +886,7 @@ show_result_card = function(s, result)
     map('<C-c>', function() leave_result('q') end)
     map('r', replay)
   end
+  session.own_maps(rbuf)
 
   layout_windows(s)
 end
@@ -1038,7 +1042,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
     if api.nvim_get_mode().mode ~= 'n' then
       vim.cmd('stopinsert')
     end
-    api.nvim_win_set_buf(s.edit_win, buf)
+    session.show(s.edit_win, buf)
     api.nvim_set_current_win(s.edit_win)
     vim.wo[s.edit_win].number = true
     vim.wo[s.edit_win].relativenumber = false
@@ -1235,6 +1239,7 @@ function M.play(id, opts)
       border = s.ascii and 'single' or 'rounded',
       zindex = 50,
     })
+    session.focus(s.edit_win)
     vim.wo[s.edit_win].number = true
     vim.wo[s.edit_win].relativenumber = false
     vim.wo[s.edit_win].wrap = false

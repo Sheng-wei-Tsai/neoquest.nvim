@@ -76,7 +76,7 @@ Both approaches lack the key ingredient that drives real skill acquisition: **de
 
 | Requirement | Details |
 |---|---|
-| Neovim | Version 0.9.0 or later |
+| Neovim | 0.10 or newer for Arcade and Duel, 0.9 or newer for Vim RPG, Engineering and The Forge. The one-line installer brings its own Neovim when needed. |
 | OS | macOS or Linux (Windows not currently supported) |
 | Git | Required for Chapter 11 missions |
 | curl | Required for AI coaching and mission generation features |
