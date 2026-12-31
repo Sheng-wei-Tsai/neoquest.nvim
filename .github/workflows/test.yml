@@ -35,6 +35,14 @@ jobs:
         if: matrix.nvim != 'v0.9.5'
         run: make test-arcade && make test-install && make test-deck && make test-duel
 
+  # The browser demo needs only Node, which the runner already has.
+  browser-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: node docs/demo/summit-sprint/tests/smoke.cjs
+
   duel-go:
     runs-on: ubuntu-latest
     steps:

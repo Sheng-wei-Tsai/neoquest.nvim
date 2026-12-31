@@ -1,0 +1,54 @@
+name: Publish the browser demo
+
+# Only the Run workflow button publishes. A push or a merge never changes the public page.
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+# A second run waits for the first one to finish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Test the game
+        run: node docs/demo/summit-sprint/tests/smoke.cjs
+
+      # Name every public file here. Do not copy a folder.
+      - name: Copy the public files
+        run: |
+          mkdir -p "$RUNNER_TEMP/site/demo/summit-sprint"
+          cp docs/demo/summit-sprint/index.html docs/demo/summit-sprint/cover.png "$RUNNER_TEMP/site/demo/summit-sprint/"
+
+      - name: Check that nothing else would be published
+        run: |
+          cd "$RUNNER_TEMP/site"
+          printf '%s\n' ./demo/summit-sprint/cover.png ./demo/summit-sprint/index.html > "$RUNNER_TEMP/expected"
+          find . ! -type d | LC_ALL=C sort > "$RUNNER_TEMP/found"
+          diff "$RUNNER_TEMP/expected" "$RUNNER_TEMP/found"
+          find . -type f -exec ls -l {} +
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: https://sheng-wei-tsai.github.io/neoquest.nvim/demo/summit-sprint/
+    steps:
+      - uses: actions/deploy-pages@v4
