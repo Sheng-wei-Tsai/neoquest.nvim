@@ -120,6 +120,10 @@ for _, size in ipairs({ { 80, 24 }, { 120, 35 } }) do
   has('CHAPTER 1', 'lessons title')
   has('1.5', 'lessons')
   fits('lessons')
+  for _, sep in ipairs({ '[', ']' }) do
+    assert(row(' 1.2 '):find(sep, 1, true) == row('BOSS'):find(sep, 1, true),
+      'the boss lines up with the lessons:\n' .. row(' 1.2 ') .. '\n' .. row('BOSS'))
+  end
   feed('<Esc><Esc>')
   for _, back in ipairs({ '<Esc>', 'c', 'q' }) do
     feed('jj<CR><CR>')
@@ -255,7 +259,16 @@ do
   lacks('LOCKED', 'its lessons and boss are open')
   feed('jj<CR>')
   assert(arena.is_open(), 'the last boss can be played')
-  arena.close()
+  feed('Q')
+  assert(vim.wait(500, function() return home.is_open() end, 5), 'leaving the arena opens the dashboard')
+  has('Chapter 8 Lessons (0/2 cleared', 'back in the chapter that was played, not the one Continue is in')
+  feed('c')
+  assert(row(chapter_name(8)):find('▶', 1, true) or row(chapter_name(8)):find('>', 1, true), 'the map is still on it')
+  feed('c<CR>')
+  assert(arena.is_open() and arena.current_rep(), 'Continue starts')
+  feed('Q')
+  assert(vim.wait(500, function() return home.is_open() end, 5), 'leaving the arena opens the dashboard')
+  has('Chapter 1 Lessons (0/5 cleared', 'Continue comes back to its own chapter')
   home.close()
 
   -- The next launch opens the dashboard, which still points at the first lesson

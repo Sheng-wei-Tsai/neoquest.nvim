@@ -466,7 +466,7 @@ local function render(s)
     entries[#entries + 1] = {
       id = chapter.boss.id,
       unlocked = boss_unl,
-      text = string.format('  BOSS  %-14s  [All Ch.%d ]  %s', chapter.boss.name, chapter.id, boss_info),
+      text = string.format('  BOSS  %-16s  [%-10s]  %s', chapter.boss.name, 'All Ch.' .. chapter.id, boss_info),
     }
 
     for i, e in ipairs(entries) do
@@ -754,11 +754,13 @@ end
 
 local function launch_arena(s, id, extra_opts)
   local no_quit = s.no_standalone_quit
+  -- A lesson picked from a chapter's list comes back to that chapter, which may not be Continue's.
+  local chapter_idx = s.view == 'chapters' and s.chapter_idx or nil
   close_home(s, function()
     local opts = vim.tbl_extend('force', {
       no_standalone_quit = no_quit,
       on_exit = function()
-        M.open({ no_standalone_quit = no_quit })
+        M.open({ no_standalone_quit = no_quit, chapter_idx = chapter_idx })
       end,
     }, extra_opts or {})
     arena.play(id, opts)
@@ -796,7 +798,7 @@ function M.open(opts)
     no_standalone_quit = opts.no_standalone_quit == true,
     view = 'main',
     cursor = 1,
-    chapter_idx = current_chapter(st),
+    chapter_idx = opts.chapter_idx or current_chapter(st),
     chap_cursor = 1,
     lesson_idx = 1,
     flash_msg = warn_msg,
