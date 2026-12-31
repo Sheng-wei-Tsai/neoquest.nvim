@@ -16,6 +16,9 @@ local NS = api.nvim_create_namespace('neoquest_arcade_home')
 local TIME_GOAL_SECONDS = 600
 local GRAPHICS_CYCLE = { 'auto', 'full', '256', 'ascii' }
 
+-- Keys that still work while the map asks whether to unlock every chapter
+local UNLOCK_KEYS = { y = true, n = true, c = true, q = true, ['<Esc>'] = true, Q = true, ['<C-c>'] = true }
+
 local active = nil
 
 local function stop_timer(t)
@@ -126,12 +129,45 @@ function M.continue_target(st)
   }
 end
 
--- The furthest chapter the player has opened.
+-- The chapter Continue is in, or the last one when everything is done.
 local function current_chapter(st)
-  for i = #drills.chapters, 2, -1 do
-    if store.unlocked(st, drills.chapters[i].lessons[1].id) then return i end
+  local target = M.continue_target(st)
+  for i, chapter in ipairs(drills.chapters) do
+    if chapter.boss.id == target.id then return i end
+    for _, ls in ipairs(chapter.lessons) do
+      if ls.id == target.id then return i end
+    end
   end
-  return 1
+  return #drills.chapters
+end
+
+local function all_open(st)
+  for _, chapter in ipairs(drills.chapters) do
+    for _, ls in ipairs(chapter.lessons) do
+      if not store.unlocked(st, ls.id) then return false end
+    end
+    if not store.unlocked(st, chapter.boss.id) then return false end
+  end
+  return true
+end
+
+-- Lessons cleared, whether the boss is beaten, and the best times of all lessons added up.
+-- There is no total until every lesson is cleared.
+local function chapter_progress(st, chapter)
+  local cleared, best_ms = 0, 0
+  for _, ls in ipairs(chapter.lessons) do
+    local rec = st.lessons[ls.id]
+    if rec and rec.clears > 0 then
+      cleared = cleared + 1
+      best_ms = best_ms + (rec.best_ms or 0)
+    end
+  end
+  local boss = st.bosses[chapter.boss.id]
+  return {
+    cleared = cleared,
+    beaten = boss ~= nil and boss.wins > 0,
+    best_s = cleared == #chapter.lessons and best_ms > 0 and best_ms / 1000 or nil,
+  }
 end
 
 -- What the player has to do first, for a lesson or boss that is still locked.
@@ -328,7 +364,7 @@ local function render(s)
     end
     push_line('  Terminal too small (' .. cols .. 'x' .. total_lines .. ').', 'NeoQuestHomeWarn')
     push_line('  Please resize to at least 80x24.', 'NeoQuestHomeTitle')
-    push_line('  Press q to quit.', 'NeoQuestHomeDim')
+    push_line('  Press Q to quit.', 'NeoQuestHomeDim')
     while #lines < rows - 1 do
       push_line('', nil)
     end
@@ -348,7 +384,55 @@ local function render(s)
   local streak = store.current_streak(st)
   local compact = (cols < 100 or rows < 28)
 
-  if s.view == 'chapters' then
+  local solo_mark = ascii and '*' or '★'
+
+  if s.view == 'map' then
+    push_rule(tl, tr, 'NEOQUEST ARCADE :: CHAPTER MAP')
+    push_line(string.format('  Lv %d  |  %d XP  |  Streak %dd   (Select a chapter)', lv, st.xp, streak), 'NeoQuestHomeStat')
+    push_rule(ml, mr)
+
+    -- 77 columns, so it fits inside the border at 80
+    local function map_row(mark, id, name, lessons, boss, state, best)
+      return ' ' .. mark .. ' ' .. pad_right(id, 4) .. pad_right(name, 18) .. pad_right(lessons, 9)
+        .. pad_right(boss, 18) .. pad_right(state, 13) .. pad_right(best, 12)
+    end
+    push_line(map_row(' ', '#', 'Chapter', 'Lessons', 'Boss', '', 'Best time'), 'NeoQuestHomeDim')
+    for i, chapter in ipairs(drills.chapters) do
+      local sel = (s.chapter_idx == i)
+      local p = chapter_progress(st, chapter)
+      local open = store.unlocked(st, chapter.lessons[1].id)
+      push_line(map_row(sel and arrow or ' ', tostring(chapter.id), chapter.name,
+        string.format('%d/%d', p.cleared, #chapter.lessons), chapter.boss.name,
+        p.beaten and 'beaten' or 'not beaten', (open or p.best_s) and fmt_time(p.best_s) or 'locked'),
+        sel and 'NeoQuestHomeItemSel' or (not open and 'NeoQuestHomeLocked')
+          or (p.beaten and 'NeoQuestHomeGood') or 'NeoQuestHomeItem')
+    end
+    push_line('', nil)
+
+    local can_unlock = not all_open(st)
+    if s.confirm_unlock then
+      push_line('  Unlock every chapter?', 'NeoQuestHomeWarn')
+      push_line('  All lessons and bosses open at once, and this cannot be undone.', 'NeoQuestHomeItem')
+      push_line('  You get no XP, clears or wins. Continue still starts at the first', 'NeoQuestHomeItem')
+      push_line('  lesson you have not cleared.', 'NeoQuestHomeItem')
+    elseif s.flash_msg then
+      push_line('  ' .. s.flash_msg, 'NeoQuestHomeWarn')
+    else
+      if not store.unlocked(st, drills.chapters[s.chapter_idx].lessons[1].id) then
+        push_line('  Beat ' .. drills.chapters[s.chapter_idx - 1].boss.name .. ' to open this chapter.', 'NeoQuestHomeItem')
+      end
+      if can_unlock then
+        push_line('  Already know Vim? Press u to unlock every chapter.', 'NeoQuestHomeDim')
+      end
+    end
+
+    while #lines < rows - 3 do push_line('', nil) end
+    push_rule(ml, mr)
+    push_line(s.confirm_unlock and '  [y] Unlock every chapter   [n / Esc] Cancel   [Q] Quit'
+      or '  [j/k] Move   [Enter] Lessons   ' .. (can_unlock and '[u] Unlock all   ' or '')
+        .. '[c / Esc] Back   [Q] Quit', 'NeoQuestHomeDim')
+    push_rule(bl, br)
+  elseif s.view == 'chapters' then
     local chapter = drills.chapters[s.chapter_idx]
     push_rule(tl, tr, 'NEOQUEST ARCADE :: CHAPTER ' .. chapter.id)
     push_line(string.format('  Lv %d  |  %d XP  |  Streak %dd   (Select a lesson or Boss)', lv, st.xp, streak), 'NeoQuestHomeStat')
@@ -359,13 +443,19 @@ local function render(s)
     for i, ls in ipairs(chapter.lessons) do
       local rec = st.lessons[ls.id]
       local unl = store.unlocked(st, ls.id)
-      local clears = rec and rec.clears or 0
-      local best = rec and rec.best_ms and string.format('Best %.1fs / %d keys', rec.best_ms / 1000, rec.fewest_keys or 0) or 'Not cleared yet'
+      local head = string.format('  %s %s %-16s  [%-10s]  ', ls.id, rec and rec.solo and solo_mark or ' ',
+        ls.name, table.concat(ls.skills, ' '))
+      local tail
+      if not unl then
+        tail = 'LOCKED (' .. lock_reason(s.chapter_idx, i) .. ')'
+      else
+        tail = string.format('Clears: %-2d  %s', rec and rec.clears or 0, rec and rec.best_ms
+          and string.format('Best %s / %d keys', fmt_time(rec.best_ms / 1000), rec.fewest_keys or 0) or 'Not cleared yet')
+      end
       entries[#entries + 1] = {
         id = ls.id,
         unlocked = unl,
-        text = string.format('  %s  %-16s  [%-10s]  Clears: %-2d  %s',
-          ls.id, ls.name, table.concat(ls.skills, ' '), clears, unl and best or 'LOCKED (' .. lock_reason(s.chapter_idx, i) .. ')'),
+        text = head .. tail,
       }
     end
     local boss_unl = store.unlocked(st, chapter.boss.id)
@@ -386,16 +476,17 @@ local function render(s)
       push_line(prefix .. e.text, hl)
     end
 
+    push_line('', nil)
+    push_line('  ' .. solo_mark .. ' = solved without help', 'NeoQuestHomeDim')
     if s.flash_msg then
-      push_line('', nil)
       push_line('  ' .. s.flash_msg, 'NeoQuestHomeWarn')
     end
 
     while #lines < rows - 3 do push_line('', nil) end
     push_rule(ml, mr)
     push_line(#drills.chapters > 1
-      and '  [j/k] Move   [h/l] Chapter   [Enter] Play   [c / Esc] Back   [q] Quit'
-      or  '  [j/k] Move   [Enter] Play   [c / Esc] Back to Dashboard   [q] Quit', 'NeoQuestHomeDim')
+      and '  [j/k] Move   [h/l] Chapter   [Enter] Play   [c / Esc] Back   [Q] Quit'
+      or  '  [j/k] Move   [Enter] Play   [c / Esc] Back to Map   [Q] Quit', 'NeoQuestHomeDim')
     push_rule(bl, br)
   else
     -- Main Dashboard
@@ -624,12 +715,9 @@ local function render(s)
     -- Chapters row (selectable item 3)
     local ch_sel = (s.cursor == 3)
     local chapter = drills.chapters[s.chapter_idx]
-    local cleared_n = 0
-    for _, ls in ipairs(chapter.lessons) do
-      if st.lessons[ls.id] and st.lessons[ls.id].clears > 0 then cleared_n = cleared_n + 1 end
-    end
+    local cleared_n = chapter_progress(st, chapter).cleared
     local boss_rec = st.bosses[chapter.boss.id]
-    push_line(string.format('  %s Chapter %d Lessons (%d/%d cleared, Boss wins: %d)  [c]',
+    push_line(string.format('  %s Chapter %d Lessons (%d/%d cleared, Boss wins: %d)  [c] Map',
       ch_sel and arrow or ' ', chapter.id, cleared_n, #chapter.lessons, boss_rec and boss_rec.wins or 0),
       ch_sel and 'NeoQuestHomeItemSel' or 'NeoQuestHomeItem')
 
@@ -641,7 +729,7 @@ local function render(s)
     if #lines < rows - 2 then push_rule(ml, mr) end
     local footer = compact
       and '  [j/k]Nav [h/l]Lesson [Enter]Play [c]Map [d]Duel [g]Gfx [m]Anim [q] Quit'
-      or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Chapters  [d] Duel  [g] Gfx  [m] Motion  [q] Quit'
+      or  '  [j/k] Select  [Enter] Play  [h/l] Lesson  [c] Map  [d] Duel  [g] Gfx  [m] Motion  [q] Quit'
     push_line(footer, 'NeoQuestHomeDim')
     push_rule(bl, br)
   end
@@ -787,6 +875,8 @@ function M.open(opts)
     vim.keymap.set('n', lhs, function()
       if s.closing then return end
       finish_anim(s)
+      -- While the unlock question is open, only its own keys and quitting do anything.
+      if s.confirm_unlock and not UNLOCK_KEYS[lhs] then return end
       if not keep_confirm then
         session.arm_discard(false)
       end
@@ -799,6 +889,8 @@ function M.open(opts)
     if s.view == 'chapters' then
       local max_n = #drills.chapters[s.chapter_idx].lessons + 1
       s.chap_cursor = ((s.chap_cursor - 1 + delta) % max_n) + 1
+    elseif s.view == 'map' then
+      s.chapter_idx = ((s.chapter_idx - 1 + delta) % #drills.chapters) + 1
     else
       s.cursor = ((s.cursor - 1 + delta) % 3) + 1
     end
@@ -814,7 +906,7 @@ function M.open(opts)
   local function move_side(delta)
     if s.view == 'main' then
       s.lesson_idx = ((s.lesson_idx - 1 + delta) % #drills.lessons) + 1
-    elseif #drills.chapters > 1 then
+    elseif s.view == 'chapters' and #drills.chapters > 1 then
       s.chapter_idx = ((s.chapter_idx - 1 + delta) % #drills.chapters) + 1
       s.chap_cursor = 1
     end
@@ -826,8 +918,46 @@ function M.open(opts)
   map('l', function() move_side(1) end)
   map('<Right>', function() move_side(1) end)
 
+  -- One step back: the unlock question, then the lessons, then the map.
+  local function go_back()
+    if s.confirm_unlock then
+      s.confirm_unlock = false
+    else
+      s.view = (s.view == 'chapters') and 'map' or 'main'
+    end
+    render(s)
+  end
+
   map('c', function()
-    s.view = (s.view == 'chapters') and 'main' or 'chapters'
+    if s.view == 'main' then
+      s.view = 'map'
+      render(s)
+    else
+      go_back()
+    end
+  end)
+
+  map('u', function()
+    if s.view ~= 'map' then return end
+    if all_open(s.state) then
+      s.flash_msg = 'Every chapter is unlocked.'
+    else
+      s.confirm_unlock = true
+    end
+    render(s)
+  end)
+
+  map('n', function()
+    if s.confirm_unlock then go_back() end
+  end)
+
+  map('y', function()
+    if not s.confirm_unlock then return end
+    s.confirm_unlock = false
+    local st2, ok = store.save_unlock_all()
+    s.state = st2
+    s.flash_msg = ok and 'Every chapter is unlocked. Pick one and press Enter.'
+      or 'Every chapter is unlocked, but not saved: press s to retry.'
     render(s)
   end)
 
@@ -892,6 +1022,13 @@ function M.open(opts)
   end)
 
   map('<CR>', function()
+    if s.view == 'map' then
+      s.view = 'chapters'
+      s.chap_cursor = 1
+      render(s)
+      return
+    end
+
     if s.view == 'chapters' then
       local chapter = drills.chapters[s.chapter_idx]
       local lesson = chapter.lessons[s.chap_cursor]
@@ -923,7 +1060,7 @@ function M.open(opts)
         launch_arena(s, target.id, { record_lesson = target.record_lesson })
       end
     else
-      s.view = 'chapters'
+      s.view = 'map'
       render(s)
     end
   end)
@@ -950,10 +1087,9 @@ function M.open(opts)
   end
 
   local function quit_action()
-    if s.view == 'chapters' then
-      s.view = 'main'
+    if s.view ~= 'main' then
       session.arm_discard(false)
-      render(s)
+      go_back()
     else
       try_quit()
     end
