@@ -25,6 +25,7 @@ local function now_ms()
   return uv.hrtime() / 1e6
 end
 
+-- For a chapter without enemies of its own
 local ENEMIES = {
   {
     name = 'Cursor Slime',
@@ -63,6 +64,16 @@ local ENEMIES = {
     ko   = { '  +  *  *  +  ', '   | x  x |   ', ' * +------+ * ', '    K . O .   ' },
   },
 }
+
+-- The small enemies of the chapter this lesson belongs to
+local function enemies_of(lesson_id)
+  for _, chapter in ipairs(drills.chapters) do
+    for _, ls in ipairs(chapter.lessons) do
+      if ls.id == lesson_id and chapter.enemies and #chapter.enemies > 0 then return chapter.enemies end
+    end
+  end
+  return ENEMIES
+end
 
 local active = nil
 
@@ -408,7 +419,7 @@ render_bg = function(s)
       art = s.boss.art[pose] or s.boss.art.idle
       hp_hl = (pose == 'hurt') and 'NeoQuestArcadeCrit' or (pose == 'phase' and 'NeoQuestArcadeAccent' or 'NeoQuestArcadeBoss')
     else
-      local enemy = ENEMIES[((s.fx_ko_enemy or b.kills) % #ENEMIES) + 1]
+      local enemy = s.enemies[((s.fx_ko_enemy or b.kills) % #s.enemies) + 1]
       enemy_name = enemy.name .. '  (Defeated: ' .. b.kills .. ')'
       art = enemy[pose] or enemy.idle
       hp_hl = (pose == 'hurt' or pose == 'ko') and 'NeoQuestArcadeCrit' or 'NeoQuestArcadeErr'
@@ -1166,6 +1177,7 @@ function M.play(id, opts)
     boss = boss,
     title = title,
     record_lesson = record_lesson,
+    enemies = enemies_of(record_lesson),
     seed = opts.seed or tonumber(vim.env.NEOQUEST_ARCADE_SEED) or ((uv.now() % 100000) + 1),
     on_exit = opts.on_exit,
     no_standalone_quit = opts.no_standalone_quit == true,
