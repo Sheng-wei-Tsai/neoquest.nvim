@@ -673,7 +673,7 @@ do
   end
 
   -- 6) Lesson metadata: 5 lessons, goal_seconds > 0, goal_keys == sum of 10 pars
-  assert(#drills.lessons == 5, 'expected 5 lessons')
+  assert(#drills.chapters[1].lessons == 5, 'expected 5 lessons in Chapter 1')
   for _, lesson in ipairs(drills.lessons) do
     assert(lesson.goal_seconds and lesson.goal_seconds > 0, lesson.id .. ' missing goal_seconds')
     local sum_par = 0
@@ -1658,6 +1658,17 @@ do
     end
     assert(home.continue_target(st).id == 'boss1', 'after 5 lessons Continue must target boss1')
     store.record_boss(st, { boss = 'boss1', won = true, shield = 3, day = '2026-02-10' })
+    -- Later chapters come before weak spots, so finish them as well
+    for i, chapter in ipairs(require('neoquest.arcade.drills').chapters) do
+      if i > 1 then
+        assert(home.continue_target(st).id == chapter.lessons[1].id, 'Continue must move on to chapter ' .. chapter.id)
+        for _, ls in ipairs(chapter.lessons) do
+          store.record_round(st, { lesson = ls.id, ms = 20000, keys = 25, crits = 5, kills = 3, reps = {}, day = '2026-02-10' })
+        end
+        assert(home.continue_target(st).id == chapter.boss.id)
+        store.record_boss(st, { boss = chapter.boss.id, won = true, shield = 3, day = '2026-02-10' })
+      end
+    end
     local after_boss = home.continue_target(st)
     assert(after_boss.kind == 'weak' and after_boss.skill == 'w',
       'after boss win Continue must target weak spot, got ' .. vim.inspect(after_boss))

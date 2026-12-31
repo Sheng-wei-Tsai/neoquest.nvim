@@ -2,18 +2,20 @@ local M = {}
 -- LuaJIT bundled with Neovim 0.9 miscompiles this module (values swap type mid-loop).
 if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 
+local DEFAULT_BOSS_HP = 200
 local DEFAULT_BOSS_PHASES = { 130, 65 }
 
-function M.new(kind, phases)
+function M.new(kind, phases, hp)
   if kind == 'boss' then
+    hp = hp or DEFAULT_BOSS_HP
     local p = {}
     for i, v in ipairs(phases or DEFAULT_BOSS_PHASES) do
       p[i] = v
     end
     return {
       kind = 'boss',
-      enemy_hp = 200,
-      enemy_max_hp = 200,
+      enemy_hp = hp,
+      enemy_max_hp = hp,
       phases = p,
       phase = 1,
       shield = 3,

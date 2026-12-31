@@ -5,7 +5,7 @@ if jit and vim.fn.has('nvim-0.10') == 0 then jit.off(true, true) end
 local fn = vim.fn
 local uv = vim.uv or vim.loop
 
-M.LESSON_ORDER = { '1.1', '1.2', '1.3', '1.4', '1.5' }
+local chapters = require('neoquest.arcade.chapters')
 
 local VALID_GRAPHICS = {
   auto = true,
@@ -747,20 +747,21 @@ function M.save_duel_nick(nick)
   return M.flush_pending()
 end
 
-function M.unlocked(st, lesson_id)
-  if lesson_id == '1.1' then return true end
-  if lesson_id == 'boss1' then
-    for _, id in ipairs(M.LESSON_ORDER) do
-      local rec = st.lessons[id]
-      if not rec or rec.clears < 1 then return false end
+-- A lesson opens when the one before it is cleared, a boss when its whole chapter is
+-- cleared, and a chapter when the previous boss is beaten.
+function M.unlocked(st, id)
+  local open = true
+  for _, chapter in ipairs(chapters.list) do
+    local all_cleared = true
+    for _, ls in ipairs(chapter.lessons) do
+      if ls.id == id then return open end
+      local rec = st.lessons[ls.id]
+      open = rec ~= nil and rec.clears >= 1
+      all_cleared = all_cleared and open
     end
-    return true
-  end
-  for i = 2, #M.LESSON_ORDER do
-    if M.LESSON_ORDER[i] == lesson_id then
-      local prev = st.lessons[M.LESSON_ORDER[i - 1]]
-      return prev ~= nil and prev.clears >= 1
-    end
+    if chapter.boss.id == id then return all_cleared end
+    local boss = st.bosses[chapter.boss.id]
+    open = boss ~= nil and boss.wins >= 1
   end
   return false
 end

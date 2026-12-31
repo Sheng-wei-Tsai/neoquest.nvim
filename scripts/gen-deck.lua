@@ -4,26 +4,18 @@
 local root = vim.fn.getcwd()
 package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 
+local chapters = require('neoquest.arcade.chapters')
 local drills = require('neoquest.arcade.drills')
 
 local out_path = (arg and arg[1]) or (root .. '/link/internal/deck/deck.json')
 
-local LESSONS = { '1.1', '1.2', '1.3', '1.4', '1.5' }
+-- Chapters in the deck. The Go helper has its own lesson list, so a new chapter stays
+-- out of Duel until both are updated.
+local DECK_CHAPTERS = { [1] = true }
 local REPS_PER_LESSON = 40
 local BASE_SEED = 20261225
 
-local TAUGHT_MOVE_KEYS = {
-  ['1.1'] = { 'j', 'k' },
-  ['1.2'] = { 'h', 'j', 'k', 'l' },
-  ['1.3'] = { 'h', 'j', 'k', 'l' },
-  ['1.4'] = { 'h', 'j', 'k', 'l', 'w', 'b' },
-  ['1.5'] = { 'h', 'j', 'k', 'l', 'w', 'b', 'e', 'W', 'B', 'E' },
-}
-
-local LOCKABLE_LESSONS = {
-  ['1.4'] = true,
-  ['1.5'] = true,
-}
+local MOVE_KEYS = 'hjklwbeWBE'
 
 local buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_set_current_buf(buf)
@@ -38,10 +30,9 @@ local function compute_tier(par)
 end
 
 local function bfs_without_key(rep, lesson_id, locked_key)
-  local all_keys = TAUGHT_MOVE_KEYS[lesson_id]
   local allowed = {}
-  for _, k in ipairs(all_keys) do
-    if k ~= locked_key then
+  for _, k in ipairs(chapters.taught(lesson_id)) do
+    if k ~= locked_key and MOVE_KEYS:find(k, 1, true) then
       allowed[#allowed + 1] = k
     end
   end
@@ -148,7 +139,13 @@ end
 
 local all_reps = {}
 
-for _, lid in ipairs(LESSONS) do
+local deck_lessons = {}
+for _, chapter in ipairs(chapters.list) do
+  if DECK_CHAPTERS[chapter.id] then vim.list_extend(deck_lessons, chapter.lessons) end
+end
+
+for _, lesson in ipairs(deck_lessons) do
+  local lid = lesson.id
   local seen = {}
   local collected = 0
   local n = 1
@@ -164,7 +161,7 @@ for _, lid in ipairs(LESSONS) do
       seen[sig] = true
       collected = collected + 1
       local locks = {}
-      if LOCKABLE_LESSONS[lid] and rep.goal.cursor then
+      if lesson.duel_lock and rep.goal.cursor then
         local locked_key = rep.skill
         local lpar = bfs_without_key(rep, lid, locked_key)
         if lpar and lpar > rep.par then
