@@ -1,3 +1,5 @@
+This is the original design of the Vim RPG mode, and parts of it are outdated.
+
 # NeoQuest — A Terminal Neovim Learning Game
 
 ## Vision
