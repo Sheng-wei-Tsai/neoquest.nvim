@@ -994,7 +994,7 @@ start_rep = function(s, idx, is_retry, keep_held_chain)
   if s.closing or s.showing_result then return end
   s.transitioning = true
   editbox.stop_recording(s.rep)
-  editbox.clear_search()
+  editbox.clear_leftovers()
   s.reader.reset()
   s.replaying = false
   s.rep_index = idx

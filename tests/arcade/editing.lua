@@ -50,6 +50,11 @@ local EXERCISES = {
   { '<C-a>', { 'port 80' } },
   { 'Rcow<Esc>', { 'pig pen' } },
   { 'Aé<Esc>', { 'caf' } },
+  { 'Ared two<Esc>', { 'a ' } },
+  { '3dd', { 'a', 'b', 'c', 'd' } },
+  { 'dap', { 'a', 'b', 'c', '', 'd' } },
+  { '3>>', { 'a', 'b', 'c', 'd' } },
+  { 'V2j>', { 'a', 'b', 'c', 'd' } },
 }
 do
   local reps = {}
@@ -62,7 +67,7 @@ do
   fn.writefile(vim.split(table.concat({
     "return { id = 2, name = 'Test', lessons = { { id = '2.1', name = 'Many Steps', desc = 'x', goal_seconds = 1, goal_keys = 1,",
     "    skills = { 'A', '.', 'q', '@', '/', 'n', 'yy', 'p', 'P', 'dd', 'V', 'v', 'd', 'iw', '<C-v>', 'I', 'D', 's', 'Y',",
-    "      'x', 'f', 'dt', 'r', 'ciw', '\"', '>>', '5G', '*', '%', 'J', '~', '<C-a>', 'R' },",
+    "      'x', 'f', 'dt', 'r', 'ciw', '\"', '>>', '5G', 'dap', '>', '*', '%', 'J', '~', '<C-a>', 'R' },",
     '    reps = {', table.concat(reps, '\n'), '    } } },',
     string.format("  boss = { id = 'boss2', name = 'Test Boss', hp = 90, phases = { 60, 30 }, phase_skills = { %s, %s, %s },", phase, phase, phase),
     string.format('    art = { idle = %s, hurt = %s, phase = %s } } }', art, art, art),
@@ -303,6 +308,15 @@ local HOSTILE = [[
   map('i', ';', function() return '!!' end, { expr = true, replace_keycodes = false })
   map('i', '<Esc>', 'x<Esc>')
   map('c', 't', 'zz')
+  map('c', '<Esc>', '<CR>')
+  map('n', '<C-v>', 'V')
+  map('n', '<C-w>x', 'dd')
+  map('n', 'Zx', 'dd')
+  map('n', 'Z', 'dd')
+  map('i', '<M-j>', 'gone')
+  map('n', '<Plug>(mine)', 'dd')
+  map('n', 'g', 'x')
+  map('n', 'À', 'x')
   map('l', 'w', 'q')
   vim.cmd('nnoremap <silent> <script> gz :echo 1<CR>')
   vim.cmd('inoreabbrev red green')
@@ -406,6 +420,84 @@ do
   assert(c.lua('return vim.o.clipboard == "unnamed" and vim.fn.maparg("j", "n") == "3j" and vim.fn.maparg("j", "x") == "gjzz"'), 'late settings were lost')
   c.stop()
   print('PASS editing 5: own mappings, abbreviations and options cannot change a lesson, and all come back')
+end
+
+-- 5b) A plugin that wraps the mapping it finds, the way nvim-cmp does, keeps finding the player's
+do
+  -- fell_back holds what the plugin would run after its own work
+  local WRAPPER = [[
+    local function find(lhs)
+      for _, m in ipairs(vim.api.nvim_buf_get_keymap(0, 'i')) do if m.lhs == lhs then return m, true end end
+      for _, m in ipairs(vim.api.nvim_get_keymap('i')) do if m.lhs == lhs then return m, false end end
+      return { rhs = 'nothing' }, false
+    end
+    function wrap()
+      local old, is_local = find('<CR>')
+      if old.desc == 'wrapper' then return end
+      vim.keymap.set('i', '<CR>', function()
+        vim.g.fell_back = old.rhs
+        vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(old.rhs, true, false, true), 'in', true)
+      end, { desc = 'wrapper', buffer = is_local })
+    end
+    function load_wrapper() vim.api.nvim_create_autocmd('InsertEnter', { callback = wrap }) wrap() end]]
+  local split_line = { lines = { 'ab' }, cursor = { 1, 0 }, solution = 'a<CR><Esc>', par = 3, skill = 'A', coach = 'x', goal = { lines = { 'a', 'b' } } }
+  for _, when in ipairs({ 'before', 'during' }) do
+    local c = start('vim.keymap.set("i", "<CR>", "[enter]") vim.cmd("enew")')
+    c.lua(WRAPPER)
+    if when == 'before' then c.lua('vim.api.nvim_create_autocmd("InsertEnter", { callback = wrap })') end
+    c.play({ split_line, split_line, split_line })
+    play_keys(c, 'a<CR><Esc>', 'Enter with a wrapper loaded ' .. when)
+    if when == 'during' then
+      c.type('i')
+      c.lua('load_wrapper()')
+      c.type('<Esc>')
+      c.type('u')
+    end
+    for _ = 1, 9 do
+      if c.state().rep_index == 3 then break end
+      c.type('0') c.type('a') c.type('<CR>') c.type('<Esc>')
+    end
+    assert(c.state().rep_index >= 2 and c.lua('return vim.g.fell_back') == vim.NIL, 'the wrapper took over Enter in a lesson')
+    c.close()
+    c.type('i') c.type('<CR>') c.type('<Esc>')
+    assert(c.lua('return vim.g.fell_back') == '[enter]', when .. ': Enter falls back to ' .. tostring(c.lua('return vim.g.fell_back')))
+    assert(c.lua('return vim.api.nvim_get_current_line()') == '[enter]', when .. ': Enter lost what the player mapped it to')
+    c.stop()
+  end
+
+  -- While the game is open, the player's global mappings are all still there, for every other window
+  local c = start(HOSTILE)
+  local GLOBAL = [[
+    local out = {}
+    for _, m in ipairs(vim.list_extend(vim.fn.maplist(), vim.fn.maplist(true))) do
+      if m.buffer == 0 then
+        m.callback = m.callback and tostring(m.callback) or nil
+        out[#out + 1] = vim.inspect(m)
+      end
+    end
+    table.sort(out)
+    return out]]
+  c.lua('vim.cmd("doautocmd BufEnter")')
+  local before = c.lua(GLOBAL)
+  c.play(exercises[1])
+  assert(vim.deep_equal(before, c.lua(GLOBAL)), 'a global mapping changed when the game opened')
+  c.type('A') c.type(';')
+  assert(vim.deep_equal(before, c.lua(GLOBAL)), 'a global mapping changed during the game')
+  c.type('<M-j>') -- like Neovim without a mapping: <Esc>, then j
+  c.type('.')
+  assert(c.state().rep_index == 2, 'Alt with a letter must work as if it was not mapped')
+
+  -- The game's own keys still win, and the <Esc> that cancels a search does not run it
+  c.play({ lines = { 'one', 'two' }, cursor = { 1, 0 }, solution = 'j', par = 1, skill = 'A', coach = 'x', goal = { cursor = { 2, 0 } } })
+  for _, k in ipairs(split('/two<Esc>')) do c.type(k) end
+  assert(c.state().rep_index == 1 and vim.deep_equal(c.lua('return vim.api.nvim_win_get_cursor(0)'), { 1, 0 }), '<Esc> ran the search')
+  for _, quit in ipairs({ 'ZZ', 'ZQ', '<C-w>c', '<C-w>q' }) do
+    if not c.lua('return require("neoquest.arcade.arena").is_open()') then c.play(exercises[1]) end
+    for _, k in ipairs(split(quit)) do c.type(k) end
+    assert(c.lua('return not require("neoquest.arcade.arena").is_open()'), quit .. ' must leave the game')
+  end
+  c.stop()
+  print("PASS editing 5b: plugins that wrap a mapping still find the player's, and global mappings stay in place")
 end
 
 -- 6) The defaults that stay on are the ones that check-chapter.lua plays with

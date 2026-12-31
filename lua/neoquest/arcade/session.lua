@@ -1,5 +1,5 @@
 -- Shared session guard for Arcade (Home + Arena) and Duel:
--- Puts the player's own mappings and options aside, stops stray macro recording, and
+-- Keeps the player's own mappings and options out of the lessons, stops stray macro recording, and
 -- preserves player registers (including restoring unset registers as unset where
 -- Neovim allows it; note that Neovim's read-only '.' register cannot be set via setreg).
 local M = {}
@@ -35,15 +35,13 @@ local WIN_OPTS = {
   'sidescrolloff', 'smoothscroll', 'virtualedit',
 }
 
--- Neovim's own mappings that change text. Clearing the player's mappings removes them too.
+-- Neovim's own mappings that change text. They stay, whatever the player has on these keys.
 local DEFAULT_MAPS = { { 'n', 'Y', 'y$' }, { 'i', '<C-U>', '<C-G>u<C-U>' }, { 'i', '<C-W>', '<C-G>u<C-W>' } }
 
 local depth = 0
 local session_opts = nil -- the values the game needs
 local saved_opts = nil   -- the player's values
-local saved_maps = nil   -- the player's mappings and abbreviations, oldest first
-local session_maps = nil -- what mappings() returns while only DEFAULT_MAPS exist
-local guarded = nil      -- { buf, maps } of the edit buffer
+local guarded = nil      -- the edit buffer and its mappings, see M.own_maps
 local augroup = nil
 local saved_regs = nil
 local saved_search = nil
@@ -92,7 +90,7 @@ function M.attach_quit_guard(buf, on_quit, opts)
       end
     end
     return '<CR>'
-  end, { buffer = buf, expr = true, silent = true })
+  end, { buffer = buf, expr = true, silent = true, nowait = true })
 
   local modes = opts.visual and { 'n', 'x' } or { 'n' }
   local kopts = { buffer = buf, silent = true, nowait = true }
@@ -171,47 +169,114 @@ function M.stop_recording()
   end
 end
 
-local function mappings(buf)
-  local function get()
-    return vim.tbl_filter(function(m)
-      return (m.buffer == 1) == (buf ~= nil) and m.mode ~= 't' and m.mode ~= 'l'
-    end, vim.list_extend(fn.maplist(), fn.maplist(true)))
+-- 'jk' -> { 'j', 'k' }. A special key is three bytes that start with 0x80, and one with a
+-- modifier (0x80 0xFC and the modifier) is followed by the key itself.
+function M.split_keys(raw)
+  local out, i = {}, 1
+  while i <= #raw do
+    local start, b = i, raw:byte(i)
+    if b == 0x80 and raw:byte(i + 1) == 0xFC then
+      i = i + 3
+      b = raw:byte(i) or 0
+    end
+    i = i + ((b == 0x80 or (b >= 0xE0 and b < 0xF0)) and 3 or b >= 0xF0 and 4 or b >= 0xC0 and 2 or 1)
+    out[#out + 1] = raw:sub(start, i - 1)
   end
-  return buf and api.nvim_buf_call(buf, get) or get()
+  return out
 end
 
-local function clear_maps(arg)
-  for _, cmd in ipairs({ 'mapclear', 'mapclear!', 'abclear' }) do vim.cmd(cmd .. (arg or '')) end
+-- Neovim reports a mapped <C-a> as Ctrl plus A, and an unmapped one as the byte 1.
+function M.plain_key(key)
+  local letter = key:match('^\128\252\4([@-_a-z])$')
+  return letter and string.char(letter:byte() % 32) or key
 end
 
--- Puts aside every mapping that is not part of the game. Mappings that a plugin adds later
--- end up behind the older ones, so they win when all come back, as they would have without us.
-local function hold_maps()
-  local now = mappings()
-  if session_maps and vim.deep_equal(now, session_maps) then return end
-  for _, m in ipairs(now) do
-    local ours = false
-    for _, own in ipairs(session_maps or {}) do ours = ours or vim.deep_equal(m, own) end
-    if not ours then
-      for i, old in ipairs(saved_maps) do
-        if old.lhs == m.lhs and old.mode == m.mode and old.abbr == m.abbr then table.remove(saved_maps, i) break end
+local EACH_MODE = { [' '] = 'nxso', v = 'xs', ['!'] = 'ic' }
+local COVERED_MODES = 'nxsoic'
+
+local function buffer_maps(buf)
+  local out = {}
+  for mode in COVERED_MODES:gmatch('.') do vim.list_extend(out, api.nvim_buf_get_keymap(buf, mode)) end
+  return out
+end
+
+-- Every mapping and abbreviation: those of the buffer, and the global ones.
+local function all_maps(buf)
+  local own, global = {}, {}
+  for _, m in ipairs(api.nvim_buf_call(buf, function() return vim.list_extend(fn.maplist(), fn.maplist(true)) end)) do
+    table.insert(m.buffer == 1 and own or global, m)
+  end
+  return own, global
+end
+
+local function clear_buffer_maps(buf)
+  api.nvim_buf_call(buf, function()
+    for _, cmd in ipairs({ 'mapclear', 'mapclear!', 'abclear' }) do vim.cmd(cmd .. ' <buffer>') end
+  end)
+end
+
+-- What a key does when nothing is mapped to it
+local function unmapped(key, mode)
+  local rhs = key:gsub('^<M%-(.)>$', '<Esc>%1')
+  -- A mapped <Esc> would run the command line instead of leaving it.
+  return mode == 'c' and rhs:gsub('^<Esc>', '<C-C>'):gsub('^<C%-%[>$', '<C-C>') or rhs
+end
+
+-- Makes each key that starts a global mapping do in the edit buffer what it does in plain
+-- Neovim. The global mappings stay as they are: other windows need them, and plugins such as
+-- nvim-cmp remember the mapping they find. Returns true when a key was added.
+local function cover(global)
+  local changed = false
+  local function add(id, mode, lhs, rhs, nowait)
+    if guarded.covered[id] then return end
+    guarded.covered[id] = true
+    changed = true
+    api.nvim_buf_set_keymap(guarded.buf, mode, lhs, rhs, { noremap = true, nowait = nowait })
+  end
+  for _, m in ipairs(global) do
+    -- lhsraw has 0x80 inside a character written as 0x80 0xFE X.
+    local raw = m.lhsraw:gsub('\128\254X', '\128')
+    local first = M.split_keys(raw)[1] or ''
+    local name = first:byte(1) == 0x80 and first or first:gsub('\128', '\128\254X')
+    for mode in m.mode:gsub('.', EACH_MODE):gmatch('[' .. COVERED_MODES .. ']') do
+      if m.abbr == 1 then
+        local word = fn.keytrans(m.lhsraw)
+        add(mode .. 'a' .. word, mode .. 'a', word, word)
+      elseif first:sub(1, 2) ~= '\128\253' then -- <Plug> and the like, which nobody types
+        local id = mode .. M.plain_key(first)
+        if guarded.starts[id] then
+          -- The game has a longer mapping such as ZZ, so Neovim must go on waiting for that.
+          local whole = fn.keytrans(m.lhsraw)
+          add(mode .. raw, mode, whole, whole)
+        elseif not guarded.keys[id] then
+          add(mode .. first, mode, fn.keytrans(name), unmapped(fn.keytrans(name), mode), true)
+        end
       end
-      saved_maps[#saved_maps + 1] = m
     end
   end
-  clear_maps()
-  for _, m in ipairs(DEFAULT_MAPS) do vim.keymap.set(m[1], m[2], m[3]) end
-  session_maps = mappings()
+  return changed
 end
 
-local function hold_buffer_maps()
+-- Only the game's own mappings may work in the edit buffer. Looking at every mapping takes a
+-- while in a big setup, so after a key that happens once a second at most.
+local function hold_maps(full)
   if not guarded or not api.nvim_buf_is_valid(guarded.buf) then return end
-  if vim.deep_equal(mappings(guarded.buf), guarded.maps) then return end
-  api.nvim_buf_call(guarded.buf, function()
-    clear_maps(' <buffer>')
-    for _, m in ipairs(guarded.maps) do fn.mapset(m) end
-  end)
-  guarded.maps = mappings(guarded.buf) -- the same ones, listed in their new order
+  local now = vim.uv.now()
+  local intruder = not vim.deep_equal(buffer_maps(guarded.buf), guarded.maps)
+  if not (full or intruder or now - guarded.checked > 1000) then return end
+  local own, global = all_maps(guarded.buf)
+  local reset = intruder or not vim.deep_equal(own, guarded.all)
+  if reset then
+    clear_buffer_maps(guarded.buf)
+    api.nvim_buf_call(guarded.buf, function()
+      for _, m in ipairs(guarded.own) do fn.mapset(m) end
+    end)
+    guarded.covered = {}
+  end
+  if cover(global) or reset then
+    guarded.maps, guarded.all = buffer_maps(guarded.buf), (all_maps(guarded.buf))
+  end
+  guarded.checked = now
 end
 
 local function set_opt(name, value, scope)
@@ -247,13 +312,12 @@ local function hold_opts()
   end
 end
 
--- Mappings and options from the player's setup, also those that a plugin adds while the game
--- is open, go back to where they were put aside. Cheap when nothing changed.
-function M.hold()
+-- Keeps out mappings and options from the player's setup, also those that a plugin adds while
+-- the game is open. full also looks for new global mappings, which is too slow for every key.
+function M.hold(full)
   if depth == 0 then return end
   hold_opts()
-  hold_maps()
-  hold_buffer_maps()
+  hold_maps(full)
 end
 
 -- A new window copies the player's window options. These would fold, mirror or shift the text.
@@ -272,21 +336,32 @@ function M.guard_edit(buf, win)
   end
   M.plain_window(win)
   vim.o.eventignore = ignored
-  M.hold()
+  M.hold(true)
 end
 
--- Starts a clean mapping table for an edit buffer, and remembers what add() puts in it.
+-- Starts a clean mapping table for an edit buffer, with only what add() puts in it.
 function M.own_maps(buf, add)
-  api.nvim_buf_call(buf, function() clear_maps(' <buffer>') end)
+  clear_buffer_maps(buf)
+  for _, m in ipairs(DEFAULT_MAPS) do vim.keymap.set(m[1], m[2], m[3], { buffer = buf, nowait = true }) end
   add(buf)
-  guarded = { buf = buf, maps = mappings(buf) }
+  local own = all_maps(buf)
+  local keys, starts = {}, {} -- mode and lhs of each mapping, and mode and first key of the longer ones
+  for _, m in ipairs(own) do
+    local parts = M.split_keys(m.lhsraw)
+    for mode in m.mode:gsub('.', EACH_MODE):gmatch('.') do
+      if #parts == 1 then keys[mode .. M.plain_key(parts[1])] = true else starts[mode .. M.plain_key(parts[1])] = true end
+    end
+  end
+  guarded = { buf = buf, own = own, keys = keys, starts = starts, covered = {},
+    maps = buffer_maps(buf), all = own, checked = 0 }
+  hold_maps(true)
 end
 
 function M.enter()
   if depth == 0 then
     saved_regs = snapshot_regs()
     saved_search = { hlsearch = vim.v.hlsearch, searchforward = vim.v.searchforward }
-    saved_opts, saved_maps = {}, {}
+    saved_opts = {}
     session_opts = { mouse = '', showmode = false, ruler = false, showcmd = false, laststatus = 0 }
     for _, name in ipairs(DEFAULT_OPTS) do session_opts[name] = default_of(name) end
     augroup = api.nvim_create_augroup('NeoQuestArcadeSession', { clear = true })
@@ -294,8 +369,8 @@ function M.enter()
     api.nvim_create_autocmd({ 'BufEnter', 'InsertEnter', 'CmdlineEnter' }, {
       group = augroup,
       callback = function()
-        M.hold()
-        vim.schedule(M.hold)
+        M.hold(true)
+        vim.schedule(function() M.hold(true) end)
       end,
     })
   end
@@ -306,8 +381,6 @@ end
 local function restore_setup()
   local ok, err = pcall(M.hold) -- picks up what changed since the last look
   pcall(api.nvim_del_augroup_by_id, augroup)
-  clear_maps()
-  for _, m in ipairs(saved_maps) do pcall(fn.mapset, m) end
   vim.o.eventignore = 'all'
   for name, value in pairs(saved_opts) do
     if name ~= 'eventignore' then set_opt(name, value) end
@@ -317,7 +390,7 @@ local function restore_setup()
     vim.v.searchforward = saved_search.searchforward
     vim.v.hlsearch = saved_search.hlsearch
   end)
-  session_opts, saved_opts, saved_maps, session_maps, guarded, augroup, saved_search = nil, nil, nil, nil, nil, nil, nil
+  session_opts, saved_opts, guarded, augroup, saved_search = nil, nil, nil, nil, nil
   if not ok then error(err, 0) end
 end
 

@@ -311,18 +311,6 @@ function M.is_countable_key(raw_key, mode, extra_ignored)
   return true
 end
 
--- 'jk' -> { 'j', 'k' }. A special key is three bytes that start with 0x80.
-local function split_keys(raw)
-  local out, i = {}, 1
-  while i <= #raw do
-    local b = raw:byte(i)
-    local n = (b == 0x80 or (b >= 0xE0 and b < 0xF0)) and 3 or b >= 0xF0 and 4 or b >= 0xC0 and 2 or 1
-    out[#out + 1] = raw:sub(i, i + n - 1)
-    i = i + n
-  end
-  return out
-end
-
 -- Normal mode keys that take the next key as an argument, so f: and r? are two real keys.
 local TAKES_KEY = {}
 for k in ('fFtTrmq@`\'"gz'):gmatch('.') do TAKES_KEY[k] = true end
@@ -344,7 +332,8 @@ function M.key_reader(extra_ignored)
     if key:byte(1) == 0x80 then return {}, false end
 
     local keys = {}
-    for _, k in ipairs(split_keys(typed)) do
+    for _, k in ipairs(session.split_keys(typed)) do
+      k = session.plain_key(k)
       if arg and k ~= '\27' and k ~= '\3' then
         keys[#keys + 1] = k
         arg = false
@@ -360,12 +349,12 @@ function M.key_reader(extra_ignored)
   return reader
 end
 
--- The last search must not light up, or stay on the command line, in the next exercise.
-function M.clear_search()
-  if vim.v.hlsearch == 0 then return end
+-- The last search must not light up in the next exercise, and messages such as
+-- '3 fewer lines' must not stay on the last row.
+function M.clear_leftovers()
   vim.schedule(function()
-    vim.v.hlsearch = 0
-    if api.nvim_get_mode().mode == 'n' then api.nvim_echo({ { '' } }, false, {}) end
+    if vim.v.hlsearch == 1 then vim.v.hlsearch = 0 end
+    if api.nvim_get_mode().mode:sub(1, 1) ~= 'c' then api.nvim_echo({ { '' } }, false, {}) end
   end)
 end
 
@@ -735,7 +724,7 @@ function M.open(opts)
     load_opts = load_opts or {}
     box.transitioning = true
     M.stop_recording(box.rep)
-    M.clear_search()
+    M.clear_leftovers()
     reader.reset()
     box.rep = rep
     box.rep_keys = 0
