@@ -1,7 +1,9 @@
 package deck
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -21,32 +23,27 @@ const (
 	CurseSurge Curse = "SURGE"
 )
 
-// Goal describes the completion condition for a rep.
-type Goal struct {
-	Cursor []int    `json:"cursor,omitempty"`
-	Lines  []string `json:"lines,omitempty"`
-}
-
-// Rep is one duel exercise from the embedded deck.
+// Rep is one duel exercise from the embedded deck. The deck also holds the text of some
+// exercises. Only the game needs that, so it is not read here.
 type Rep struct {
-	ID       string         `json:"id"`
-	Lesson   string         `json:"lesson"`
-	Tier     int            `json:"tier"`
-	Skill    string         `json:"skill"`
-	Lines    []string       `json:"lines"`
-	Cursor   []int          `json:"cursor"`
-	Goal     Goal           `json:"goal"`
-	Par      int            `json:"par"`
-	Solution string         `json:"solution"`
-	Coach    string         `json:"coach"`
-	Locks    map[string]int `json:"locks"`
+	ID      string         `json:"id"`
+	Lesson  string         `json:"lesson"`
+	Tier    int            `json:"tier"`
+	Skill   string         `json:"skill"`
+	Starter bool           `json:"starter"`
+	Par     int            `json:"par"`
+	Locks   map[string]int `json:"locks"`
 }
 
 var (
-	loadOnce  sync.Once
-	cached    []Rep
-	cachedMap map[string]Rep
-	loadErr   error
+	loadOnce    sync.Once
+	cached      []Rep
+	cachedMap   map[string]Rep
+	lessons     []string // in teaching order
+	starters    []string
+	lessonIndex map[string]int
+	fingerprint string
+	loadErr     error
 )
 
 func initDeck() {
@@ -57,12 +54,73 @@ func initDeck() {
 			return
 		}
 		m := make(map[string]Rep, len(reps))
+		lessonIndex = make(map[string]int)
 		for _, r := range reps {
 			m[r.ID] = r
+			if _, seen := lessonIndex[r.Lesson]; !seen {
+				lessonIndex[r.Lesson] = len(lessons)
+				lessons = append(lessons, r.Lesson)
+				if r.Starter {
+					starters = append(starters, r.Lesson)
+				}
+			}
 		}
 		cached = reps
 		cachedMap = m
+		sum := sha256.Sum256(deckJSON)
+		fingerprint = hex.EncodeToString(sum[:FingerprintLen/2])
 	})
+}
+
+// FingerprintLen is the number of hex digits in a deck fingerprint.
+const FingerprintLen = 16
+
+// Fingerprint identifies the deck: the start of the SHA-256 of deck.json. The game computes the same
+// from its own copy. Two players can only play if it is equal, or they would see different exercises.
+func Fingerprint() string {
+	initDeck()
+	return fingerprint
+}
+
+// Lessons returns the ids of all lessons in the deck, in teaching order.
+func Lessons() []string {
+	initDeck()
+	return append([]string(nil), lessons...)
+}
+
+// HasLesson reports whether the deck has exercises for this lesson.
+func HasLesson(id string) bool {
+	initDeck()
+	_, ok := lessonIndex[id]
+	return ok
+}
+
+// CommonLessons returns the lessons that are in both lists, in teaching order. Every player has
+// the starter lessons.
+func CommonLessons(a, b []string) []string {
+	initDeck()
+	count := make([]int, len(lessons))
+	for _, list := range [][]string{a, b} {
+		has := make(map[string]bool, len(list)+len(starters))
+		for _, l := range starters {
+			has[l] = true
+		}
+		for _, l := range list {
+			has[l] = true
+		}
+		for l := range has {
+			if i, ok := lessonIndex[l]; ok {
+				count[i]++
+			}
+		}
+	}
+	var out []string
+	for i, l := range lessons {
+		if count[i] == 2 {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // Load returns a copy of all embedded reps.
@@ -96,17 +154,16 @@ type Dealer struct {
 	hasLockable bool
 }
 
-// NewDealer constructs a Dealer restricted to lessons.
-// If lessons is empty, defaults to {"1.1", "1.2"}.
-func NewDealer(seed uint64, lessons []string) *Dealer {
+// NewDealer constructs a Dealer restricted to these lessons.
+// If ids is empty, it deals the starter lessons.
+func NewDealer(seed uint64, ids []string) *Dealer {
 	initDeck()
-	allowed := make(map[string]bool, len(lessons))
-	for _, l := range lessons {
-		allowed[l] = true
+	if len(ids) == 0 {
+		ids = starters
 	}
-	if len(allowed) == 0 {
-		allowed["1.1"] = true
-		allowed["1.2"] = true
+	allowed := make(map[string]bool, len(ids))
+	for _, l := range ids {
+		allowed[l] = true
 	}
 
 	var filtered []Rep

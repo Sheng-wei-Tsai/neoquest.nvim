@@ -1,4 +1,4 @@
--- Deterministic generator for link/internal/deck/deck.json from drills.lua
+-- Deterministic generator for link/internal/deck/deck.json from the chapters
 -- Usage: nvim --headless -u NONE -i NONE -n -l scripts/gen-deck.lua [output_path]
 
 local root = vim.fn.getcwd()
@@ -6,12 +6,14 @@ package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.pa
 
 local chapters = require('neoquest.arcade.chapters')
 local drills = require('neoquest.arcade.drills')
+local duel = require('neoquest.arcade.duel')
 
 local out_path = (arg and arg[1]) or (root .. '/link/internal/deck/deck.json')
 
--- Chapters in the deck. The Go helper has its own lesson list, so a new chapter stays
--- out of Duel until both are updated.
-local DECK_CHAPTERS = { [1] = true }
+-- The deck has every lesson, in teaching order. The Go helper knows only the lessons in it.
+-- A lesson with a generator gets this many exercises, text and all. Fixed exercises are all in the
+-- deck, but without their text: the server never needs it, and the game has it in the chapter file.
+-- "text" is a checksum of it, so the deck changes whenever a player would see something else.
 local REPS_PER_LESSON = 40
 local BASE_SEED = 20261225
 
@@ -126,6 +128,14 @@ local function encode_rep(r)
     '"lesson":' .. encode_str(r.lesson),
     '"tier":' .. tostring(r.tier),
     '"skill":' .. encode_str(r.skill),
+  }
+  if r.text then
+    fields[#fields + 1] = '"par":' .. tostring(r.par)
+    fields[#fields + 1] = '"text":' .. encode_str(r.text)
+    return '  {' .. table.concat(fields, ',') .. '}'
+  end
+  if r.starter then fields[#fields + 1] = '"starter":true' end
+  vim.list_extend(fields, {
     '"lines":' .. encode_str_array(r.lines),
     '"cursor":' .. encode_int_array(r.cursor),
     '"goal":' .. encode_goal(r.goal),
@@ -133,18 +143,26 @@ local function encode_rep(r)
     '"solution":' .. encode_str(r.solution),
     '"coach":' .. encode_str(r.coach),
     '"locks":' .. encode_locks(r.locks),
-  }
+  })
   return '  {' .. table.concat(fields, ',') .. '}'
 end
 
 local all_reps = {}
 
-local deck_lessons = {}
-for _, chapter in ipairs(chapters.list) do
-  if DECK_CHAPTERS[chapter.id] then vim.list_extend(deck_lessons, chapter.lessons) end
+local function add_fixed(lesson)
+  for i, rep in ipairs(lesson.reps) do
+    all_reps[#all_reps + 1] = {
+      id = string.format('%s-%02d', lesson.id, i),
+      lesson = lesson.id,
+      tier = compute_tier(rep.par),
+      skill = rep.skill,
+      par = rep.par,
+      text = duel.text_checksum(rep),
+    }
+  end
 end
 
-for _, lesson in ipairs(deck_lessons) do
+local function add_generated(lesson)
   local lid = lesson.id
   local seen = {}
   local collected = 0
@@ -173,6 +191,7 @@ for _, lesson in ipairs(deck_lessons) do
         lesson = lid,
         tier = compute_tier(rep.par),
         skill = rep.skill,
+        starter = lesson.duel_starter,
         lines = rep.lines,
         cursor = rep.cursor,
         goal = rep.goal,
@@ -184,6 +203,10 @@ for _, lesson in ipairs(deck_lessons) do
     end
     n = n + 1
   end
+end
+
+for _, lesson in ipairs(chapters.lessons) do
+  if lesson.reps then add_fixed(lesson) else add_generated(lesson) end
 end
 
 local out_lines = { '[' }

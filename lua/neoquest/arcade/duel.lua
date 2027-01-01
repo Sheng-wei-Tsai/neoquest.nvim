@@ -54,6 +54,16 @@ local function plugin_root()
   return fn.getcwd()
 end
 
+-- Stands for everything the player sees in an exercise. scripts/gen-deck.lua writes it into the deck.
+function M.text_checksum(rep)
+  local goal = rep.goal.cursor and { table.concat(rep.goal.cursor, ',') } or rep.goal.lines
+  local parts = { rep.solution, rep.coach, rep.task or '', rep.skill, tostring(rep.par), table.concat(rep.cursor, ','),
+    rep.goal.cursor and 'cursor' or 'lines', #rep.lines .. ' lines' }
+  vim.list_extend(parts, rep.lines)
+  vim.list_extend(parts, goal)
+  return fn.sha256(table.concat(parts, '\n')):sub(1, 8)
+end
+
 function M.load_deck(override_path)
   if not override_path and cached_deck then return cached_deck, nil end
   local path = override_path or (plugin_root() .. '/link/internal/deck/deck.json')

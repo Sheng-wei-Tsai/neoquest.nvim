@@ -1,6 +1,10 @@
 package deck_test
 
 import (
+	"crypto/sha256"
+	"fmt"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/neoquest/neoquest.nvim/link/internal/deck"
@@ -35,6 +39,67 @@ func TestLoadDeck(t *testing.T) {
 	for _, lid := range []string{"1.1", "1.2", "1.3", "1.4", "1.5"} {
 		if counts[lid] < 40 {
 			t.Errorf("lesson %s has %d reps, want >= 40", lid, counts[lid])
+		}
+	}
+	for _, lid := range deck.Lessons() {
+		if counts[lid] < 20 {
+			t.Errorf("lesson %s has %d reps, want >= 20", lid, counts[lid])
+		}
+	}
+}
+
+func TestLessonsComeFromTheDeck(t *testing.T) {
+	all := deck.Lessons()
+	if len(all) != 36 || all[0] != "1.1" || all[5] != "2.1" || all[35] != "8.6" {
+		t.Fatalf("want all 36 lessons in teaching order, got %v", all)
+	}
+	all[0] = "changed"
+	if deck.Lessons()[0] != "1.1" {
+		t.Fatal("Lessons() must return a copy")
+	}
+	if !deck.HasLesson("8.6") || deck.HasLesson("9.1") || deck.HasLesson("") {
+		t.Fatal("HasLesson is wrong")
+	}
+	for _, tc := range []struct{ a, b, want []string }{
+		{nil, nil, []string{"1.1", "1.2"}},
+		{[]string{"8.6", "2.1", "1.4"}, []string{"1.4", "1.3", "8.6", "9.9"}, []string{"1.1", "1.2", "1.4", "8.6"}},
+		{[]string{"9.9", "2.1", "2.1"}, []string{"9.9"}, []string{"1.1", "1.2"}},
+		{deck.Lessons(), deck.Lessons(), deck.Lessons()},
+	} {
+		if got := deck.CommonLessons(tc.a, tc.b); !slices.Equal(got, tc.want) {
+			t.Errorf("CommonLessons(%v, %v) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+	raw, err := os.ReadFile("deck.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf("%x", sha256.Sum256(raw))[:16]; deck.Fingerprint() != want {
+		t.Errorf("Fingerprint() = %q, want %q", deck.Fingerprint(), want)
+	}
+}
+
+// Every lesson can be dealt by itself, and every exercise in the deck comes up at some point.
+func TestEveryExerciseIsDealt(t *testing.T) {
+	reps, _ := deck.Load()
+	byLesson := map[string]int{}
+	for _, r := range reps {
+		byLesson[r.Lesson]++
+	}
+	for _, l := range deck.Lessons() {
+		seen := map[string]bool{}
+		for seed := uint64(0); seed < 40 && len(seen) < byLesson[l]; seed++ {
+			d := deck.NewDealer(seed, []string{l})
+			for idx := 1; idx <= 40; idx++ {
+				r, ok := d.Next(idx, deck.CurseNone)
+				if !ok || r.Lesson != l {
+					t.Fatalf("lesson %s, index %d: dealt %q of lesson %q", l, idx, r.ID, r.Lesson)
+				}
+				seen[r.ID] = true
+			}
+		}
+		if len(seen) != byLesson[l] {
+			t.Errorf("lesson %s: only %d of %d exercises were dealt", l, len(seen), byLesson[l])
 		}
 	}
 }

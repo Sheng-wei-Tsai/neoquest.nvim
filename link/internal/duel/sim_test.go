@@ -22,7 +22,7 @@ import (
 //       * FOG:   extra reading time + lower crit rate + higher miss rate (hints hidden)
 //       * LOCK:  higher EffectivePar (locked key banned) + extra planning time + lower crit/higher miss
 //       * SURGE: tier-3 rep (higher par, no tier bonus) + extra reading time
-//   - All matches use Normal mode with all 5 Chapter 1 lessons (1.1..1.5),
+//   - All matches use Normal mode, once with the 5 lessons of Chapter 1 and once with every lesson,
 //     fixed deterministic seeds, and >= 200 matches per pairing.
 
 func humanProfile(keysPerSec int) duel.BotProfile {
@@ -88,9 +88,8 @@ type simOutcome struct {
 	aheadAt10s  duel.Winner // WinnerP0, WinnerP1, or WinnerDraw
 }
 
-func simulateMatch(p0Prof, p1Prof duel.BotProfile, seed uint64) simOutcome {
+func simulateMatch(p0Prof, p1Prof duel.BotProfile, seed uint64, lessons []string) simOutcome {
 	t0 := time.Date(2026, 12, 26, 0, 0, 0, 0, time.UTC)
-	lessons := allLessons()
 	m := duel.New(duel.ModeNormal, seed, lessons, t0)
 	rng0 := rand.New(rand.NewSource(int64(seed)*2 + 1))
 	rng1 := rand.New(rand.NewSource(int64(seed)*2 + 2))
@@ -218,7 +217,7 @@ type simSummary struct {
 	ahead10WinPct float64
 }
 
-func runPairing(p0Prof, p1Prof duel.BotProfile, n int, baseSeed uint64) simSummary {
+func runPairing(p0Prof, p1Prof duel.BotProfile, n int, baseSeed uint64, lessons []string) simSummary {
 	var p0Wins, p1Wins int
 	var aheadDecided, aheadWon int
 	durs := make([]time.Duration, n)
@@ -226,7 +225,7 @@ func runPairing(p0Prof, p1Prof duel.BotProfile, n int, baseSeed uint64) simSumma
 	p1Dmgs := make([]int, n)
 
 	for i := 0; i < n; i++ {
-		out := simulateMatch(p0Prof, p1Prof, baseSeed+uint64(i))
+		out := simulateMatch(p0Prof, p1Prof, baseSeed+uint64(i), lessons)
 		if out.winner == duel.WinnerP0 {
 			p0Wins++
 		} else if out.winner == duel.WinnerP1 {
@@ -261,30 +260,34 @@ func runPairing(p0Prof, p1Prof duel.BotProfile, n int, baseSeed uint64) simSumma
 	}
 }
 
+// The same targets with only Chapter 1 and with every lesson, where an exercise takes up to 17 keys.
 func TestDuelBalanceSimulation(t *testing.T) {
-	const N = 400
+	t.Run("chapter 1", func(t *testing.T) { checkBalance(t, allLessons(), 400) })
+	t.Run("every lesson", func(t *testing.T) { checkBalance(t, deck.Lessons(), 2000) })
+}
 
+func checkBalance(t *testing.T, lessons []string, n int) {
 	// 1. 1 key/s vs 4 keys/s (Normal)
-	s1v4 := runPairing(humanProfile(1), humanProfile(4), N, 10000)
+	s1v4 := runPairing(humanProfile(1), humanProfile(4), n, 10000, lessons)
 	t.Logf("1k/s vs 4k/s:  p0Win=%.1f%% p1Win=%.1f%% medP0Dmg=%d medP1Dmg=%d medDur=%s",
 		s1v4.p0WinPct, s1v4.p1WinPct, s1v4.medP0Dmg, s1v4.medP1Dmg, s1v4.medDur.Round(100*time.Millisecond))
 
 	// 2. Equal speed & accuracy (3k/s vs 3k/s, and 1k/s vs 1k/s)
-	s3v3 := runPairing(humanProfile(3), humanProfile(3), N, 20000)
+	s3v3 := runPairing(humanProfile(3), humanProfile(3), n, 20000, lessons)
 	t.Logf("3k/s vs 3k/s:  p0Win=%.1f%% p1Win=%.1f%% ahead10sWin=%.1f%% medDur=%s",
 		s3v3.p0WinPct, s3v3.p1WinPct, s3v3.ahead10WinPct, s3v3.medDur.Round(100*time.Millisecond))
 
-	s1v1 := runPairing(humanProfile(1), humanProfile(1), N, 25000)
+	s1v1 := runPairing(humanProfile(1), humanProfile(1), n, 25000, lessons)
 	t.Logf("1k/s vs 1k/s:  p0Win=%.1f%% p1Win=%.1f%% ahead10sWin=%.1f%% medDur=%s",
 		s1v1.p0WinPct, s1v1.p1WinPct, s1v1.ahead10WinPct, s1v1.medDur.Round(100*time.Millisecond))
 
 	// 3. Humans vs Bots
-	s1b1 := runPairing(humanProfile(1), duel.ProfileForSkill(1), N, 30000)
-	s1b2 := runPairing(humanProfile(1), duel.ProfileForSkill(2), N, 40000)
-	s3b3 := runPairing(humanProfile(3), duel.ProfileForSkill(3), N, 50000)
-	s4b4 := runPairing(humanProfile(4), duel.ProfileForSkill(4), N, 55000)
-	s3b5 := runPairing(humanProfile(3), duel.ProfileForSkill(5), N, 60000)
-	s6b5 := runPairing(humanProfile(6), duel.ProfileForSkill(5), N, 70000)
+	s1b1 := runPairing(humanProfile(1), duel.ProfileForSkill(1), n, 30000, lessons)
+	s1b2 := runPairing(humanProfile(1), duel.ProfileForSkill(2), n, 40000, lessons)
+	s3b3 := runPairing(humanProfile(3), duel.ProfileForSkill(3), n, 50000, lessons)
+	s4b4 := runPairing(humanProfile(4), duel.ProfileForSkill(4), n, 55000, lessons)
+	s3b5 := runPairing(humanProfile(3), duel.ProfileForSkill(5), n, 60000, lessons)
+	s6b5 := runPairing(humanProfile(6), duel.ProfileForSkill(5), n, 70000, lessons)
 
 	t.Logf("1k/s vs Bot1:  win=%.1f%% medDur=%s", s1b1.p0WinPct, s1b1.medDur.Round(100*time.Millisecond))
 	t.Logf("1k/s vs Bot2:  win=%.1f%% medDur=%s", s1b2.p0WinPct, s1b2.medDur.Round(100*time.Millisecond))
