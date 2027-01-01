@@ -5,3 +5,4 @@ nvim.log
 *.swo
 dist/
 link/neoquest-link
+docs/demo/neoquest.mp4
