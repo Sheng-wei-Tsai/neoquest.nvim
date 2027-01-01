@@ -659,8 +659,8 @@ local BOSS_REPS = {
       solution = '*cwOtto<Esc>n.n.', goal = { lines = { 'The children find a name for the big machine: Otto!', 'Nobody carried more balloons than Otto.', 'Even the goat likes Otto.', 'Good night, Otto!' } }, par = 12, skill = '.', task = 'Change "Giant" to "Otto" in the last 3 lines',
       coach = 'Use * and change one. Then n. and n. again.' },
 
-    { lines = { 'The Giant holds up the last three signs:', 'Thank you', 'for coming', 'Good night', 'little duck', 'See you', 'next year' }, cursor = { 2, 0 },
-      solution = 'qaJA!<Esc>jq2@a', goal = { lines = { 'The Giant holds up the last three signs:', 'Thank you for coming!', 'Good night little duck!', 'See you next year!' } }, par = 11, skill = '@', task = 'Glue all three, with a "!" at the end',
+    { lines = { 'The Giant holds up the last three signs:', 'Thank you', 'for coming', 'Good night,', 'little duck', 'See you', 'next year' }, cursor = { 2, 0 },
+      solution = 'qaJA!<Esc>jq2@a', goal = { lines = { 'The Giant holds up the last three signs:', 'Thank you for coming!', 'Good night, little duck!', 'See you next year!' } }, par = 11, skill = '@', task = 'Glue all three, with a "!" at the end',
       coach = 'Repair one sign and go down. Then 2@a.' },
     { lines = { 'It is evening. Look at our town:', 'The lamp', 'shines again', 'The bell', 'rings again', 'The band', 'plays again' }, cursor = { 2, 0 },
       solution = 'qaJA!<Esc>jq2@a', goal = { lines = { 'It is evening. Look at our town:', 'The lamp shines again!', 'The bell rings again!', 'The band plays again!' } }, par = 11, skill = '@', task = 'Glue all three, with a "!" at the end',
