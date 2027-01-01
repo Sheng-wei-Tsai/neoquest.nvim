@@ -845,7 +845,7 @@ local BOSS_REPS = {
 
     { lines = changed(LIGHTS, { [20] = 'piano = "eaten"' }), cursor = { 1, 0 }, solution = '20Gci"on<Esc>', par = 9, goal = { lines = LIGHTS }, skill = '5G',
       coach = 'It ate a lamp. Turn it on again.' },
-    { lines = changed(LIGHTS, { [21] = 'green_ribbon = "eaten"' }), cursor = { 1, 0 }, solution = '21Gci"on<Esc>', par = 9, goal = { lines = LIGHTS }, skill = '5G',
+    { lines = changed(LIGHTS, { [16] = 'spoon_reef = "eaten"' }), cursor = { 1, 0 }, solution = '16Gci"on<Esc>', par = 9, goal = { lines = LIGHTS }, skill = '5G',
       coach = 'It ate a lamp. Turn it on again.' },
 
     { lines = with(LIGHTS, 7, 'glub = "yum"', 'glub_glub = "yum yum"', 'burp = "sorry"'), cursor = { 9, 0 },
