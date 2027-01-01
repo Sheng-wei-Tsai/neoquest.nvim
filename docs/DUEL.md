@@ -20,6 +20,18 @@ Open NeoQuest (`neoquest` or `:NeoQuest arcade`) and press **`d`** for Duel (or 
 4. Your friend runs `neoquest duel nq1.<ip:port>.<pin>.<code>` (or presses **`j`** in their Duel lobby and pastes the invite).
 5. You see your friend's nickname and press **`y`** to accept, then both press **`Enter`** to start!
 
+### Which exercises you get
+
+Duel has the exercises of all eight chapters. A match uses only the lessons that both players have cleared in Arcade, plus Lessons 1.1 and 1.2. The room shows that list before you press `Enter`. Against a bot, it is your own list.
+
+### If Duel asks you to update
+
+Both computers need the same exercises. If they differ, Duel says who has to update:
+
+- **The host has an older NeoQuest**: the host updates.
+- **Your NeoQuest is older than the host's**: you update.
+- **The helper does not fit this NeoQuest**: your own `neoquest-link` is from another version. Run the installer again, or `make link` in a checkout.
+
 ### If your friend cannot connect
 
 - Both computers must be on the same Wi-Fi. Guest networks often block computers from seeing each other.
@@ -37,7 +49,13 @@ make link              # build for this computer
 make check-link-pins   # rebuild every platform and compare with the pins in install.sh
 ```
 
-Any change under `link/` changes those bytes, so it needs a new helper version: bump `buildVersion` in `link/main.go` and the version and SHA-256 pins in `install.sh`, then publish the files as release `link-v<version>`.
+Any change under `link/` changes those bytes, so it needs a new helper version: bump `Build` in `link/internal/proto/proto.go` and the version and SHA-256 pins in `install.sh`, then publish the files as release `link-v<version>`.
+
+### The Exercise Deck
+
+`link/internal/deck/deck.json` is made from the chapter files. After you change an exercise or a lesson, run `nvim --headless -u NONE -i NONE -n -l scripts/gen-deck.lua`. `make test-deck` fails if you forget.
+
+The deck is part of the helper, so a new deck needs a new helper version too. Both games and the server compare the SHA-256 of their decks, so two different decks never meet in a match. Bump `Version` in `proto.go` and `PROTOCOL` in `lua/neoquest/arcade/duel.lua` only when the messages themselves change.
 
 ## Security
 
