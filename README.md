@@ -2,11 +2,13 @@
 
 **Learn Vim by fighting monsters, in your own terminal.** Every move you make is a real Neovim command in a real buffer.
 
+**[Try a 20-second mini-game in your browser](https://sheng-wei-tsai.github.io/neoquest.nvim/demo/summit-sprint/)**, on a phone or a computer. It uses only `j` and `k`, and needs no sign-in. Then [install the real game](#install).
+
 [![Tests](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml/badge.svg)](https://github.com/Sheng-wei-Tsai/neoquest.nvim/actions/workflows/test.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-![NeoQuest: the dashboard, a lesson fought with w and b, then a Duel against a bot](docs/demo/neoquest.gif)
+![NeoQuest in a terminal: editing text to defeat monsters, beating the boss Echo Crab, casting a spell in a Duel against a bot, then the dashboard and the chapter map](docs/demo/neoquest.gif)
 
-*Recorded from a real 96×28 terminal. A script pressed the keys, and the practice history is sample data.*
+*Recorded from real 96×28 terminals. A script pressed the keys, and the practice history is sample data.*
 
 ## Install
 
