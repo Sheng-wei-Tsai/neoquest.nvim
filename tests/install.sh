@@ -757,12 +757,12 @@ done
 printf 'PASS Test 20: installer downloads the stable branch by default\n'
 
 # -------------------------------------------------------------------------
-# Test 21: the source archive leaves out docs/ and tests/ only, and stays at 400,000 bytes or less
+# Test 21: the source archive leaves out docs/, tests/ and Go tests only, and stays at 400,000 bytes or less
 # -------------------------------------------------------------------------
 git -C "$REPO_ROOT" archive --worktree-attributes -o "$TEST_ROOT/archive21.tar" HEAD || fail "Test 21: git archive failed"
 tar -tf "$TEST_ROOT/archive21.tar" | grep -v '/$' | sort > "$TEST_ROOT/archive21.txt"
-git -C "$REPO_ROOT" ls-tree -r --name-only HEAD | grep -v -e '^docs/' -e '^tests/' | sort > "$TEST_ROOT/want21.txt"
+git -C "$REPO_ROOT" ls-tree -r --name-only HEAD | grep -v -e '^docs/' -e '^tests/' -e '_test\.go$' | sort > "$TEST_ROOT/want21.txt"
 diff -u "$TEST_ROOT/want21.txt" "$TEST_ROOT/archive21.txt" || fail "Test 21: archive has the wrong files"
 SIZE21=$(gzip -9 < "$TEST_ROOT/archive21.tar" | wc -c | tr -d ' ')
 [ "$SIZE21" -le 400000 ] || fail "Test 21: archive is $SIZE21 bytes, more than 400000"
-printf 'PASS Test 21: source archive has no docs/ or tests/ (%s bytes)\n' "$SIZE21"
+printf 'PASS Test 21: source archive has no docs/, tests/ or Go tests (%s bytes)\n' "$SIZE21"

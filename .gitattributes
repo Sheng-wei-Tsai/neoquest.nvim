@@ -1,3 +1,4 @@
 # Left out of source archives, so the installer downloads only the game.
 /docs export-ignore
 /tests export-ignore
+*_test.go export-ignore
