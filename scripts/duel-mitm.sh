@@ -305,10 +305,14 @@ BEFORE_CODE="${REST%.*}"
 LAN_PIN="${BEFORE_CODE##*.}"
 LAN_ADDR="${BEFORE_CODE%.*}"
 
+# The deck entry of a hello: helper version and the start of the SHA-256 of the exercise deck
+DECK=$({ shasum -a 256 || sha256sum; } <"$ROOT/link/internal/deck/deck.json" 2>/dev/null | cut -c 1-16)
+DECK="deck:$(sed -n 's/.*Build *= "\([0-9.]*\)".*/\1/p' "$ROOT/link/internal/proto/proto.go"):$DECK"
+
 printf '[mitm] 0/5 control: genuine --lan server reaches online and gets room...\n'
 {
   printf '{"invite":"%s"}\n' "$INVITE"
-  printf '{"t":"hello","v":1,"name":"GenuineCtrl","cleared":["1.1","1.2"]}\n'
+  printf '{"t":"hello","v":2,"name":"GenuineCtrl","cleared":["1.1,1.2","%s"]}\n' "$DECK"
   printf '{"t":"create","mode":"normal"}\n'
   sleep 0.8
 } | "$CLI_BIN" connect >"$TMP/ctrl_genuine.out" 2>"$TMP/ctrl_genuine.err"
@@ -328,7 +332,7 @@ mkfifo "$ROGUE_IN"
 RPID=$!
 exec 5>"$ROGUE_IN"
 printf '{"invite":"%s"}\n' "$ROGUE_INVITE" >&5
-printf '{"t":"hello","v":1,"name":"Victim","cleared":["1.1","1.2"]}\n' >&5
+printf '{"t":"hello","v":2,"name":"Victim","cleared":["1.1,1.2","%s"]}\n' "$DECK" >&5
 printf '{"t":"create","mode":"normal"}\n' >&5
 # Wait up to 2s for connect to fail on its own while stdin stays open!
 i=0
@@ -378,7 +382,7 @@ start_proxy capture "$LAN_ADDR"
 NOFLIP_INVITE="nq1.${PROXY_ADDR}.${LAN_PIN}.${LAN_CODE}"
 {
   printf '{"invite":"%s"}\n' "$NOFLIP_INVITE"
-  printf '{"t":"hello","v":1,"name":"NoFlipCtrl","cleared":["1.1","1.2"]}\n'
+  printf '{"t":"hello","v":2,"name":"NoFlipCtrl","cleared":["1.1,1.2","%s"]}\n' "$DECK"
   printf '{"t":"create","mode":"normal"}\n'
   sleep 0.8
 } | "$CLI_BIN" connect >"$TMP/noflip.out" 2>"$TMP/noflip.err"
@@ -398,7 +402,7 @@ mkfifo "$FLIP_IN"
 FPID=$!
 exec 6>"$FLIP_IN"
 printf '{"invite":"%s"}\n' "$FLIP_INVITE" >&6
-printf '{"t":"hello","v":1,"name":"FlipTest","cleared":["1.1","1.2"]}\n' >&6
+printf '{"t":"hello","v":2,"name":"FlipTest","cleared":["1.1,1.2","%s"]}\n' "$DECK" >&6
 printf '{"t":"create","mode":"normal"}\n' >&6
 # Send several ready messages so server sends multiple responses (>1800 bytes total) while stdin stays open
 i=0
@@ -447,7 +451,7 @@ exec 3>"$H_IN"
 exec 4>"$J_IN"
 
 printf '{"invite":"%s"}\n' "$CAP_INVITE" >&3
-printf '{"t":"hello","v":1,"name":"AliceSecret","cleared":["1.1","1.2"]}\n' >&3
+printf '{"t":"hello","v":2,"name":"AliceSecret","cleared":["1.1,1.2","%s"]}\n' "$DECK" >&3
 printf '{"t":"create","mode":"normal"}\n' >&3
 
 i=0
@@ -460,7 +464,7 @@ H_CODE=$(sed -n 's/.*"code":"\([^"]*\)".*/\1/p' "$TMP/h.out" | head -n 1)
 H_TOKEN=$(sed -n 's/.*"token":"\([^"]*\)".*/\1/p' "$TMP/h.out" | head -n 1)
 
 printf '{"invite":"%s"}\n' "$CAP_INVITE" >&4
-printf '{"t":"hello","v":1,"name":"BobSecret","cleared":["1.1","1.2"]}\n' >&4
+printf '{"t":"hello","v":2,"name":"BobSecret","cleared":["1.1,1.2","%s"]}\n' "$DECK" >&4
 printf '{"t":"join","code":"%s"}\n' "$H_CODE" >&4
 
 i=0
@@ -528,7 +532,7 @@ PLAIN_CAP="$TMP/plain.cap"
 start_proxy tamper-plain "$PLAIN_ADDR" "$PLAIN_CAP"
 {
   printf '{"url":"ws://%s/v1/duel"}\n' "$PROXY_ADDR"
-  printf '{"t":"hello","v":1,"name":"ControlUser","cleared":["1.1","1.2"]}\n'
+  printf '{"t":"hello","v":2,"name":"ControlUser","cleared":["1.1,1.2","%s"]}\n' "$DECK"
   printf '{"t":"create","mode":"normal"}\n'
   sleep 0.5
 } | "$CLI_BIN" connect >"$TMP/ctrl.out" 2>"$TMP/ctrl.err" || true

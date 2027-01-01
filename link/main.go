@@ -16,8 +16,6 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
 
-const buildVersion = "0.1.0"
-
 func main() {
 	if len(os.Args) < 2 {
 		usage()
@@ -35,7 +33,7 @@ func main() {
 	case "bot":
 		err = runBot(args)
 	case "version":
-		fmt.Printf("neoquest-link %s (proto v%d)\n", buildVersion, proto.Version)
+		fmt.Printf("neoquest-link %s (proto v%d)\n", proto.Build, proto.Version)
 	default:
 		usage()
 		os.Exit(2)

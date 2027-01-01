@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,8 @@ import (
 )
 
 const (
-	Version         = 1
+	Version         = 2
+	Build           = "0.2.0" // version of this helper, and of its release link-v<Build>
 	MaxMessageBytes = 4096
 	MaxJSONDepth    = 8
 	RoomCodeLen     = 6
@@ -27,13 +29,20 @@ const (
 	PinBase64URLLen = 43 // SHA-256 (32 bytes) in base64.RawURLEncoding
 )
 
-var knownLessons = map[string]bool{
-	"1.1": true,
-	"1.2": true,
-	"1.3": true,
-	"1.4": true,
-	"1.5": true,
-}
+// Limits of the cleared list in a hello. Helper 0.1.0 refuses more than 16 entries before it looks at
+// the version, so they must stay as they are.
+const (
+	maxClearedEntries  = 16
+	maxClearedEntryLen = 64
+	deckEntryPrefix    = "deck:"
+)
+
+// Why a server refuses a hello, as error codes for the player who sent it.
+const (
+	CodeVersion  = "version"  // the server is older. Helper 0.1.0 says this too.
+	CodeOutdated = "outdated" // the player is older
+	CodeDeck     = "deck"     // the exercises differ, and nobody can tell who is older
+)
 
 // ClientMessage is a validated inbound message from a client.
 type ClientMessage struct {
@@ -41,6 +50,8 @@ type ClientMessage struct {
 	V       int
 	Name    string
 	Cleared []string
+	Deck    string // fingerprint of the player's deck, "" if missing or malformed
+	Build   string // version of the player's helper, "" if missing or malformed
 	Resume  string
 	Mode    duel.Mode
 	Code    string
@@ -166,28 +177,98 @@ func NormalizeRoomCode(code string) (string, bool) {
 	return u, true
 }
 
-// IntersectLessons returns lessons cleared by both players, always including 1.1 and 1.2.
-func IntersectLessons(a, b []string) []string {
-	setA := map[string]bool{"1.1": true, "1.2": true}
-	setB := map[string]bool{"1.1": true, "1.2": true}
-	for _, l := range a {
-		if knownLessons[l] {
-			setA[l] = true
-		}
-	}
-	for _, l := range b {
-		if knownLessons[l] {
-			setB[l] = true
-		}
-	}
-	order := []string{"1.1", "1.2", "1.3", "1.4", "1.5"}
+// ClearedEntries builds the cleared list of a hello: one entry per chapter, such as "2.1,2.2,2.6", and
+// the deck entry, "deck:<helper version>:<deck fingerprint>". Helper 0.1.0 refuses unknown fields and
+// long lists as broken, but it skips entries it does not know and then answers "version".
+func ClearedEntries(lessons []string) []string {
 	var out []string
-	for _, l := range order {
-		if setA[l] && setB[l] {
+	last := ""
+	for _, l := range lessons {
+		chapter, _, _ := strings.Cut(l, ".")
+		if chapter == last {
+			out[len(out)-1] += "," + l
+		} else {
 			out = append(out, l)
+			last = chapter
 		}
 	}
-	return out
+	return append(out, deckEntryPrefix+Build+":"+deck.Fingerprint())
+}
+
+// parseCleared reads such a list. Lessons that are not in the deck are dropped.
+func parseCleared(entries []string) (lessons []string, build, fingerprint string, err error) {
+	if len(entries) > maxClearedEntries {
+		return nil, "", "", errors.New("too many lessons")
+	}
+	seen := make(map[string]bool)
+	for _, entry := range entries {
+		if len(entry) > maxClearedEntryLen {
+			return nil, "", "", errors.New("lesson entry too long")
+		}
+		if rest, ok := strings.CutPrefix(entry, deckEntryPrefix); ok {
+			b, f, _ := strings.Cut(rest, ":")
+			if _, ok := parseBuild(b); ok && validFingerprint(f) {
+				build, fingerprint = b, f
+			}
+			continue
+		}
+		for _, l := range strings.Split(entry, ",") {
+			if deck.HasLesson(l) && !seen[l] {
+				seen[l] = true
+				lessons = append(lessons, l)
+			}
+		}
+	}
+	return lessons, build, fingerprint, nil
+}
+
+func validFingerprint(s string) bool {
+	if len(s) != deck.FingerprintLen {
+		return false
+	}
+	return strings.Trim(s, "0123456789abcdef") == ""
+}
+
+// parseBuild reads a helper version such as "0.2.0".
+func parseBuild(s string) ([3]int, bool) {
+	var out [3]int
+	parts := strings.Split(s, ".")
+	if len(parts) != len(out) {
+		return out, false
+	}
+	for i, p := range parts {
+		if len(p) == 0 || len(p) > 4 || strings.Trim(p, "0123456789") != "" {
+			return out, false
+		}
+		out[i], _ = strconv.Atoi(p)
+	}
+	return out, true
+}
+
+// Refusal returns the error code for a player this server cannot play with, or "".
+func (m ClientMessage) Refusal() string {
+	switch {
+	case m.V <= 1 || m.V > Version:
+		// A game from before version 2 knows only this code. It then asks the player to update.
+		return CodeVersion
+	case m.V < Version:
+		return CodeOutdated
+	case m.Deck == deck.Fingerprint():
+		return ""
+	}
+	// A change of the deck always comes with a new helper version.
+	theirs, ok := parseBuild(m.Build)
+	ours, _ := parseBuild(Build)
+	if !ok {
+		return CodeDeck
+	}
+	switch slices.Compare(theirs[:], ours[:]) {
+	case -1:
+		return CodeOutdated
+	case 1:
+		return CodeVersion
+	}
+	return CodeDeck
 }
 
 func checkJSONDepth(data []byte, maxDepth int) error {
@@ -300,14 +381,9 @@ func ParseClientMessage(data []byte) (ClientMessage, error) {
 		if !ValidNickname(raw.Name) {
 			return ClientMessage{}, errors.New("invalid nickname")
 		}
-		if len(raw.Cleared) > 16 {
-			return ClientMessage{}, errors.New("too many lessons")
-		}
-		cleared := make([]string, 0, len(raw.Cleared))
-		for _, l := range raw.Cleared {
-			if knownLessons[l] {
-				cleared = append(cleared, l)
-			}
+		cleared, build, fingerprint, err := parseCleared(raw.Cleared)
+		if err != nil {
+			return ClientMessage{}, err
 		}
 		if len(raw.Resume) > 64 {
 			return ClientMessage{}, errors.New("invalid resume token")
@@ -323,6 +399,8 @@ func ParseClientMessage(data []byte) (ClientMessage, error) {
 			V:       v,
 			Name:    raw.Name,
 			Cleared: cleared,
+			Deck:    fingerprint,
+			Build:   build,
 			Resume:  raw.Resume,
 		}, nil
 

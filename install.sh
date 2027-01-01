@@ -11,7 +11,7 @@ NEOQUEST_REPO="${NEOQUEST_REPO:-Sheng-wei-Tsai/neoquest.nvim}"
 NEOQUEST_REF="${NEOQUEST_REF:-stable}"
 NVIM_VERSION="v0.12.7"
 # Duel helper release. "none" installs single-player only.
-LINK_VERSION="${NEOQUEST_LINK_VERSION:-0.1.0}"
+LINK_VERSION="${NEOQUEST_LINK_VERSION:-0.2.0}"
 
 DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
 INSTALL_DIR="$DATA_HOME/neoquest"
@@ -179,19 +179,19 @@ detect_link_asset() {
   case "$(uname -s):$(uname -m)" in
     Darwin:arm64|Darwin:aarch64)
       LINK_ASSET="neoquest-link-darwin-arm64"
-      LINK_SHA256="73489d15e0ffcf5edadb343d5f379747f84cb679e493cbad48c37ad7e348403c"
+      LINK_SHA256="01ab02d44613f475a237cce40ef0987fae54e4fc520b710d6214af73b6d9900e"
       ;;
     Darwin:x86_64)
       LINK_ASSET="neoquest-link-darwin-amd64"
-      LINK_SHA256="e7fddb806a8392398bf55d75b4a999285cd51a0a49e9b504392aba654505c03c"
+      LINK_SHA256="1eb128c65c99ce8777f87fdaa23b76b27bf6ac3c8312fd5778125b529eccf0f3"
       ;;
     Linux:arm64|Linux:aarch64)
       LINK_ASSET="neoquest-link-linux-arm64"
-      LINK_SHA256="3235cb2b0be9db635f70084df9259e19f83592d41c9cee9e97c0ff147cf2ca64"
+      LINK_SHA256="867e690c053e74996604dd7e632e392f6f68a2022a6526d0d5f3aac5742cb186"
       ;;
     Linux:x86_64|Linux:amd64)
       LINK_ASSET="neoquest-link-linux-amd64"
-      LINK_SHA256="6b43e383624d5212459bded2035f3d77e431be9bf862c1832fb9e6ff54c66b1a"
+      LINK_SHA256="5b454ac15df85b7cd9b71ee9da2076efe5cee850618c2978755ac091d452cb2e"
       ;;
     *) return 1 ;;
   esac
@@ -284,14 +284,20 @@ if [ -f "$TOP_DIR/link/internal/deck/deck.json" ]; then
 fi
 
 # 3b. Duel helper (neoquest-link), pinned by version and SHA-256.
+#     The pins come from the install.sh of the downloaded game: this script is often newer than that
+#     game, and the two only work as a pair.
 #     A failure here must NEVER break the single-player install.
-if [ "$LINK_VERSION" = "none" ]; then
+if [ -z "${NEOQUEST_LINK_VERSION:-}" ]; then
+  # shellcheck disable=SC2016 # the pattern matches the text of that line, not its value
+  LINK_VERSION=$(sed -n 's/^LINK_VERSION="${NEOQUEST_LINK_VERSION:-\([0-9.]*\)}"$/\1/p' "$TOP_DIR/install.sh" 2>/dev/null || true)
+fi
+if [ "${LINK_VERSION:-none}" = "none" ]; then
   printf 'Note: Duel helper is not included (single-player ready).\n'
 elif ! detect_link_asset; then
   printf 'Note: no Duel helper for this platform (single-player ready).\n'
 else
   LINK_URL="${NEOQUEST_LINK_URL:-https://github.com/$NEOQUEST_REPO/releases/download/link-v$LINK_VERSION/$LINK_ASSET}"
-  LINK_SHA256="${NEOQUEST_LINK_SHA256:-$LINK_SHA256}"
+  LINK_SHA256="${NEOQUEST_LINK_SHA256:-$(sed -n "/LINK_ASSET=\"$LINK_ASSET\"/{n;s/.*LINK_SHA256=\"\([0-9a-f]*\)\".*/\1/p;}" "$TOP_DIR/install.sh" 2>/dev/null || true)}"
   LINK_TMP="$TMP_ROOT/neoquest-link"
   printf 'Downloading Duel helper %s...\n' "$LINK_VERSION"
   # Subshell: download_file may call die, which must not stop the install.

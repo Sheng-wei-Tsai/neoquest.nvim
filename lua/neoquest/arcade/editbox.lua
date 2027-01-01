@@ -11,6 +11,11 @@ local session = require('neoquest.arcade.session')
 local EDIT_NS = api.nvim_create_namespace('neoquest_editbox_marks')
 local box_seq = 0
 
+-- Lines of text on the screen at most, and what <C-d> and <C-u> move. The same on every screen, in
+-- Arcade and in Duel, so these keys end on the same line everywhere.
+M.MAX_LINES = 8
+M.SCROLL_LINES = M.MAX_LINES / 2
+
 function M.mode_display()
   local m = api.nvim_get_mode().mode
   local c = m:sub(1, 1)

@@ -17,13 +17,14 @@ local store = require('neoquest.arcade.store')
 
 local BG_NS = api.nvim_create_namespace('neoquest_duel_bg')
 local MAX_HP = 150 -- keep in step with MaxHP in link/internal/duel/rules.go
+local PROTOCOL = 2 -- keep in step with Version in link/internal/proto/proto.go
 local ROOM_ALPHA = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 
 local active = nil
 local cached_deck = nil
+local cached_fingerprint = nil
 
 local ERROR_MESSAGES = {
-  version = 'Protocol version mismatch. Please update NeoQuest to play Duel.',
   rejected = 'The host declined your join request.',
   not_found = 'Room not found or expired.',
   room_full = 'That room is already full.',
@@ -43,6 +44,19 @@ local ERROR_MESSAGES = {
   srv_failed = 'Could not start the local Duel server.',
 }
 
+-- Two different versions cannot play together. Each says what is wrong, and who has to do what.
+-- The codes come from the server, except helper: see Refusal in link/internal/proto/proto.go.
+local UPDATE_MESSAGES = {
+  version = { 'Protocol version mismatch: the host has an older NeoQuest than you.',
+    'Ask the host to update: run the installer again, then send a new invite.' },
+  outdated = { 'Protocol version mismatch: your NeoQuest is older than the host\'s.',
+    'Please update yours: run the installer again, then join again.' },
+  deck = { 'You and the host have different exercises.',
+    'Please update NeoQuest on both computers: run the installer again.' },
+  helper = { 'Your Duel helper (neoquest-link) does not fit this NeoQuest.',
+    'Please update it: run the installer again (or: make link).' },
+}
+
 local function plugin_root()
   if vim.env.NEOQUEST_ROOT and vim.env.NEOQUEST_ROOT ~= '' then
     return vim.env.NEOQUEST_ROOT
@@ -54,8 +68,29 @@ local function plugin_root()
   return fn.getcwd()
 end
 
+-- Stands for everything the player sees in an exercise. scripts/gen-deck.lua writes it into the deck.
+function M.text_checksum(rep)
+  local goal = rep.goal.cursor and { table.concat(rep.goal.cursor, ',') } or rep.goal.lines
+  local parts = { rep.solution, rep.coach, rep.task or '', rep.skill, tostring(rep.par), table.concat(rep.cursor, ','),
+    rep.goal.cursor and 'cursor' or 'lines', #rep.lines .. ' lines' }
+  vim.list_extend(parts, rep.lines)
+  vim.list_extend(parts, goal)
+  return fn.sha256(table.concat(parts, '\n')):sub(1, 8)
+end
+
+-- A deck entry without text stands for a fixed exercise: '2.1-07' is the seventh one of lesson 2.1.
+local function with_text(entry)
+  if entry.lines then return entry end
+  local lesson = chapters.lesson_by_id[entry.lesson]
+  local rep = lesson and lesson.reps and lesson.reps[tonumber(entry.id:match('%-(%d+)$'))]
+  if not rep or M.text_checksum(rep) ~= entry.text then return nil end
+  return vim.tbl_extend('keep', entry, rep)
+end
+
+-- Returns the exercises by id, or nil and an error code. The third value is the fingerprint of the deck,
+-- the same as Fingerprint() in link/internal/deck/deck.go.
 function M.load_deck(override_path)
-  if not override_path and cached_deck then return cached_deck, nil end
+  if not override_path and cached_deck then return cached_deck, nil, cached_fingerprint end
   local path = override_path or (plugin_root() .. '/link/internal/deck/deck.json')
   local f = io.open(path, 'rb')
   if not f then
@@ -75,17 +110,19 @@ function M.load_deck(override_path)
   for i = 1, #arr do
     local r = arr[i]
     if type(r) == 'table' and type(r.id) == 'string' and r.id ~= '' then
-      map[r.id] = r
+      map[r.id] = with_text(r)
+      if not map[r.id] then return nil, 'deck_corrupt' end
       count = count + 1
     end
   end
   if count == 0 then
     return nil, 'deck_corrupt'
   end
+  local fingerprint = fn.sha256(raw):sub(1, 16)
   if not override_path then
-    cached_deck = map
+    cached_deck, cached_fingerprint = map, fingerprint
   end
-  return map, nil
+  return map, nil, fingerprint
 end
 
 local function sanitize_text(s, max_len)
@@ -226,8 +263,7 @@ local function starter_lessons()
   return out
 end
 
--- Starters plus cleared lessons. Only lessons in the deck count: the helper refuses a
--- player who sends more than 16, and no match could use the others.
+-- Starters plus cleared lessons, as far as they are in the deck.
 local function duel_lessons(st, deck_map)
   local in_deck = {}
   for _, r in pairs(deck_map) do
@@ -241,6 +277,55 @@ local function duel_lessons(st, deck_map)
     end
   end
   return out
+end
+
+-- The list for a hello: one entry for each chapter, such as '2.1,2.2,2.6', and one for the deck. A host
+-- with helper 0.1.0 can only answer "other version" to this form, see ClearedEntries in
+-- link/internal/proto/proto.go.
+local function hello_entries(lessons, build, fingerprint)
+  local out, last = {}, nil
+  for _, id in ipairs(lessons) do
+    local chapter = id:match('^[^.]*')
+    if chapter == last then
+      out[#out] = out[#out] .. ',' .. id
+    else
+      out[#out + 1], last = id, chapter
+    end
+  end
+  out[#out + 1] = string.format('deck:%s:%s', build, fingerprint)
+  return out
+end
+
+-- 'Ch. 1-3, 4.1-4.5, 4.7': whole chapters, and the lessons of the others. At most width columns.
+local function short_lessons(ids, width)
+  local has, parts, full, total, known = {}, {}, nil, 0, 0
+  for _, id in ipairs(ids) do has[id] = true end
+  for _, chapter in ipairs(chapters.list) do
+    local ranges, first, last, count = {}, nil, nil, 0
+    for i = 1, #chapter.lessons + 1 do
+      local ls = chapter.lessons[i]
+      if ls and has[ls.id] then
+        first, last, count = first or ls.id, ls.id, count + 1
+      elseif first then
+        ranges[#ranges + 1] = first == last and first or first .. '-' .. last
+        first = nil
+      end
+    end
+    total, known = total + #chapter.lessons, known + count
+    if count == #chapter.lessons then
+      if full then
+        parts[#parts] = string.format('Ch. %d-%d', full, chapter.id)
+      else
+        full = chapter.id
+        parts[#parts + 1] = 'Ch. ' .. full
+      end
+    else
+      full = nil
+      vim.list_extend(parts, ranges)
+    end
+  end
+  local text = table.concat(parts, ', ')
+  return #text <= width and text or string.format('%d of %d', known, total)
 end
 
 local function deck_has_lockable(lessons, deck_map)
@@ -489,6 +574,7 @@ local function close_match_box(s)
   end
   s.spell_armed = false
   s.confirm_forfeit = false
+  session.stop_recording()
   leave_insert_and_cmd()
 end
 
@@ -701,6 +787,13 @@ local function ensure_match_box(s)
       -- Tab then 1/2/3 casts in Normal mode only (does nothing in Insert mode, never counted as keys)
       vim.keymap.set('n', '<Tab>', function()
         if s.too_small or s.screen ~= 'match' then return end
+        -- A macro would cast the spell again each time it runs.
+        if fn.reg_executing() ~= '' then return end
+        if fn.reg_recording() ~= '' then
+          s.flash_msg = 'End the recording with q before you cast a spell.'
+          render(s)
+          return
+        end
         local energy = (s.you and s.you.energy) or 0
         if energy < 100 then
           s.spell_armed = false
@@ -738,7 +831,9 @@ show_error = function(s, code, return_lobby)
   s.is_practice = false
   s.lan_invite = nil
   s.screen = 'error'
-  s.error_msg = ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
+  local update = UPDATE_MESSAGES[code] or {}
+  s.error_msg = update[1] or ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
+  s.error_advice = update[2]
   s.error_can_lobby = (return_lobby ~= false)
   focus_ui_buf(s, function(ub, opts)
     vim.keymap.set('n', 'q', function() cleanup(s) end, opts)
@@ -1109,9 +1204,16 @@ local function handle_server_msg(s, msg)
   if s.closing or type(msg) ~= 'table' or type(msg.t) ~= 'string' then return end
   local t = msg.t
 
-  if t == 'welcome' then
-    if tonumber(msg.v) ~= 1 then
-      show_error(s, 'version', false)
+  if t == 'helper' then
+    -- Our own helper, before it says anything else. One that is too old does not introduce itself.
+    s.helper_build = type(msg.build) == 'string' and msg.build:match('^%d+%.%d+%.%d+$')
+    if not s.helper_build or msg.v ~= PROTOCOL or msg.deck ~= s.deck_fingerprint then
+      show_error(s, 'helper', false)
+    end
+  elseif t == 'welcome' then
+    local v = tonumber(msg.v) or 0
+    if v ~= PROTOCOL then
+      show_error(s, v > PROTOCOL and 'outdated' or 'version', false)
       return
     end
     if s.pending_action and s.helper then
@@ -1297,7 +1399,9 @@ local function handle_server_msg(s, msg)
     local code = sanitize_text(msg.code, 32)
     if code == 'rejected' or code == 'not_found' or code == 'room_full' then
       show_error(s, code, true)
-    elseif code == 'version' or code == 'protocol_violation' or code == 'invalid_token' then
+    elseif code == 'version' and not s.helper_build then
+      show_error(s, 'helper', false)
+    elseif code == 'version' or code == 'outdated' or code == 'deck' or code == 'protocol_violation' or code == 'invalid_token' then
       show_error(s, code, false)
     else
       s.flash_msg = ERROR_MESSAGES[code] or ERROR_MESSAGES.offline
@@ -1317,6 +1421,7 @@ start_connection = function(s)
   s.screen = 'connecting'
   s.link_status = 'connecting'
   s.was_reconnecting = false
+  s.helper_build = nil
   render(s)
 
   local h, err = link.start(s.target, {
@@ -1342,9 +1447,9 @@ start_connection = function(s)
           if s.helper then
             s.helper.send({
               t = 'hello',
-              v = 1,
+              v = PROTOCOL,
               name = s.nick,
-              cleared = s.cleared,
+              cleared = hello_entries(s.cleared, s.helper_build or '0.0.0', s.deck_fingerprint),
             })
           end
         end
@@ -1420,7 +1525,7 @@ render = function(s)
     local drec = s.duel_record or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 }
     set_row(3, string.format('  Player   : %s', s.nick), 'NeoQuestArcadeTitle')
     set_row(4, string.format('  Record   : %dW - %dL - %dD   (Best Combo x%d)', drec.wins or 0, drec.losses or 0, drec.draws or 0, drec.best_combo or 0), 'NeoQuestArcadeAccent')
-    set_row(5, string.format('  Lessons  : %s', table.concat(s.cleared or starter_lessons(), ', ')), 'NeoQuestArcadeDim')
+    set_row(5, string.format('  Lessons  : %s', short_lessons(s.cleared or starter_lessons(), inner - 13)), 'NeoQuestArcadeDim')
     set_rule(7, ml, mr)
     set_row(9, '  [b] Practice vs Bot        (skill 1-5, no XP / no record)', 'NeoQuestArcadeGood')
     set_row(10, '  [w] Host on this Wi-Fi     (LAN TLS 1.3 room + friend invite)', 'NeoQuestArcadeKey')
@@ -1455,7 +1560,8 @@ render = function(s)
   elseif s.screen == 'room' then
     set_rule(1, tl, tr, 'NEOQUEST DUEL :: ROOM')
     set_row(3, '  ROOM CODE :  ' .. space_code(s.code or ''), 'NeoQuestArcadeCrit')
-    set_row(4, string.format('  Mode      :  %s   Lessons: %s', string.upper(s.mode or 'normal'), table.concat(s.lessons or {}, ', ')), 'NeoQuestArcadeTitle')
+    set_row(4, string.format('  Mode      :  %s', string.upper(s.mode or 'normal')), 'NeoQuestArcadeTitle')
+    set_row(5, string.format('  Lessons   :  %s', short_lessons(s.lessons or {}, inner - 15)), 'NeoQuestArcadeTitle')
     set_row(6, string.format('  Host      :  %s', s.players[1] ~= '' and s.players[1] or '(waiting)'), 'NeoQuestArcadeGood')
     set_row(7, string.format('  Challenger:  %s', s.players[2] ~= '' and s.players[2] or '(waiting for friend...)'), 'NeoQuestArcadeAccent')
     if s.lan_invite then
@@ -1570,6 +1676,10 @@ render = function(s)
     set_rule(rows - 3, ml, mr)
     -- Coach / flash line (hidden under FOG or Hardcore)
     local spells = available_spells(s)
+    local mlabel, mode_kind = editbox.mode_display()
+    local is_fog = s.cur_rep ~= nil and s.cur_rep.curse == 'FOG'
+    -- Without the coach, the task is the only thing that says what to look for.
+    local task = local_rep and local_rep.task and 'Goal: ' .. local_rep.task .. '.'
     local coach_line = ''
     local coach_hl = 'NeoQuestArcadeGood'
     if s.flash_msg then
@@ -1582,23 +1692,27 @@ render = function(s)
       end
       coach_line = '  CAST: ' .. table.concat(parts, ' ') .. ' [Esc]'
       coach_hl = 'NeoQuestArcadePhaseBanner'
-    elseif s.mode == 'normal' and local_rep and (not s.cur_rep or s.cur_rep.curse ~= 'FOG') then
-      coach_line = '  Coach: ' .. (local_rep.coach or '')
-    elseif s.cur_rep and s.cur_rep.curse == 'FOG' then
+    elseif s.mode == 'normal' and local_rep and not is_fog then
+      coach_line = '  Coach: ' .. (s.box and editbox.recovery_hint(local_rep, s.box.buf, s.box.win, mode_kind, true, s.rep_keys)
+        or local_rep.coach or '')
+    elseif task then
+      coach_line = (is_fog and '  FOG! ' or '  ') .. task
+      coach_hl = 'NeoQuestArcadeTitle'
+    elseif is_fog then
       coach_line = '  FOG active: hints hidden!'
       coach_hl = 'NeoQuestArcadeDim'
     end
     set_row(rows - 2, coach_line, coach_hl)
     if s.box and not s.too_small then
-      local title = ' Duel Arena ' .. (s.cur_rep and s.cur_rep.curse == 'FOG' and ''
-        or editbox.offscreen_hint(local_rep, s.box.buf, s.box.win))
+      -- FOG hides the line number, but not the direction: nobody can aim at what they cannot see.
+      local hint_rep = is_fog and local_rep and { goal = local_rep.goal, task = task or '' } or local_rep
+      local title = ' Duel Arena ' .. editbox.offscreen_hint(hint_rep, s.box.buf, s.box.win)
       if s.title_shown ~= title then
         s.title_shown = title
         s.box.set_win_config({ title = title, title_pos = 'center' })
       end
     end
 
-    local mlabel = editbox.mode_display()
     local short_spells = {}
     for _, sp in ipairs(spells) do
       short_spells[#short_spells + 1] = sp.key .. ' ' .. sp.kind
@@ -1659,10 +1773,12 @@ render = function(s)
     set_rule(1, tl, tr, 'NEOQUEST DUEL')
     local mid = math.max(3, math.floor(rows / 2) - 1)
     set_row(mid, '  ' .. (s.error_msg or 'Connection error.'), 'NeoQuestArcadeErr')
+    if s.error_advice then set_row(mid + 1, '  ' .. s.error_advice, 'NeoQuestArcadeWarn') end
+    local keys_row = mid + (s.error_advice and 3 or 2)
     if s.error_can_lobby then
-      set_row(mid + 2, '  [Enter / l] Back to Lobby    [q] Return Home', 'NeoQuestArcadeKey')
+      set_row(keys_row, '  [Enter / l] Back to Lobby    [q] Return Home', 'NeoQuestArcadeKey')
     else
-      set_row(mid + 2, '  [Enter / q] Return Home', 'NeoQuestArcadeKey')
+      set_row(keys_row, '  [Enter / q] Return Home', 'NeoQuestArcadeKey')
     end
     set_rule(rows, bl, br)
   end
@@ -1715,14 +1831,13 @@ layout = function(s)
       sync_box_pause(s)
       local local_rep = s.cur_rep and s.deck[s.cur_rep.id] or nil
       local avail_h = math.max(4, rows - 12)
-      local want_h = local_rep and math.min(avail_h, math.max(4, #local_rep.lines)) or 6
+      local max_h = math.min(avail_h, editbox.MAX_LINES)
+      local want_h = local_rep and math.min(max_h, math.max(4, #local_rep.lines)) or 6
       s.wanted_rows = {}
       if local_rep and local_rep.goal and local_rep.goal.lines then
         local room = rows - 11 -- for the buffer, its lower border and the goal
         s.wanted_rows = editbox.wanted_rows(local_rep, room - 5)
-        want_h = math.min(math.max(want_h, math.min(avail_h, #local_rep.goal.lines)), room - 1 - #s.wanted_rows)
-        -- Chapter 1 marks the line in the buffer, so its number is not needed here.
-        if #s.wanted_rows == 1 then s.wanted_rows[1] = s.wanted_rows[1]:gsub('^  WANTED %(.-%):', '  WANTED:') end
+        want_h = math.min(math.max(want_h, math.min(max_h, #local_rep.goal.lines)), room - 1 - #s.wanted_rows)
       end
       local edit_w = math.min(cols - 6, 72)
       local edit_col = math.max(2, math.floor((cols - edit_w) / 2))
@@ -1737,6 +1852,8 @@ layout = function(s)
         title = ' Duel Arena ',
         title_pos = 'center',
       })
+      -- Neovim goes back to half the window whenever the height changes.
+      vim.wo[s.box.win].scroll = editbox.SCROLL_LINES
       s.title_shown = nil
     end
   end
@@ -1793,11 +1910,12 @@ function M.open(opts)
     on_exit = function() require('neoquest.arcade.home').open({ instant = true }) end
   end
 
-  local loaded_deck, deck_err = M.load_deck(opts.deck_path)
+  local loaded_deck, deck_err, deck_fingerprint = M.load_deck(opts.deck_path)
 
   local s = {
     deck = loaded_deck or {},
     deck_err = deck_err,
+    deck_fingerprint = deck_fingerprint or '',
     nick = nick,
     cleared = duel_lessons(st, loaded_deck or {}),
     duel_record = st.duel or { played = 0, wins = 0, losses = 0, draws = 0, best_combo = 0 },

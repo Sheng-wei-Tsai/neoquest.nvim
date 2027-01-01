@@ -28,7 +28,9 @@ if not ok_json or type(deck) ~= 'table' then
   fail('deck.json is not valid JSON array: ' .. tostring(deck))
 end
 
-local LESSONS = { '1.1', '1.2', '1.3', '1.4', '1.5' }
+package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
+local chapters = require('neoquest.arcade.chapters')
+local text_checksum = require('neoquest.arcade.duel').text_checksum
 local TAUGHT_MOVE_KEYS = {
   ['1.1'] = { 'j', 'k' },
   ['1.2'] = { 'h', 'j', 'k', 'l' },
@@ -245,12 +247,28 @@ local function bfs_without_key(rep, locked_key)
   return nil, nil
 end
 
+-- A fixed exercise is in the deck without its text, which the game takes from the chapter file.
+-- tests/arcade/duel_lessons.lua plays it, and scripts/check-chapter.lua checks the chapter.
+local function verify_fixed(entry, index)
+  local rep = (chapters.lesson_by_id[entry.lesson].reps or {})[index]
+  if not rep or entry.id ~= string.format('%s-%02d', entry.lesson, index) then
+    fail('rep ' .. entry.id .. ' is not exercise ' .. index .. ' of its lesson')
+  end
+  local want = { id = entry.id, lesson = entry.lesson, tier = expected_tier(rep.par), skill = rep.skill, par = rep.par, text = text_checksum(rep) }
+  if not vim.deep_equal(entry, want) then
+    fail('rep ' .. entry.id .. ' is not the one in the chapter: ' .. vim.inspect(entry) .. ' want ' .. vim.inspect(want))
+  end
+  return rep
+end
+
 local by_lesson = {}
+local order = {}
 local seen_ids = {}
 local seen_content = {}
 local lock_count = 0
 
-for _, rep in ipairs(deck) do
+for _, entry in ipairs(deck) do
+  local rep = entry
   if type(rep.id) ~= 'string' or rep.id == '' then
     fail('rep missing id')
   end
@@ -258,17 +276,23 @@ for _, rep in ipairs(deck) do
     fail('duplicate rep id: ' .. rep.id)
   end
   seen_ids[rep.id] = true
+  local lid = rep.lesson
+  if order[#order] ~= lid then order[#order + 1] = lid end
+  by_lesson[lid] = (by_lesson[lid] or 0) + 1
+  if rep.lines == nil then rep = verify_fixed(entry, by_lesson[lid]) end
 
-  local sig = rep.lesson .. '|' .. table.concat(rep.lines, '\n') .. '|' ..
+  local sig = lid .. '|' .. table.concat(rep.lines, '\n') .. '|' ..
     rep.cursor[1] .. ',' .. rep.cursor[2] .. '|' ..
     (rep.goal.cursor and (rep.goal.cursor[1] .. ',' .. rep.goal.cursor[2]) or table.concat(rep.goal.lines, '\n'))
   if seen_content[sig] then
-    fail('duplicate rep content: ' .. rep.id .. ' duplicates ' .. seen_content[sig])
+    fail('duplicate rep content: ' .. entry.id .. ' duplicates ' .. seen_content[sig])
   end
-  seen_content[sig] = rep.id
+  seen_content[sig] = entry.id
+  if rep ~= entry then goto continue end
 
-  by_lesson[rep.lesson] = (by_lesson[rep.lesson] or 0) + 1
-
+  if (rep.starter == true) ~= (chapters.lesson_by_id[lid].duel_starter == true) then
+    fail('rep ' .. rep.id .. ': starter does not match duel_starter in the chapter')
+  end
   verify_solution(rep)
   verify_coach(rep, 'deck ' .. rep.id)
 
@@ -298,12 +322,20 @@ for _, rep in ipairs(deck) do
         rep.id, locked_key, bfs_path, pos[1], pos[2], rep.goal.cursor[1], rep.goal.cursor[2]))
     end
   end
+  ::continue::
 end
 
-for _, lid in ipairs(LESSONS) do
-  local c = by_lesson[lid] or 0
-  if c < 40 then
-    fail(string.format('lesson %s has %d distinct reps, need at least 40', lid, c))
+-- Every lesson of every chapter, in teaching order
+local LESSONS = vim.tbl_map(function(ls) return ls.id end, chapters.lessons)
+if not vim.deep_equal(order, LESSONS) then
+  fail('lessons in the deck: ' .. table.concat(order, ' ') .. ', in the chapters: ' .. table.concat(LESSONS, ' '))
+end
+for _, ls in ipairs(chapters.lessons) do
+  local c = by_lesson[ls.id]
+  if ls.reps and c ~= #ls.reps then
+    fail(string.format('lesson %s has %d exercises, %d of them in the deck', ls.id, #ls.reps, c))
+  elseif not ls.reps and c < 40 then
+    fail(string.format('lesson %s has %d distinct reps, need at least 40', ls.id, c))
   end
 end
 
@@ -312,7 +344,6 @@ if lock_count == 0 then
 end
 
 -- Also verify generated coach texts across all lessons, boss phases, and skill drills
-package.path = root .. '/lua/?.lua;' .. root .. '/lua/?/init.lua;' .. package.path
 local drills = require('neoquest.arcade.drills')
 local all_sources = {
   '1.1', '1.2', '1.3', '1.4', '1.5',

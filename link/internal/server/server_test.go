@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,11 @@ func dialWS(t *testing.T, url string, opts *websocket.DialOptions) *testClient {
 		t.Fatalf("dial %s: %v", url, err)
 	}
 	return &testClient{t: t, conn: c}
+}
+
+func helloLine(name string) []byte {
+	b, _ := json.Marshal(map[string]any{"t": "hello", "v": proto.Version, "name": name, "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
+	return b
 }
 
 func (c *testClient) close() {
@@ -134,10 +140,10 @@ func TestFullMatchRematchAndLogPrivacy(t *testing.T) {
 
 	p0 := dialWS(t, wsURL, nil)
 	defer p0.close()
-	p0.send(map[string]any{"t": "hello", "v": 1, "name": "AliceSecret", "cleared": []string{"1.1", "1.2", "1.4"}})
+	p0.send(map[string]any{"t": "hello", "v": proto.Version, "name": "AliceSecret", "cleared": proto.ClearedEntries([]string{"1.1", "1.2", "1.4"})})
 	w0 := p0.recv()
-	if w0.Type != "welcome" || w0.V != 1 {
-		t.Fatalf("expected welcome v1, got %+v", w0)
+	if w0.Type != "welcome" || w0.V != proto.Version {
+		t.Fatalf("expected welcome, got %+v", w0)
 	}
 	p0.send(map[string]any{"t": "create", "mode": "normal"})
 	r0 := p0.recvUntil("room")
@@ -157,7 +163,7 @@ func TestFullMatchRematchAndLogPrivacy(t *testing.T) {
 	// Joiner joins with lowercase code (case-insensitive)
 	p1 := dialWS(t, wsURL, nil)
 	defer p1.close()
-	p1.send(map[string]any{"t": "hello", "v": 1, "name": "BobSecret", "cleared": []string{"1.1", "1.2", "1.4"}})
+	p1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "BobSecret", "cleared": proto.ClearedEntries([]string{"1.1", "1.2", "1.4"})})
 	_ = p1.recvUntil("welcome")
 	p1.send(map[string]any{"t": "join", "code": strings.ToLower(code)})
 
@@ -234,10 +240,87 @@ func TestOriginRejectedAndVersionMismatch(t *testing.T) {
 	// Version mismatch
 	c := dialWS(t, wsURL, nil)
 	defer c.close()
-	c.send(map[string]any{"t": "hello", "v": 99, "name": "Ann", "cleared": []string{"1.1", "1.2"}})
+	c.send(map[string]any{"t": "hello", "v": 99, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	msg := c.recv()
 	if msg.Type != "error" || msg.Code != "version" {
 		t.Fatalf("expected version error, got %+v", msg)
+	}
+}
+
+// Who cannot play together is told which side has to update, before anything else happens.
+func TestHelloWithAnotherVersionOrDeck(t *testing.T) {
+	_, wsURL, _ := startTestServer(t, server.Config{})
+	other := strings.Repeat("0", deck.FingerprintLen)
+	for _, tc := range []struct {
+		name    string
+		v       int
+		cleared []string
+		want    string
+	}{
+		{"player on version 1", 1, []string{"1.1", "1.2"}, proto.CodeVersion},
+		{"player on a later version", proto.Version + 1, proto.ClearedEntries(nil), proto.CodeVersion},
+		{"older deck", proto.Version, []string{"1.1", "deck:0.1.9:" + other}, proto.CodeOutdated},
+		{"newer deck", proto.Version, []string{"1.1", "deck:0.10.0:" + other}, proto.CodeVersion},
+		{"another deck of the same version", proto.Version, []string{"1.1", "deck:" + proto.Build + ":" + other}, proto.CodeDeck},
+		{"no deck", proto.Version, []string{"1.1"}, proto.CodeDeck},
+		{"same deck from a later helper", proto.Version, []string{"1.1", "deck:0.10.0:" + deck.Fingerprint()}, ""},
+	} {
+		c := dialWS(t, wsURL, nil)
+		c.send(map[string]any{"t": "hello", "v": tc.v, "name": "Ann", "cleared": tc.cleared})
+		got := c.recv()
+		if (tc.want == "" && got.Type != "welcome") || (tc.want != "" && (got.Type != "error" || got.Code != tc.want)) {
+			t.Errorf("%s: want %q, got %+v", tc.name, tc.want, got)
+		}
+		c.close()
+	}
+}
+
+// A match uses the lessons both players have cleared, and nothing else.
+func TestMatchUsesOnlyCommonLessons(t *testing.T) {
+	_, wsURL, _ := startTestServer(t, server.Config{Countdown: 20 * time.Millisecond, TickInterval: 20 * time.Millisecond})
+	join := func(name string, lessons ...string) *testClient {
+		c := dialWS(t, wsURL, nil)
+		c.send(map[string]any{"t": "hello", "v": proto.Version, "name": name, "cleared": proto.ClearedEntries(lessons)})
+		_ = c.recvUntil("welcome")
+		return c
+	}
+	a := join("Ann", "1.1", "1.2", "1.4", "2.1", "7.1", "8.6")
+	defer a.close()
+	a.send(map[string]any{"t": "create", "mode": "normal"})
+	code := a.recvUntil("room").Code
+	b := join("Ben", "1.3", "2.1", "4.4", "8.6")
+	defer b.close()
+	b.send(map[string]any{"t": "join", "code": code})
+	_ = a.recvUntil("peer")
+	a.send(map[string]any{"t": "accept", "yes": true})
+	want := []string{"1.1", "1.2", "2.1", "8.6"}
+	if got := b.recvUntil("room").Lessons; !slices.Equal(got, want) {
+		t.Fatalf("lessons of the match: got %v, want %v", got, want)
+	}
+	a.send(map[string]any{"t": "ready"})
+	b.send(map[string]any{"t": "ready"})
+
+	// Solve 40 exercises and look at every one that is dealt.
+	seen := map[string]bool{}
+	for n := 0; n < 40; {
+		m := a.recv()
+		if m.Type == "match_end" {
+			break
+		}
+		if m.Type != "deal" {
+			continue
+		}
+		r, ok := deck.ByID(m.Rep)
+		if !ok || !slices.Contains(want, r.Lesson) {
+			t.Fatalf("dealt %s, which is not in a common lesson", m.Rep)
+		}
+		seen[r.Lesson] = true
+		n++
+		time.Sleep(time.Duration(m.Par+1) * 12 * time.Millisecond) // the server allows 10 ms per key
+		a.send(map[string]any{"t": "solve", "round": m.Round, "idx": m.Idx, "rep": m.Rep, "keys": m.Par})
+	}
+	if !seen["2.1"] || !seen["8.6"] {
+		t.Fatalf("lessons of later chapters never came up: %v", seen)
 	}
 }
 
@@ -246,7 +329,7 @@ func TestResumeTokenRotationAndOldSocketClosed(t *testing.T) {
 
 	p0 := dialWS(t, wsURL, nil)
 	defer p0.close()
-	p0.send(map[string]any{"t": "hello", "v": 1, "name": "Ann", "cleared": []string{"1.1", "1.2"}})
+	p0.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = p0.recvUntil("welcome")
 	p0.send(map[string]any{"t": "create", "mode": "normal"})
 	r0 := p0.recvUntil("room")
@@ -255,7 +338,7 @@ func TestResumeTokenRotationAndOldSocketClosed(t *testing.T) {
 	// Wrong token rejected
 	bad := dialWS(t, wsURL, nil)
 	defer bad.close()
-	bad.send(map[string]any{"t": "hello", "v": 1, "name": "Mallory", "cleared": []string{"1.1", "1.2"}, "resume": "wrongtoken123456789012"})
+	bad.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Mallory", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"}), "resume": "wrongtoken123456789012"})
 	em := bad.recvUntil("error")
 	if em.Code != "invalid_token" {
 		t.Fatalf("expected invalid_token, got %+v", em)
@@ -264,7 +347,7 @@ func TestResumeTokenRotationAndOldSocketClosed(t *testing.T) {
 	// Valid resume rotates token and closes old socket
 	p0New := dialWS(t, wsURL, nil)
 	defer p0New.close()
-	p0New.send(map[string]any{"t": "hello", "v": 1, "name": "Ann", "cleared": []string{"1.1", "1.2"}, "resume": tok0})
+	p0New.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"}), "resume": tok0})
 	rNew := p0New.recvUntil("room")
 	if rNew.Token == "" || rNew.Token == tok0 {
 		t.Fatalf("resume token was not rotated: old=%q new=%q", tok0, rNew.Token)
@@ -283,7 +366,7 @@ func TestResumeTokenRotationAndOldSocketClosed(t *testing.T) {
 	// Reusing old token must be refused
 	replay := dialWS(t, wsURL, nil)
 	defer replay.close()
-	replay.send(map[string]any{"t": "hello", "v": 1, "name": "Ann", "cleared": []string{"1.1", "1.2"}, "resume": tok0})
+	replay.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"}), "resume": tok0})
 	em2 := replay.recvUntil("error")
 	if em2.Code != "invalid_token" {
 		t.Fatalf("reused resume token should fail with invalid_token, got %+v", em2)
@@ -298,7 +381,7 @@ func TestLimitsAndRejectedJoinerFreesSeat(t *testing.T) {
 
 	host := dialWS(t, wsURL, nil)
 	defer host.close()
-	host.send(map[string]any{"t": "hello", "v": 1, "name": "Host", "cleared": []string{"1.1", "1.2"}})
+	host.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Host", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = host.recvUntil("welcome")
 	host.send(map[string]any{"t": "create", "mode": "normal"})
 	code := host.recvUntil("room").Code
@@ -306,7 +389,7 @@ func TestLimitsAndRejectedJoinerFreesSeat(t *testing.T) {
 	// MaxRooms=1 -> second create fails
 	other := dialWS(t, wsURL, nil)
 	defer other.close()
-	other.send(map[string]any{"t": "hello", "v": 1, "name": "Other", "cleared": []string{"1.1", "1.2"}})
+	other.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Other", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = other.recvUntil("welcome")
 	other.send(map[string]any{"t": "create", "mode": "normal"})
 	if e := other.recvUntil("error"); e.Code != "server_full" {
@@ -316,7 +399,7 @@ func TestLimitsAndRejectedJoinerFreesSeat(t *testing.T) {
 	// Joiner 1 rejected by host -> frees seat
 	j1 := dialWS(t, wsURL, nil)
 	defer j1.close()
-	j1.send(map[string]any{"t": "hello", "v": 1, "name": "Guest1", "cleared": []string{"1.1", "1.2"}})
+	j1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Guest1", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = j1.recvUntil("welcome")
 	j1.send(map[string]any{"t": "join", "code": code})
 	_ = host.recvUntil("peer")
@@ -328,7 +411,7 @@ func TestLimitsAndRejectedJoinerFreesSeat(t *testing.T) {
 	// Joiner 2 can now join the freed seat
 	j2 := dialWS(t, wsURL, nil)
 	defer j2.close()
-	j2.send(map[string]any{"t": "hello", "v": 1, "name": "Guest2", "cleared": []string{"1.1", "1.2"}})
+	j2.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Guest2", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = j2.recvUntil("welcome")
 	j2.send(map[string]any{"t": "join", "code": code})
 	req := host.recvUntil("peer")
@@ -440,7 +523,7 @@ func TestNoGoroutineLeakAfter200Rooms(t *testing.T) {
 
 	for i := 0; i < 200; i++ {
 		c := dialWS(t, wsURL, nil)
-		c.send(map[string]any{"t": "hello", "v": 1, "name": "LeakTest", "cleared": []string{"1.1", "1.2"}})
+		c.send(map[string]any{"t": "hello", "v": proto.Version, "name": "LeakTest", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 		_ = c.recvUntil("welcome")
 		c.send(map[string]any{"t": "create", "mode": "normal"})
 		_ = c.recvUntil("room")
@@ -493,7 +576,7 @@ func TestHostileMessagesExpiredRoomAndSeatIsolation(t *testing.T) {
 	}
 
 	// Waiting room expires after WaitingRoomTimeout
-	c.send(map[string]any{"t": "hello", "v": 1, "name": "Host", "cleared": []string{"1.1", "1.2"}})
+	c.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Host", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = c.recvUntil("welcome")
 	c.send(map[string]any{"t": "create", "mode": "normal"})
 	code := c.recvUntil("room").Code
@@ -503,7 +586,7 @@ func TestHostileMessagesExpiredRoomAndSeatIsolation(t *testing.T) {
 
 	c2 := dialWS(t, wsURL, nil)
 	defer c2.close()
-	c2.send(map[string]any{"t": "hello", "v": 1, "name": "Late", "cleared": []string{"1.1", "1.2"}})
+	c2.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Late", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = c2.recvUntil("welcome")
 	c2.send(map[string]any{"t": "join", "code": code})
 	if e := c2.recvUntil("error"); e.Code != "not_found" {
@@ -521,12 +604,12 @@ func TestStateBroadcastCappedAt10PerSecondPlusResult(t *testing.T) {
 	p1 := dialWS(t, wsURL, nil)
 	defer p1.close()
 
-	p0.send(map[string]any{"t": "hello", "v": 1, "name": "Fast0", "cleared": []string{"1.1", "1.2"}})
+	p0.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Fast0", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = p0.recvUntil("welcome")
 	p0.send(map[string]any{"t": "create", "mode": "normal"})
 	code := p0.recvUntil("room").Code
 
-	p1.send(map[string]any{"t": "hello", "v": 1, "name": "Fast1", "cleared": []string{"1.1", "1.2"}})
+	p1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Fast1", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = p1.recvUntil("welcome")
 	p1.send(map[string]any{"t": "join", "code": code})
 	_ = p0.recvUntil("peer")
@@ -579,7 +662,7 @@ func TestMessageRateLimitAndSlowClientAndPrivateBindAndCastReplay(t *testing.T) 
 		_, wsURL, _ := startTestServer(t, server.Config{MaxMsgsPerSec: 5})
 		c := dialWS(t, wsURL, nil)
 		defer c.close()
-		c.send(map[string]any{"t": "hello", "v": 1, "name": "Spam", "cleared": []string{"1.1", "1.2"}})
+		c.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Spam", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 		_ = c.recvUntil("welcome")
 		gotLimit := false
 		for i := 0; i < 10; i++ {
@@ -621,12 +704,12 @@ func TestMessageRateLimitAndSlowClientAndPrivateBindAndCastReplay(t *testing.T) 
 		p1 := dialWS(t, wsURL, nil)
 		defer p1.close()
 
-		p0.send(map[string]any{"t": "hello", "v": 1, "name": "Active", "cleared": []string{"1.1", "1.2"}})
+		p0.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Active", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 		_ = p0.recvUntil("welcome")
 		p0.send(map[string]any{"t": "create", "mode": "normal"})
 		code := p0.recvUntil("room").Code
 
-		p1.send(map[string]any{"t": "hello", "v": 1, "name": "Slow", "cleared": []string{"1.1", "1.2"}})
+		p1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Slow", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 		_ = p1.recvUntil("welcome")
 		p1.send(map[string]any{"t": "join", "code": code})
 		_ = p0.recvUntil("peer")
@@ -699,7 +782,7 @@ func TestMessageRateLimitAndSlowClientAndPrivateBindAndCastReplay(t *testing.T) 
 			t.Fatalf("pinned dial to private IP %s failed: %v", inv.HostPort, err)
 		}
 		defer c.CloseNow()
-		_ = c.Write(ctx, websocket.MessageText, []byte(`{"t":"hello","v":1,"name":"LanUser","cleared":["1.1","1.2"]}`))
+		_ = c.Write(ctx, websocket.MessageText, helloLine("LanUser"))
 		_, b, err := c.Read(ctx)
 		if err != nil || !strings.Contains(string(b), `"welcome"`) {
 			t.Fatalf("expected welcome on private IP --lan server, got %q err=%v", string(b), err)
@@ -717,12 +800,12 @@ func TestMessageRateLimitAndSlowClientAndPrivateBindAndCastReplay(t *testing.T) 
 		p1 := dialWS(t, wsURL, nil)
 		defer p1.close()
 
-		p0.send(map[string]any{"t": "hello", "v": 1, "name": "Caster", "cleared": []string{"1.1", "1.2", "1.4"}})
+		p0.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Caster", "cleared": proto.ClearedEntries([]string{"1.1", "1.2", "1.4"})})
 		_ = p0.recvUntil("welcome")
 		p0.send(map[string]any{"t": "create", "mode": "normal"})
 		code := p0.recvUntil("room").Code
 
-		p1.send(map[string]any{"t": "hello", "v": 1, "name": "Target", "cleared": []string{"1.1", "1.2", "1.4"}})
+		p1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Target", "cleared": proto.ClearedEntries([]string{"1.1", "1.2", "1.4"})})
 		_ = p1.recvUntil("welcome")
 		p1.send(map[string]any{"t": "join", "code": code})
 		_ = p0.recvUntil("peer")
@@ -788,7 +871,7 @@ func TestJoinHistoryReapedAndCapped(t *testing.T) {
 	dialWithIP := func(ip string) *testClient {
 		hdr := http.Header{"X-Forwarded-For": []string{ip}}
 		c := dialWS(t, wsURL, &websocket.DialOptions{HTTPHeader: hdr})
-		c.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}})
+		c.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Guest", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 		_ = c.recvUntil("welcome")
 		return c
 	}
@@ -831,7 +914,7 @@ func TestBriefDropBeforeMatchKeepsRoomAndIPv6Slash64Limits(t *testing.T) {
 		ReapInterval:   50 * time.Millisecond,
 	})
 	host := dialWS(t, wsURL, nil)
-	host.send(map[string]any{"t": "hello", "v": 1, "name": "HostDrop", "cleared": []string{"1.1", "1.2"}})
+	host.send(map[string]any{"t": "hello", "v": proto.Version, "name": "HostDrop", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = host.recvUntil("welcome")
 	host.send(map[string]any{"t": "create", "mode": "normal"})
 	r0 := host.recvUntil("room")
@@ -841,7 +924,7 @@ func TestBriefDropBeforeMatchKeepsRoomAndIPv6Slash64Limits(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	host2 := dialWS(t, wsURL, nil)
 	defer host2.close()
-	host2.send(map[string]any{"t": "hello", "v": 1, "name": "HostDrop", "cleared": []string{"1.1", "1.2"}, "resume": r0.Token})
+	host2.send(map[string]any{"t": "hello", "v": proto.Version, "name": "HostDrop", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"}), "resume": r0.Token})
 	r1 := host2.recvUntil("room")
 	if r1.Code != r0.Code {
 		t.Fatalf("expected same room %s after brief drop, got %+v", r0.Code, r1)
@@ -874,9 +957,9 @@ func TestBriefDropBeforeMatchKeepsRoomAndIPv6Slash64Limits(t *testing.T) {
 	c2 := &testClient{t: t, conn: v6Conns[1]}
 	defer c1.close()
 	defer c2.close()
-	c1.send(map[string]any{"t": "hello", "v": 1, "name": "V6A", "cleared": []string{"1.1", "1.2"}})
+	c1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "V6A", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = c1.recvUntil("welcome")
-	c2.send(map[string]any{"t": "hello", "v": 1, "name": "V6B", "cleared": []string{"1.1", "1.2"}})
+	c2.send(map[string]any{"t": "hello", "v": proto.Version, "name": "V6B", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = c2.recvUntil("welcome")
 	c1.send(map[string]any{"t": "join", "code": "ZZZZZZ"})
 	_ = c1.recvUntil("error") // 1st guess in /64
@@ -902,13 +985,13 @@ func TestLeaveInvalidatesTokenNotifiesLeftAndSeqMonotonicAcrossRematch(t *testin
 	// Pending joiner drops -> host receives peer{status:"left"}
 	host := dialWS(t, wsURL, nil)
 	defer host.close()
-	host.send(map[string]any{"t": "hello", "v": 1, "name": "Host", "cleared": []string{"1.1", "1.2"}})
+	host.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Host", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = host.recvUntil("welcome")
 	host.send(map[string]any{"t": "create", "mode": "normal"})
 	code := host.recvUntil("room").Code
 
 	pend := dialWS(t, wsURL, nil)
-	pend.send(map[string]any{"t": "hello", "v": 1, "name": "Flaky", "cleared": []string{"1.1", "1.2"}})
+	pend.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Flaky", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = pend.recvUntil("welcome")
 	pend.send(map[string]any{"t": "join", "code": code})
 	_ = host.recvUntil("peer") // join_request
@@ -921,7 +1004,7 @@ func TestLeaveInvalidatesTokenNotifiesLeftAndSeqMonotonicAcrossRematch(t *testin
 	// Real joiner joins, plays match 1, rematches -> seq must NOT reset to 0/1!
 	p1 := dialWS(t, wsURL, nil)
 	defer p1.close()
-	p1.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}})
+	p1.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Guest", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})})
 	_ = p1.recvUntil("welcome")
 	p1.send(map[string]any{"t": "join", "code": code})
 	_ = host.recvUntil("peer")
@@ -959,7 +1042,7 @@ func TestLeaveInvalidatesTokenNotifiesLeftAndSeqMonotonicAcrossRematch(t *testin
 	// Resuming with tok1 after leave MUST fail with invalid_token
 	p1Retry := dialWS(t, wsURL, nil)
 	defer p1Retry.close()
-	p1Retry.send(map[string]any{"t": "hello", "v": 1, "name": "Guest", "cleared": []string{"1.1", "1.2"}, "resume": tok1})
+	p1Retry.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Guest", "cleared": proto.ClearedEntries([]string{"1.1", "1.2"}), "resume": tok1})
 	if e := p1Retry.recvUntil("error"); e.Code != "invalid_token" {
 		t.Fatalf("expected invalid_token after leave, got %+v", e)
 	}

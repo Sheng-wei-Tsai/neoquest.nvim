@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"github.com/neoquest/neoquest.nvim/link/internal/deck"
 	"github.com/neoquest/neoquest.nvim/link/internal/duel"
 	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 )
@@ -129,10 +131,18 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 		cancel()
 	}()
 
+	// Before anything from the server, so the game can see whether this helper fits.
+	// Helper 0.1.0 does not say it.
+	writeJSON(map[string]any{
+		"t":     "helper",
+		"v":     proto.Version,
+		"build": proto.Build,
+		"deck":  deck.Fingerprint(),
+	})
+
 	var (
 		stateMu     sync.Mutex
-		helloName   string
-		helloClear  []string
+		hello       map[string]any // as the game sent it, for a reconnect
 		resumeToken string
 		hadOnline   bool
 	)
@@ -158,7 +168,7 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 
 	for {
 		// Run active session until read error, write error, or ctx cancelled.
-		sessionErr := runSession(ctx, conn, inCh, writeRawLine, &stateMu, &helloName, &helloClear, &resumeToken)
+		sessionErr := runSession(ctx, conn, inCh, writeRawLine, &stateMu, &hello, &resumeToken)
 		_ = conn.CloseNow()
 
 		// Exit cleanly if stdin closed or parent ctx cancelled.
@@ -168,9 +178,13 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 		}
 		// Never reconnect if server version mismatches or sent malformed/hostile payload.
 		if errors.Is(sessionErr, proto.ErrVersionMismatch) {
+			code := proto.CodeVersion
+			if errors.Is(sessionErr, proto.ErrOutdated) {
+				code = proto.CodeOutdated
+			}
 			writeJSON(map[string]any{
 				"t":    "error",
-				"code": "version",
+				"code": code,
 				"msg":  "protocol version mismatch",
 			})
 			emitStatus("offline", 0)
@@ -190,14 +204,15 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 
 		stateMu.Lock()
 		tok := resumeToken
-		name := helloName
-		cleared := helloClear
+		resume := maps.Clone(hello)
 		stateMu.Unlock()
 
-		if !hadOnline || tok == "" {
+		if !hadOnline || tok == "" || resume == nil {
 			emitStatus("offline", 0)
 			return sessionErr
 		}
+
+		resume["resume"] = tok
 
 		// Reconnect loop up to ReconnectWindow (15s), re-verifying TLS & pin every time.
 		emitStatus("reconnecting", 0)
@@ -210,13 +225,7 @@ func RunBridge(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, o
 			c, r, derr := connectOnce()
 			if derr == nil {
 				// Send hello with resume token immediately.
-				helloMsg, _ := json.Marshal(map[string]any{
-					"t":       "hello",
-					"v":       proto.Version,
-					"name":    name,
-					"cleared": cleared,
-					"resume":  tok,
-				})
+				helloMsg, _ := json.Marshal(resume)
 				wCtx, wCancel := context.WithTimeout(ctx, 3*time.Second)
 				werr := c.Write(wCtx, websocket.MessageText, helloMsg)
 				wCancel()
@@ -253,8 +262,7 @@ func runSession(
 	inCh <-chan []byte,
 	writeRawLine func([]byte),
 	stateMu *sync.Mutex,
-	helloName *string,
-	helloClear *[]string,
+	hello *map[string]any,
 	resumeToken *string,
 ) error {
 	sessCtx, sessCancel := context.WithCancel(ctx)
@@ -304,12 +312,14 @@ func runSession(
 					errCh <- io.EOF
 					return
 				}
-				// Track hello fields so reconnect can resume automatically.
+				// Keep the hello so reconnect can resume automatically.
 				if parsed, err := proto.ParseClientMessage(line); err == nil && parsed.Type == "hello" {
-					stateMu.Lock()
-					*helloName = parsed.Name
-					*helloClear = parsed.Cleared
-					stateMu.Unlock()
+					var sent map[string]any
+					if json.Unmarshal(line, &sent) == nil {
+						stateMu.Lock()
+						*hello = sent
+						stateMu.Unlock()
+					}
 				}
 				wCtx, wCancel := context.WithTimeout(sessCtx, 5*time.Second)
 				err := conn.Write(wCtx, websocket.MessageText, line)

@@ -10,11 +10,12 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
 
 func hello(c *testClient, name string, extra map[string]any) {
-	m := map[string]any{"t": "hello", "v": 1, "name": name, "cleared": []string{"1.1", "1.2"}}
+	m := map[string]any{"t": "hello", "v": proto.Version, "name": name, "cleared": proto.ClearedEntries([]string{"1.1", "1.2"})}
 	for k, v := range extra {
 		m[k] = v
 	}
@@ -108,11 +109,11 @@ func TestReviewLostTokenReply(t *testing.T) {
 	_ = a.conn.CloseNow()
 	time.Sleep(50 * time.Millisecond)
 	c := dialWS(t, url, nil)
-	c.send(map[string]any{"t": "hello", "v": 1, "name": "Ann", "cleared": []string{"1.1"}, "resume": ta})
+	c.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1"}), "resume": ta})
 	time.Sleep(50 * time.Millisecond)
 	_ = c.conn.CloseNow() // link drops before the client reads the new token
 	d := dialWS(t, url, nil)
-	d.send(map[string]any{"t": "hello", "v": 1, "name": "Ann", "cleared": []string{"1.1"}, "resume": ta})
+	d.send(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": proto.ClearedEntries([]string{"1.1"}), "resume": ta})
 	d.recvUntil("welcome")
 	if m := d.recv(); m.Type != "room" {
 		t.Errorf("locked out after a lost reply: %+v", m)

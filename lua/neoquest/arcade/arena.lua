@@ -17,9 +17,6 @@ local KEY_NS = api.nvim_create_namespace('neoquest_arcade_keys')
 local BG_NS = api.nvim_create_namespace('neoquest_arcade_bg')
 
 local HELD_GAP_MS = 120
--- The same on every screen, so <C-d> and <C-u> end on the same line everywhere
-local MAX_EDIT_LINES = 8
-local SCROLL_LINES = MAX_EDIT_LINES / 2
 
 local function now_ms()
   return uv.hrtime() / 1e6
@@ -646,7 +643,7 @@ local function layout_windows(s)
       local avail_h = math.max(4, rows - 14)
       local count = 6
       if rep then count = math.max(#rep.lines, is_edit and #rep.goal.lines or 0) end
-      local want_h = math.max(4, math.min(rows - 15, count, MAX_EDIT_LINES)) -- the lower border needs a row too
+      local want_h = math.max(4, math.min(rows - 15, count, editbox.MAX_LINES)) -- the lower border needs a row too
       local room = rows - 14 -- for the buffer, its lower border and the goal
       -- The goal goes next to the buffer if both fit, else below it.
       s.side_by_side = is_edit and cols >= 96 and editbox.text_width(rep) <= math.floor(cols / 2) - 8
@@ -683,7 +680,7 @@ local function layout_windows(s)
         title_pos = 'center',
       })
       -- Neovim goes back to half the window whenever the height changes.
-      vim.wo[s.edit_win].scroll = SCROLL_LINES
+      vim.wo[s.edit_win].scroll = editbox.SCROLL_LINES
       s.title_shown = nil
     end
   end

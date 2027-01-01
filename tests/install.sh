@@ -766,3 +766,37 @@ diff -u "$TEST_ROOT/want21.txt" "$TEST_ROOT/archive21.txt" || fail "Test 21: arc
 SIZE21=$(gzip -9 < "$TEST_ROOT/archive21.tar" | wc -c | tr -d ' ')
 [ "$SIZE21" -le 400000 ] || fail "Test 21: archive is $SIZE21 bytes, more than 400000"
 printf 'PASS Test 21: source archive has no docs/, tests/ or Go tests (%s bytes)\n' "$SIZE21"
+
+# -------------------------------------------------------------------------
+# Test 22: the Duel helper is the one pinned by the downloaded game, not by the script that runs.
+# The public command runs install.sh from master, which can be newer than the game on stable.
+# -------------------------------------------------------------------------
+SRC22="$TEST_ROOT/src22"
+mkdir -p "$SRC22" "$TEST_ROOT/curl22"
+tar -xzf "$SRC_TAR" -C "$SRC22"
+sed -e 's/^LINK_VERSION=.*/LINK_VERSION="${NEOQUEST_LINK_VERSION:-7.8.9}"/' \
+  -e "s/LINK_SHA256=\"[0-9a-f]\{64\}\"/LINK_SHA256=\"$LINK17_SHA\"/" "$REPO_ROOT/install.sh" > "$SRC22/neoquest.nvim-master/install.sh"
+tar -czf "$TEST_ROOT/src22.tar.gz" -C "$SRC22" neoquest.nvim-master
+rm -f "$SRC22/neoquest.nvim-master/install.sh"
+tar -czf "$TEST_ROOT/src22-none.tar.gz" -C "$SRC22" neoquest.nvim-master
+# Stands in for the release page: the only helper it has is the fake one.
+cat > "$TEST_ROOT/curl22/curl" <<EOF
+#!/bin/sh
+printf '%s\n' "\$2" >> "$TEST_ROOT/curl22.log"
+cp "$FAKE_LINK17" "\$4"
+EOF
+chmod +x "$TEST_ROOT/curl22/curl"
+install22() {
+  : > "$TEST_ROOT/curl22.log"
+  env -u NEOQUEST_LINK_VERSION HOME="$1" XDG_DATA_HOME="$1/data" PATH="$TEST_ROOT/curl22:$PATH" \
+    NEOQUEST_SOURCE_URL="file://$2" sh "$REPO_ROOT/install.sh" 2>&1
+}
+H22="$TEST_ROOT/h22"
+mkdir -p "$H22/a" "$H22/b"
+OUT22=$(install22 "$H22/a" "$TEST_ROOT/src22.tar.gz") || fail "Test 22: install failed: $OUT22"
+grep -q '/releases/download/link-v7\.8\.9/neoquest-link-' "$TEST_ROOT/curl22.log" || fail "Test 22: wrong helper: $(cat "$TEST_ROOT/curl22.log")"
+find "$H22/a/data/neoquest/releases" -name neoquest-link | grep -q . || fail "Test 22: helper not installed: $OUT22"
+OUT22=$(install22 "$H22/b" "$TEST_ROOT/src22-none.tar.gz") || fail "Test 22: install without pins failed: $OUT22"
+printf '%s' "$OUT22" | grep -q 'Duel helper is not included' || fail "Test 22: a game without pins got a helper: $OUT22"
+[ ! -s "$TEST_ROOT/curl22.log" ] || fail "Test 22: downloaded a helper without a pin"
+printf 'PASS Test 22: the Duel helper comes from the pins of the downloaded game\n'

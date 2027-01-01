@@ -77,7 +77,7 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 		cfg.Name = fmt.Sprintf("Bot_%d", cfg.Skill)
 	}
 	if len(cfg.Cleared) == 0 {
-		cfg.Cleared = []string{"1.1", "1.2", "1.3", "1.4", "1.5"}
+		cfg.Cleared = deck.Lessons()
 	}
 	if cfg.Mode == "" {
 		cfg.Mode = duel.ModeNormal
@@ -119,7 +119,7 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 		"t":       "hello",
 		"v":       proto.Version,
 		"name":    cfg.Name,
-		"cleared": cfg.Cleared,
+		"cleared": proto.ClearedEntries(cfg.Cleared),
 	}); err != nil {
 		return BotResult{}, err
 	}
@@ -278,7 +278,8 @@ func RunBot(ctx context.Context, cfg BotConfig) (BotResult, error) {
 			case "error":
 				var m proto.ServerMessage
 				if json.Unmarshal(data, &m) == nil {
-					if m.Code == "not_found" || m.Code == "rejected" || m.Code == "version" || m.Code == "room_full" {
+					switch m.Code {
+					case "not_found", "rejected", "room_full", proto.CodeVersion, proto.CodeOutdated, proto.CodeDeck:
 						// Never echo remote message text.
 						errCh <- fmt.Errorf("server error: %s", m.Code)
 						return
