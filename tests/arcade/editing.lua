@@ -591,7 +591,7 @@ do
   fn.writefile({ '#!/bin/sh', 'read -r target', 'cat "$NQ_SERVER"', 'while IFS= read -r line; do printf \'%s\\n\' "$line" >> "$NQ_SENT"; done' }, c.data .. '/link')
   fn.setfperm(c.data .. '/link', 'rwxr-xr-x')
   local server = {
-    { t = 'link', status = 'online', rtt_ms = 3 }, { t = 'welcome', v = 1 },
+    { t = 'link', status = 'online', rtt_ms = 3 }, { t = 'welcome', v = 2 },
     { t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1' } },
     { t = 'countdown', round = 1, ms = 10 },
   }

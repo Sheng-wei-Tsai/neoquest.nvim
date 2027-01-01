@@ -25,10 +25,10 @@ local function assert_true(cond, label)
   end
 end
 
-local function wait_for(pred, timeout_ms, label)
+local function wait_for(pred, timeout_ms, label, details)
   local ok = vim.wait(timeout_ms or 3000, pred, 15)
   if not ok then
-    fail('timed out waiting for: ' .. (label or 'condition'))
+    fail('timed out waiting for: ' .. (label or 'condition') .. (details and '\n' .. details() or ''))
   end
 end
 
@@ -183,7 +183,7 @@ wait_for(function()
   return false
 end, 2000, 'hello sent')
 
-server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'welcome', v = 2 })
 wait_for(function()
   for _, m in ipairs(client_sent_lines()) do
     if m.t == 'create' and m.mode == 'normal' then return true end
@@ -336,7 +336,7 @@ print('PASS Test 1: lobby, code, accept, ready, look-ahead, state seq, Tab cast,
 reset_fake()
 duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
 feed('1')
-server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'welcome', v = 2 })
 server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1', '1.2' } })
 -- Unknown rep ID must trigger clean local error without crashing or executing anything
 server_push({ t = 'deal', round = 1, idx = 1, rep = ':!echo pwned | lua vim.g.pwned=1' })
@@ -355,7 +355,7 @@ wait_for(function()
   for _, m in ipairs(client_sent_lines()) do if m.t == 'hello' then return true end end
   return false
 end, 2000, 'hello for fog test')
-server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'welcome', v = 2 })
 server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'hardcore', lessons = { '1.1', '1.2' } })
 server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', curse = 'FOG', par = 1 })
 server_push({ t = 'deal', round = 1, idx = 2, rep = '1.1-02', par = 2 })
@@ -451,7 +451,7 @@ for i = 1, 10 do
     no_standalone_quit = true,
   })
   feed('1')
-  server_push({ t = 'welcome', v = 1 })
+  server_push({ t = 'welcome', v = 2 })
   server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1', '1.2' } })
   wait_for(function() return duel.debug_state().screen == 'room' end, 2000, 'room ' .. i)
   duel.close()
@@ -551,7 +551,7 @@ wait_for(function()
   for _, m in ipairs(client_sent_lines()) do if m.t == 'hello' then return true end end
   return false
 end, 2000, 'hello for item 5/7 test')
-server_push({ t = 'welcome', v = 1 })
+server_push({ t = 'welcome', v = 2 })
 server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'SixteenCharName1', 'OpponentSixteen2' }, mode = 'hardcore', lessons = { '1.1', '1.2', '1.3', '1.4', '1.5' } })
 wait_for(function() return duel.debug_state().screen == 'room' end, 2000, 'room 80x24')
 assert_eq(duel.debug_state().clipped_count, 0, 'room screen has 0 clipped lines at 80x24')
@@ -708,7 +708,7 @@ do
   duel.open({ link_bin = fake_bin, url = 'ws://127.0.0.1:18787/v1/duel', nick = 'SpellHero', prompt_nick = false, no_standalone_quit = true })
   feed('2')
   wait_for(function() return read_file(log_in):find('"t":"hello"', 1, true) ~= nil end, 2000, 'hello sent')
-  server_push({ t = 'welcome', v = 1 })
+  server_push({ t = 'welcome', v = 2 })
   server_push({ t = 'room', code = 'XK7F2A', token = 'tok1234567890abcdef', you = 0, players = { 'SpellHero', 'Rival' }, mode = 'hardcore', lessons = { '1.1', '1.2' } })
   server_push({ t = 'deal', round = 1, idx = 1, rep = '1.1-01', par = 1 })
   server_push({ t = 'deal', round = 1, idx = 2, rep = '1.1-02', par = 2 })
@@ -782,6 +782,164 @@ do
   wait_for(function() return duel.debug_state().screen == 'lobby' end, 2000, 'l works after 700ms guard')
   duel.close()
   print('PASS Test 9 (Beta Part 1 Items 5 & 6): Spell menu + result guard + cancelled & Hardcore round scores + version check')
+end
+
+-- =========================================================================
+-- Test 10: whoever has another version reads what is wrong, and who has to update
+-- =========================================================================
+local function hello_seen() return read_file(log_in):find('"t":"hello"', 1, true) ~= nil end
+do
+  local _, _, fingerprint = duel.load_deck()
+  local good = { t = 'helper', v = 2, build = '0.2.0', deck = fingerprint }
+  local function other(changes) return vim.tbl_extend('force', good, changes) end
+  local function error_code(code) return { t = 'error', code = code, msg = 'x' } end
+  for _, case in ipairs({
+    { 'server is older', { good, error_code('version') }, 'the host has an older NeoQuest', 'Ask the host to update' },
+    { 'server is newer', { good, error_code('outdated') }, "your NeoQuest is older than the host's", 'update yours' },
+    { 'welcome from a newer server', { good, { t = 'welcome', v = 3 } }, "your NeoQuest is older than the host's", 'update yours' },
+    { 'another deck', { good, error_code('deck') }, 'different exercises', 'on both computers' },
+    { 'helper 0.1.0 does not introduce itself', { error_code('version') }, 'helper (neoquest-link) does not fit', 'Please update it' },
+    { 'helper with another protocol', { other({ v = 3 }) }, 'helper (neoquest-link) does not fit', 'Please update it' },
+    { 'helper with another deck', { other({ deck = ('0'):rep(16) }) }, 'helper (neoquest-link) does not fit', 'Please update it' },
+    { 'helper that says nonsense', { other({ build = 'rm -rf' }) }, 'helper (neoquest-link) does not fit', 'Please update it' },
+  }) do
+    reset_fake()
+    duel.open({ url = 'ws://127.0.0.1:8787/v1/duel', nick = 'Ann', no_standalone_quit = true })
+    feed('1')
+    wait_for(hello_seen, 2000, 'hello before: ' .. case[1])
+    for _, msg in ipairs(case[2]) do server_push(msg) end
+    wait_for(function() return duel.debug_state().screen == 'error' end, 2000, case[1])
+    for i = 3, 4 do assert_true(bg_text():find(case[i], 1, true) ~= nil, case[1] .. ': missing "' .. case[i] .. '" in\n' .. bg_text()) end
+    assert_eq(duel.debug_state().clipped_count, 0, case[1] .. ' fits at 80x24')
+    duel.close()
+  end
+  print('PASS Test 10: version messages name the side that has to update')
+end
+
+-- =========================================================================
+-- Test 11: two real games and the real helper. The match uses the lessons both have cleared.
+-- Test 12: the same with the published helper 0.1.0 and the game of v0.9.0 on one side.
+-- =========================================================================
+-- Another Neovim with its own saves and the game from dir
+local function start_game(dir, name, lessons)
+  local home = tmpdir .. '/' .. name
+  fn.mkdir(home, 'p')
+  local chan = fn.jobstart({ vim.v.progpath, '--embed', '--headless', '-u', 'NONE', '-i', 'NONE', '-n' },
+    { rpc = true, env = { HOME = home, XDG_DATA_HOME = home, NEOQUEST_ROOT = '', NEOQUEST_LINK_BIN = '' } })
+  assert_true(chan > 0, 'started Neovim for ' .. name)
+  local g = {}
+  function g.lua(code, ...) return fn.rpcrequest(chan, 'nvim_exec_lua', code, { ... }) end
+  function g.press(keys) fn.rpcrequest(chan, 'nvim_input', keys) end
+  function g.text() return g.lua('return table.concat(require("neoquest.arcade.duel").debug_bg_lines(), "\\n")') end
+  function g.wait(text)
+    if not vim.wait(8000, function() return g.text():find(text, 1, true) ~= nil end, 20) then
+      fail(name .. ' never showed "' .. text .. '", but\n' .. g.text())
+    end
+  end
+  function g.open(opts) g.lua('assert(require("neoquest.arcade.duel").open(...))', vim.tbl_extend('force', { nick = name, no_standalone_quit = true }, opts)) end
+  function g.close() g.lua('require("neoquest.arcade.duel").close()') end
+  function g.stop() fn.jobstop(chan) end
+  g.lua([[
+    local dir, lessons = ...
+    vim.o.columns, vim.o.lines = 80, 24
+    vim.opt.runtimepath:prepend(dir)
+    for _, id in ipairs(lessons) do require('neoquest.arcade.store').save_round({ lesson = id, ms = 1000, keys = 10 }) end]], dir, lessons)
+  return g
+end
+local function start_server(bin)
+  local out = ''
+  local jid = fn.jobstart({ bin, 'serve', '--addr', '127.0.0.1:0', '--exit-on-stdin-eof' },
+    { on_stdout = function(_, lines) out = out .. table.concat(lines, '\n') end })
+  wait_for(function() return out:find('ws://%S+/v1/duel') ~= nil end, 5000, bin .. ' serve')
+  return out:match('ws://%S+/v1/duel'), jid
+end
+
+if fn.executable(real_bin) == 1 then
+  local url, server = start_server(real_bin)
+  local every = vim.tbl_map(function(ls) return ls.id end, require('neoquest.arcade.chapters').lessons)
+  local ann = start_game(root, 'Ann', { '1.1', '1.2', '1.4', '2.1', '5.3', '7.1', '8.1' })
+  local ben = start_game(root, 'Ben', { '1.3', '2.1', '2.2', '7.1', '8.1', '8.6' })
+  ann.open({ url = url, link_bin = real_bin })
+  ann.press('1')
+  ann.wait('ROOM CODE :')
+  ann.wait('Lessons   :  1.1-1.2, 1.4, 2.1, 5.3, 7.1, 8.1 ')
+  ben.open({ url = url, link_bin = real_bin, code = ann.lua('return require("neoquest.arcade.duel").debug_state().code') })
+  ann.wait('JOIN REQUEST')
+  ann.press('y')
+  for _, g in ipairs({ ann, ben }) do
+    g.wait('Lessons   :  1.1-1.2, 2.1, 7.1, 8.1 ')
+    g.press('<CR>')
+  end
+  -- Ann plays until the match is over. Every exercise comes from a common lesson.
+  local seen, solved, last, common = {}, 0, nil, { ['1.1'] = true, ['1.2'] = true, ['2.1'] = true, ['7.1'] = true, ['8.1'] = true }
+  ann.wait('Keys: 0')
+  -- The exercise and its number in one request: the game may move on between two.
+  local function state()
+    return ann.lua([[
+      local d = require('neoquest.arcade.duel')
+      local st = d.debug_state()
+      st.number = table.concat(d.debug_bg_lines(), '\n'):match('Rep #%d+')
+      return st]])
+  end
+  wait_for(function()
+    local st = state()
+    if st.screen ~= 'match' then return st.screen == 'result' end
+    local rep = duel.load_deck()[st.cur_rep_id]
+    if rep and st.number and st.number ~= last then
+      assert_true(common[rep.lesson], 'dealt ' .. rep.id .. ', which is not a common lesson')
+      seen[rep.lesson], solved, last = true, solved + 1, st.number
+      vim.wait(25 * rep.par) -- the server takes less than 10 ms per key for cheating
+      ann.press(rep.solution)
+    end
+    return false
+  end, 60000, 'Ann wins', function() return solved .. ' solved\n' .. ann.text() .. vim.inspect(state()) end)
+  ann.wait('VICTORY!')
+  ben.wait('DEFEAT')
+  assert_true(seen['2.1'] or seen['7.1'] or seen['8.1'], 'no exercise of a later chapter in ' .. solved)
+  ann.close()
+  ben.close()
+  print(string.format('PASS Test 11: two games played %d exercises of their common lessons', solved))
+
+  fn.system({ 'git', 'rev-parse', '--verify', 'link-v0.1.0' })
+  local has_tags = vim.v.shell_error == 0
+  fn.system({ 'git', 'rev-parse', '--verify', 'v0.9.0' })
+  has_tags = has_tags and vim.v.shell_error == 0
+  if has_tags and fn.executable('go') == 1 then
+    local old = tmpdir .. '/v0.9.0'
+    local old_bin = tmpdir .. '/helper010'
+    local out = fn.system({ 'sh', '-c', [[set -e; mkdir -p "$1" "$1-link"; git archive v0.9.0 | tar -xf - -C "$1"
+      git archive link-v0.1.0 | tar -xf - -C "$1-link"; cd "$1-link/link"; HOME="$3" CGO_ENABLED=0 go build -o "$2" .; "$2" version]],
+      'sh', old, old_bin, vim.uv.os_get_passwd().homedir }) -- the real home has the Go module cache
+    assert_true(vim.v.shell_error == 0 and out:find('neoquest-link 0.1.0 (proto v1)', 1, true) ~= nil, 'built helper 0.1.0: ' .. out)
+    local old_url, old_server = start_server(old_bin)
+
+    for _, lessons in ipairs({ {}, every }) do
+      local new = start_game(root, 'New' .. #lessons, lessons)
+      new.open({ url = old_url, link_bin = real_bin })
+      new.press('1')
+      new.wait('the host has an older NeoQuest')
+      new.close()
+      new.open({ url = url, link_bin = old_bin })
+      new.press('1')
+      new.wait('helper (neoquest-link) does not fit')
+      new.close()
+      new.stop()
+    end
+    local old_game = start_game(old, 'Old', { '1.1', '1.2', '1.3', '1.4', '1.5' })
+    old_game.open({ url = url, link_bin = old_bin })
+    old_game.press('1')
+    old_game.wait('Please update NeoQuest')
+    old_game.stop()
+    fn.jobstop(old_server)
+    print('PASS Test 12: v0.9.0 with helper 0.1.0 and this version tell each other to update')
+  else
+    print('SKIP Test 12: needs Go and the tags v0.9.0 and link-v0.1.0')
+  end
+  ann.stop()
+  ben.stop()
+  fn.jobstop(server)
+else
+  print('SKIP Test 11 and 12: link/neoquest-link not built yet')
 end
 
 fn.delete(tmpdir, 'rf')

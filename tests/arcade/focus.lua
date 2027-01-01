@@ -153,7 +153,7 @@ local OPEN = {
     local rep = vim.tbl_extend('force', REP, { id = 't-1', lesson = '1.1', tier = 1, locks = vim.empty_dict() })
     fn.writefile({ vim.json.encode({ rep }) }, c.data .. '/deck.json')
     fn.writefile(vim.tbl_map(vim.json.encode, {
-      { t = 'link', status = 'online', rtt_ms = 3 }, { t = 'welcome', v = 1 },
+      { t = 'link', status = 'online', rtt_ms = 3 }, { t = 'welcome', v = 2 },
       { t = 'room', code = 'XK7F2A', token = 'tok1234567890123456', you = 0, players = { 'Ann', 'Ben' }, mode = 'normal', lessons = { '1.1' } },
       { t = 'countdown', round = 1, ms = 10 },
       { t = 'deal', round = 1, idx = 1, rep = 't-1', par = PAR },
