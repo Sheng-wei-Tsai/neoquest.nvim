@@ -20,6 +20,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"github.com/neoquest/neoquest.nvim/link/internal/deck"
 	"github.com/neoquest/neoquest.nvim/link/internal/duel"
 	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 )
@@ -572,8 +573,8 @@ func (c *clientConn) run() {
 
 func (c *clientConn) handleMessage(msg proto.ClientMessage) {
 	if msg.Type == "hello" {
-		if msg.V != proto.Version {
-			c.sendErrAndClose("version", "protocol version mismatch; please update neoquest-link", websocket.StatusPolicyViolation, "version mismatch")
+		if code := msg.Refusal(); code != "" {
+			c.sendErrAndClose(code, "different NeoQuest versions; please update neoquest-link", websocket.StatusPolicyViolation, "version mismatch")
 			return
 		}
 		c.mu.Lock()
@@ -783,7 +784,7 @@ func (s *Server) handleCreate(c *clientConn, mode duel.Mode) {
 		srv:        s,
 		code:       code,
 		mode:       mode,
-		lessons:    proto.IntersectLessons(cleared, cleared),
+		lessons:    deck.CommonLessons(cleared, cleared),
 		createdAt:  now,
 		lastActive: now,
 	}
@@ -1009,7 +1010,7 @@ func (rm *room) handleAccept(yes bool) {
 		cleared: joinerCleared,
 		token:   tok1,
 	}
-	rm.lessons = proto.IntersectLessons(rm.seats[0].cleared, joinerCleared)
+	rm.lessons = deck.CommonLessons(rm.seats[0].cleared, joinerCleared)
 
 	players := []string{rm.seats[0].name, rm.seats[1].name}
 	for seat := 0; seat < 2; seat++ {

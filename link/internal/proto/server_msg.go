@@ -4,12 +4,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 
 	"github.com/neoquest/neoquest.nvim/link/internal/deck"
 	"github.com/neoquest/neoquest.nvim/link/internal/duel"
 )
 
-var ErrVersionMismatch = errors.New("protocol version mismatch")
+var (
+	ErrVersionMismatch = errors.New("protocol version mismatch")
+	// ErrOutdated is an ErrVersionMismatch where the server is the newer side.
+	ErrOutdated = fmt.Errorf("%w: server is newer", ErrVersionMismatch)
+)
 
 func validTokenStr(s string, minLen, maxLen int) bool {
 	if len(s) < minLen || len(s) > maxLen {
@@ -273,6 +279,9 @@ func SanitizeServerMessage(data []byte) (sanitized []byte, resumeToken string, e
 		if err != nil {
 			return nil, "", errors.New("invalid welcome version")
 		}
+		if v > Version {
+			return nil, "", ErrOutdated
+		}
 		if v != Version {
 			return nil, "", ErrVersionMismatch
 		}
@@ -319,15 +328,10 @@ func SanitizeServerMessage(data []byte) (sanitized []byte, resumeToken string, e
 		if raw.Mode != "normal" && raw.Mode != "hardcore" {
 			return nil, "", errors.New("invalid room mode")
 		}
-		if len(raw.Lessons) == 0 || len(raw.Lessons) > 16 {
+		// Only what a server with the same deck can send: known lessons in order, each once
+		lessons := deck.CommonLessons(raw.Lessons, raw.Lessons)
+		if !slices.Equal(raw.Lessons, lessons) {
 			return nil, "", errors.New("invalid lessons list")
-		}
-		lessons := make([]string, 0, len(raw.Lessons))
-		for _, l := range raw.Lessons {
-			if !knownLessons[l] {
-				return nil, "", errors.New("unknown lesson id")
-			}
-			lessons = append(lessons, l)
 		}
 		b, err := json.Marshal(struct {
 			T       string   `json:"t"`

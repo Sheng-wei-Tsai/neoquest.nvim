@@ -29,6 +29,11 @@ import (
 	"github.com/neoquest/neoquest.nvim/link/internal/server"
 )
 
+func helloLine(name string, lessons ...string) string {
+	b, _ := json.Marshal(map[string]any{"t": "hello", "v": proto.Version, "name": name, "cleared": proto.ClearedEntries(lessons)})
+	return string(b) + "\n"
+}
+
 func TestURLPolicyLoopbackPrivatePublicAndLookalikes(t *testing.T) {
 	allowed := []string{
 		"ws://127.0.0.1:8787/v1/duel",
@@ -375,7 +380,7 @@ func TestBridgeReconnectsThroughDroppingProxyAndRechecksPin(t *testing.T) {
 
 	inv := proto.FormatInvite(proxyLn.Addr().String(), srv.LANPin(), "XK7F2A")
 	_, _ = io.WriteString(inW, `{"invite":"`+inv+`"}`+"\n")
-	_, _ = io.WriteString(inW, `{"t":"hello","v":1,"name":"ReconnUser","cleared":["1.1","1.2"]}`+"\n")
+	_, _ = io.WriteString(inW, helloLine("ReconnUser", "1.1", "1.2"))
 	_, _ = io.WriteString(inW, `{"t":"create","mode":"normal"}`+"\n")
 
 	sc := bufio.NewScanner(outR)
@@ -428,7 +433,7 @@ func TestBridgeRejectsHostileServerMessagesAndBotHardening(t *testing.T) {
 		{"forged_link", `{"t":"link","status":"online","rtt_ms":1}`},
 		{"ansi_nick_peer", `{"t":"peer","status":"join_request","name":"\u001b[2Jevil"}`},
 		{"ansi_nick_room", `{"t":"room","code":"XK7F2A","token":"abcdefghijklmnopqrstuv","you":0,"players":["\u001b[31mAnn",""],"mode":"normal","lessons":["1.1","1.2"]}`},
-		{"extra_field", `{"t":"welcome","v":1,"exec":"rm -rf /"}`},
+		{"extra_field", `{"t":"welcome","v":2,"exec":"rm -rf /"}`},
 		{"huge_hp", `{"t":"state","seq":1,"round":1,"you":{"hp":99999,"energy":0,"combo":0,"shields":3,"round_wins":0},"foe":{"hp":100,"energy":0,"combo":0,"shields":3,"round_wins":0},"incoming":[],"sudden_ms":90000}`},
 		{"unknown_type", `{"t":"eval","code":"os.execute('id')"}`},
 	}

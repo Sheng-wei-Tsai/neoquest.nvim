@@ -1,9 +1,13 @@
 package proto_test
 
 import (
+	"encoding/json"
+	"errors"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/neoquest/neoquest.nvim/link/internal/deck"
 	"github.com/neoquest/neoquest.nvim/link/internal/proto"
 )
 
@@ -11,6 +15,7 @@ func TestParseClientMessageValidAndInvalid(t *testing.T) {
 	valid := []string{
 		`{"t":"hello","v":1,"name":"Ann","cleared":["1.1","1.2"]}`,
 		`{"t":"hello","v":1,"name":"Player_1-ok","cleared":["1.1","1.2","1.5"],"resume":"abcdefghijklmnopqrstuv"}`,
+		`{"t":"hello","v":2,"name":"Ann","cleared":["1.1,1.2","8.6","deck:0.2.0:0123456789abcdef"]}`,
 		`{"t":"create","mode":"normal"}`,
 		`{"t":"create","mode":"hardcore"}`,
 		`{"t":"join","code":"xk7f2a"}`,
@@ -53,6 +58,58 @@ func TestParseClientMessageValidAndInvalid(t *testing.T) {
 	for _, tc := range invalid {
 		if _, err := proto.ParseClientMessage([]byte(tc.msg)); err == nil {
 			t.Errorf("invalid case %s (%s) unexpectedly parsed", tc.name, tc.msg)
+		}
+	}
+}
+
+func TestClearedEntries(t *testing.T) {
+	all := deck.Lessons()
+	entries := proto.ClearedEntries(all)
+	// Helper 0.1.0 refuses more entries than this, whatever the version.
+	if len(entries) > 16 {
+		t.Fatalf("%d entries, want at most 16: %v", len(entries), entries)
+	}
+	parse := func(entries []string) (proto.ClientMessage, error) {
+		b, _ := json.Marshal(map[string]any{"t": "hello", "v": proto.Version, "name": "Ann", "cleared": entries})
+		return proto.ParseClientMessage(b)
+	}
+	m, err := parse(entries)
+	if err != nil || !slices.Equal(m.Cleared, all) || m.Deck != deck.Fingerprint() || m.Build != proto.Build || m.Refusal() != "" {
+		t.Fatalf("every lesson: err=%v, got %+v", err, m)
+	}
+
+	// Unknown lessons and a second mention are dropped, and so is a deck entry that is not one.
+	fp := deck.Fingerprint()
+	m, err = parse([]string{"1.1,9.9,1.1", "", ",", "rm -rf", "1.1", "4.2", "4.1,4.2 ", "deck:", "deck:0.2.0", "deck:0.2:" + fp,
+		"deck:0.2.0:" + fp[1:], "deck:0.2.0:" + fp + "0", "deck:0.2.0:" + strings.ToUpper(fp[:15]) + "G", "deck:-1.2.0:" + fp, "deck:0.20000.0:" + fp})
+	if err != nil || !slices.Equal(m.Cleared, []string{"1.1", "4.2", "4.1"}) || m.Deck != "" || m.Build != "" {
+		t.Fatalf("broken entries: err=%v, got %+v", err, m)
+	}
+
+	if _, err := parse(make([]string, 17)); err == nil {
+		t.Error("17 entries must be refused")
+	}
+	if _, err := parse([]string{strings.Repeat("1", 65)}); err == nil {
+		t.Error("an entry of 65 bytes must be refused")
+	}
+}
+
+func TestSanitizeRoomLessons(t *testing.T) {
+	room := func(lessons []string) error {
+		b, _ := json.Marshal(map[string]any{"t": "room", "code": "XK7F2A", "token": "abcdefghijklmnopqrstuv", "you": 0,
+			"players": []string{"Ann", "Ben"}, "mode": "normal", "lessons": lessons})
+		_, _, err := proto.SanitizeServerMessage(b)
+		return err
+	}
+	for _, good := range [][]string{deck.Lessons(), {"1.1", "1.2"}, {"1.1", "1.2", "5.3", "8.6"}} {
+		if err := room(good); err != nil {
+			t.Errorf("%v: %v", good, err)
+		}
+	}
+	for _, bad := range [][]string{nil, {"1.1"}, {"1.1", "1.2", "9.9"}, {"1.1", "1.2", "1.2"}, {"1.2", "1.1"}, {"1.1", "1.2", "2.1,2.2"},
+		append(deck.Lessons(), deck.Lessons()...)} {
+		if room(bad) == nil {
+			t.Errorf("%v must be refused", bad)
 		}
 	}
 }
@@ -107,6 +164,7 @@ func TestInviteFormatAndParse(t *testing.T) {
 
 func FuzzParseClientMessage(f *testing.F) {
 	f.Add([]byte(`{"t":"hello","v":1,"name":"Ann","cleared":["1.1","1.2"]}`))
+	f.Add([]byte(`{"t":"hello","v":2,"name":"Ann","cleared":["1.1,1.2","2.1,2.6","deck:0.2.0:0123456789abcdef"]}`))
 	f.Add([]byte(`{"t":"solve","round":1,"idx":1,"rep":"1.1-01","keys":2}`))
 	f.Add([]byte(`{"t":"cast","kind":"LOCK","seq":1}`))
 	f.Add([]byte(`{{{{{{{{{{`))
@@ -122,6 +180,17 @@ func FuzzParseClientMessage(f *testing.F) {
 		if msg.Type == "hello" && !proto.ValidNickname(msg.Name) {
 			t.Fatalf("accepted invalid nickname %q", msg.Name)
 		}
+		if len(msg.Cleared) > len(deck.Lessons()) {
+			t.Fatalf("accepted %d lessons", len(msg.Cleared))
+		}
+		for _, l := range msg.Cleared {
+			if !deck.HasLesson(l) {
+				t.Fatalf("accepted unknown lesson %q", l)
+			}
+		}
+		if msg.Deck != "" && len(msg.Deck) != deck.FingerprintLen {
+			t.Fatalf("accepted deck fingerprint %q", msg.Deck)
+		}
 	})
 }
 
@@ -129,6 +198,13 @@ func TestSanitizeServerMessageResultStatsAndVersion(t *testing.T) {
 	// Unknown protocol version in welcome must fail with ErrVersionMismatch.
 	if _, _, err := proto.SanitizeServerMessage([]byte(`{"t":"welcome","v":99}`)); err == nil {
 		t.Fatal("expected unknown welcome version 99 to be rejected")
+	}
+
+	if _, _, err := proto.SanitizeServerMessage([]byte(`{"t":"welcome","v":99}`)); !errors.Is(err, proto.ErrOutdated) || !errors.Is(err, proto.ErrVersionMismatch) {
+		t.Errorf("a newer server: got %v", err)
+	}
+	if _, _, err := proto.SanitizeServerMessage([]byte(`{"t":"welcome","v":1}`)); errors.Is(err, proto.ErrOutdated) || !errors.Is(err, proto.ErrVersionMismatch) {
+		t.Errorf("an older server: got %v", err)
 	}
 
 	// Valid match_end with cancelled damage and Hardcore round_scores.
