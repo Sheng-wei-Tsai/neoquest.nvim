@@ -284,14 +284,20 @@ if [ -f "$TOP_DIR/link/internal/deck/deck.json" ]; then
 fi
 
 # 3b. Duel helper (neoquest-link), pinned by version and SHA-256.
+#     The pins come from the install.sh of the downloaded game: this script is often newer than that
+#     game, and the two only work as a pair.
 #     A failure here must NEVER break the single-player install.
-if [ "$LINK_VERSION" = "none" ]; then
+if [ -z "${NEOQUEST_LINK_VERSION:-}" ]; then
+  # shellcheck disable=SC2016 # the pattern matches the text of that line, not its value
+  LINK_VERSION=$(sed -n 's/^LINK_VERSION="${NEOQUEST_LINK_VERSION:-\([0-9.]*\)}"$/\1/p' "$TOP_DIR/install.sh" 2>/dev/null || true)
+fi
+if [ "${LINK_VERSION:-none}" = "none" ]; then
   printf 'Note: Duel helper is not included (single-player ready).\n'
 elif ! detect_link_asset; then
   printf 'Note: no Duel helper for this platform (single-player ready).\n'
 else
   LINK_URL="${NEOQUEST_LINK_URL:-https://github.com/$NEOQUEST_REPO/releases/download/link-v$LINK_VERSION/$LINK_ASSET}"
-  LINK_SHA256="${NEOQUEST_LINK_SHA256:-$LINK_SHA256}"
+  LINK_SHA256="${NEOQUEST_LINK_SHA256:-$(sed -n "/LINK_ASSET=\"$LINK_ASSET\"/{n;s/.*LINK_SHA256=\"\([0-9a-f]*\)\".*/\1/p;}" "$TOP_DIR/install.sh" 2>/dev/null || true)}"
   LINK_TMP="$TMP_ROOT/neoquest-link"
   printf 'Downloading Duel helper %s...\n' "$LINK_VERSION"
   # Subshell: download_file may call die, which must not stop the install.
